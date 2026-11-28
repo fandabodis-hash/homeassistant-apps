@@ -1,0 +1,50 @@
+name: F114 00015 0185 cumulative candidate
+on:
+  push:
+    branches: ["candidate/f114-r72-00015-*"]
+  pull_request:
+    paths:
+      - "iqfanda-agent/rootfs/app/f114_joint_release_r72.py"
+      - "iqfanda-agent/rootfs/app/f114_tuv*.py"
+      - "iqfanda-agent/tests/test_f114_joint_release_r72.py"
+      - ".github/workflows/f114-r72-00015-candidate.yml"
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    env:
+      PYTHONPATH: iqfanda-agent/rootfs/app:iqfanda-agent/tests
+      PYTHONDONTWRITEBYTECODE: '1'
+      F114_R67_REQUIRE_REAL_TOP: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact version and immutable history
+        run: |
+          test "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.185
+          python iqfanda-agent/scripts/check_agent_version.py --minimum 0.1.185
+          python iqfanda-agent/scripts/check_manual_battery_release.py --base-ref 3d9d177bc9bfbcb4284d031d68d2ce1e0485409e
+      - name: Local 00015 tests only, no hardware
+        run: |
+          for t in test_f114_joint_release_r72.py test_f114_tuv_priority_r70.py test_f114_tuv_r69.py test_f114_aku_live_r68.py test_f114_aku_runtime_r67.py test_f114_aku_pair_parallel_r65.py test_f114_aku_pair_executor_r64.py test_f114_aku_local_r63.py test_heating_circuit_controller.py test_f114_heating_circuit_local.py; do
+            python "iqfanda-agent/tests/$t" || exit 1
+          done
+      - name: Mandatory Linux-only legacy regression (real fcntl; simulated transport)
+        run: |
+          python -c 'import fcntl; print("NATIVE_LINUX_FCNTL_AVAILABLE")'
+          python iqfanda-agent/tests/test_f169_agent.py
+          echo "PASS_REQUIRED_NATIVE_LINUX_REGRESSION"
+      - name: ARM64 build environment
+        uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+      - uses: docker/setup-buildx-action@v3
+      - name: Build local ARM64 image, never push or run services
+        run: |
+          docker buildx build --platform linux/arm64 --load -t f114-r72-review:0.1.185 iqfanda-agent
+          docker run --rm --network none --platform linux/arm64 --entrypoint python3 f114-r72-review:0.1.185 -c 'from pathlib import Path; import f114_joint_release_r72 as m; import f114_tuv_local_r70 as r; from zoneinfo import ZoneInfo; assert m.installed_version()=="0.1.185"; assert r.RELEASE_ARM_ENABLED is False; assert r.legacy.RELEASE_ARM_ENABLED is False; assert not r.local_claim(); assert ZoneInfo("Europe/Prague"); print("PASS_ARM64_IMPORT_NO_SERVICES_NO_WRITES")'

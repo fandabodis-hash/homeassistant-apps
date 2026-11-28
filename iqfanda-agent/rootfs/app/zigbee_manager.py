@@ -41,11 +41,15 @@ def get_supervisor_token() -> str:
 
 # F114 R17: a commissioned local owner cannot be overridden by cloud relay commands.
 from f114_heating_circuit_local import guarded_ha_request as _f114_guard_ha_request
+from f114_aku_live_r68 import guarded_ha_request as _r68_rest, guarded_websocket as _r68_ws, guarded_reconfigure as _r68_reconfigure
+from f114_tuv_local_r70 import guarded_rest as _r70_rest, guarded_websocket as _r70_ws, guarded_reconfigure as _r70_reconfigure
 
 from f171_midea_00019_thermostat import guarded_ha_request as _f171_guard_ha_request
 
 @_f171_guard_ha_request
 @_f114_guard_ha_request
+@_r68_rest
+@_r70_rest
 def home_assistant_request(
     *,
     path: str,
@@ -140,6 +144,8 @@ def home_assistant_request(
         ) from exc
 
 
+@_r68_ws
+@_r70_ws
 def home_assistant_websocket_request(
     *,
     command_type: str,
@@ -773,6 +779,8 @@ def trigger_zha_topology_update(
                 pass
 
 
+@_r68_reconfigure
+@_r70_reconfigure
 def reconfigure_zha_device(
     *,
     ieee: str,
