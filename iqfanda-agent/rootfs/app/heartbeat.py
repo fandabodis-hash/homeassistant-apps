@@ -375,6 +375,36 @@ def send_heartbeat(config: dict) -> dict:
         except Exception as _f114_exc:
             logging.warning("F114 local heating status unavailable: %s", type(_f114_exc).__name__)
 
+    # F114 R63: status only. No AKU actuator call in heartbeat.
+    if str(config.get("device_uuid") or "") == "ec77027b-fea4-464b-bb11-94ea790f2706":
+        try:
+            from f114_aku_local_r63 import get_local_status as _r63_status, STATUS_KEY as _R63_KEY
+            _r63 = _r63_status(config)
+            if _r63 is not None:
+                communication_state[_R63_KEY] = _r63
+        except Exception as _r63_exc:
+            logging.warning("F114 R63 AKU status unavailable: %s", type(_r63_exc).__name__)
+
+    # F114 R67: independent local AKU runtime status, no actuator call.
+    if str(config.get("device_uuid") or "") == "ec77027b-fea4-464b-bb11-94ea790f2706":
+        try:
+            from f114_aku_runtime_r67 import get_local_status as _r67_status, STATUS_KEY as _R67_KEY
+            _r67 = _r67_status(config)
+            if _r67 is not None:
+                communication_state[_R67_KEY] = _r67
+        except Exception as _r67_exc:
+            logging.warning("F114 R67 AKU status unavailable: %s", type(_r67_exc).__name__)
+
+    # F114 R70: exact 00015 joint status, observation only.
+    if str(config.get("device_uuid") or "") == "ec77027b-fea4-464b-bb11-94ea790f2706":
+        try:
+            from f114_tuv_local_r70 import get_local_status as _r70_status, STATUS_KEY as _R70_KEY
+            _r70 = _r70_status(config)
+            if _r70 is not None:
+                communication_state[_R70_KEY] = _r70
+        except Exception as _r70_exc:
+            logging.warning("F114 R70 joint status unavailable: %s", type(_r70_exc).__name__)
+
     # Observation only: the local battery loop never waits for the heartbeat.
     try:
         from manual_battery_runtime import get_local_battery_status

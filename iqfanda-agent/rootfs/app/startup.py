@@ -434,6 +434,16 @@ def main() -> None:
     except Exception as _f114_exc:
         logging.warning("F114 pilot heating service not started: %s", type(_f114_exc).__name__)
 
+    # F114 R63: separate 00015 AKU shadow loop; never writes relays.
+    local_aku_shadow_thread = None
+    try:
+        from device_config import load_device_identity as _r63_identity
+        from f114_joint_release_r72 import matches as _r63_matches, run_forever as _r63_run
+        if _r63_matches(_r63_identity()):
+            local_aku_shadow_thread = vytvorit_vlakno(cil=_r63_run, nazev="f114-00015-aku-shadow")
+    except Exception as _r63_exc:
+        logging.warning("F114 R63 AKU shadow not started: %s", type(_r63_exc).__name__)
+
     # F171: isolated local thermostat, exact 00019 only.
     midea_thermostat_thread = None
     try:
@@ -462,6 +472,8 @@ def main() -> None:
         midea_thermostat_thread.start()
     if local_heating_thread is not None:
         local_heating_thread.start()
+    if local_aku_shadow_thread is not None:
+        local_aku_shadow_thread.start()
 
     kontrolovat_sluzby(
         {
@@ -478,6 +490,7 @@ def main() -> None:
             "zha-bootstrap": zha_bootstrap_thread,
             "f47-00013-local-mixing": local_mixing_thread,
             **({"f114-00015-heating": local_heating_thread} if local_heating_thread is not None else {}),
+            **({"f114-00015-aku-shadow": local_aku_shadow_thread} if local_aku_shadow_thread is not None else {}),
             **({"f171-00019-thermostat": midea_thermostat_thread} if midea_thermostat_thread is not None else {}),
         }
     )
