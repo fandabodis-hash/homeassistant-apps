@@ -10,11 +10,10 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import f171_midea_00019_thermostat as m
-from test_f171_midea_00019_thermostat import C, HA, IDENT, cloud
+from test_f171_midea_00019_thermostat import C, HA, IDENT, NOW, cloud
 
 BOOT_A='00000000-0000-0000-0000-000000000001'
 BOOT_B='00000000-0000-0000-0000-000000000002'
-NOW=datetime(2026,11,29,9,0,tzinfo=timezone.utc)
 
 
 class RestartHA(HA):
