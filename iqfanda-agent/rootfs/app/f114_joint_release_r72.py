@@ -17,7 +17,7 @@ import f114_tuv_local_r70 as r70
 from f114_aku_settings import IDENTITY
 from f114_aku_pair_executor_r64 import Stop, check
 
-VERSION = '0.1.186'
+VERSION = '0.1.187'
 CLOUD_KEY = 'f114_joint_commission_r91_v1'
 CLOUD_DOMAIN = b'TNG-IQ-FANDA/00015/R91/commission/v1\0'
 MAX_CLOUD_AGE = 1800
@@ -94,7 +94,7 @@ def receipt_ok():
     try:
         c = r70.coord.commission(r70.load(r70.OWNER_PATH))
         x = r70.load(RECEIPT_PATH)
-        return (type(x) is dict and set(x) == {'identity','agent_version','commission_id','approval_sha256','accepted_utc','physical_evidence_reference'} and x['identity'] == IDENTITY and x['agent_version'] in ('0.1.185', VERSION) and x['commission_id'] == c['commission_id'] and x['approval_sha256'] == digest(c) and type(x['physical_evidence_reference']) is str and bool(x['physical_evidence_reference'].strip()) and r70.JOURNAL_PATH.is_file())
+        return (type(x) is dict and set(x) == {'identity','agent_version','commission_id','approval_sha256','accepted_utc','physical_evidence_reference'} and x['identity'] == IDENTITY and x['agent_version'] in ('0.1.185', '0.1.186', VERSION) and x['commission_id'] == c['commission_id'] and x['approval_sha256'] == digest(c) and type(x['physical_evidence_reference']) is str and bool(x['physical_evidence_reference'].strip()) and r70.JOURNAL_PATH.is_file())
     except Exception:
         return False
 
@@ -125,9 +125,13 @@ def tick(identity, cloud, ha):
             with r70.shared_lock():
                 if not receipt_ok():
                     return status('claim_without_valid_r72_receipt_requires_recovery')
+                from f114_joint_timing_r94 import correction
+                zero,newly=correction(identity,cloud,ha)
+                if newly:
+                    return status('r94_timing_corrected_no_relay_write',status='timing_corrected',effective_min_on_s=0,effective_min_off_s=0)
                 r70.RELEASE_ARM_ENABLED = True
                 try:
-                    return r70.cycle(identity,cloud,ha)
+                    return r70.cycle(identity,cloud,ha,mode_delay_zero=True) if zero else r70.cycle(identity,cloud,ha)
                 finally:
                     r70.RELEASE_ARM_ENABLED = False
         prior = r70.get_local_status(identity)
