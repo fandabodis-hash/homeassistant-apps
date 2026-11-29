@@ -28,6 +28,22 @@ STATUS_KEY=KEY
 STATE_PATH=Path('/config/f171-midea-00019-thermostat.json')
 ROOM_MAX_AGE=1800
 POLL_SECONDS=15
+# F173 / 00019 only: restore after a provable host restart or transient ZHA loss.
+# No auto-clear of an unconfirmed relay write or external actuator tampering.
+BOOT_ID_PATH=Path('/proc/sys/kernel/random/boot_id')
+RESTART_SETTLE_SECONDS=30
+RESTART_MIN_SAMPLES=3
+RESTART_ROOM_MAX_AGE=180
+REJOIN_REASONS=frozenset((
+    'zigbee_inventory_unavailable',
+    'zigbee_device_unavailable_or_wrong_identity',
+    'entity_registry_mismatch',
+    'relay_state_unknown',
+    'room_measurement_stale',
+    'room_entity_mismatch',
+    'automation_inventory_unavailable',
+))
+
 _LOCK=threading.RLock()
 _LOCAL=threading.local()
 
@@ -202,6 +218,48 @@ def relay_state(ha):
     s=ha.get_entity_state(PUMP);require(isinstance(s,dict) and s.get('entity_id')==PUMP and s.get('state') in ('on','off'),'relay_state_unknown')
     return s['state']=='on'
 
+def host_boot_id():
+    """Read-only Linux boot identity; a wall-clock jump is not reboot proof."""
+    try:
+        raw=BOOT_ID_PATH.read_text(encoding='ascii').strip().lower()
+        return raw if re.fullmatch('[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}',raw) else None
+    except (OSError,UnicodeError):return None
+
+def restart_recheck(prev,boot_id):
+    """Only the previously armed, non-latched local owner may self-revalidate."""
+    if prev.get('owns_relay') is not True or prev.get('locked') is True:return None
+    old=prev.get('restart_recheck')
+    if isinstance(old,dict) and old.get('boot_id')==boot_id and old.get('cause') in ('host_reboot','zigbee_rejoin'):
+        return dict(old)
+    prior_boot=prev.get('host_boot_id')
+    if boot_id and isinstance(prior_boot,str) and prior_boot!=boot_id:
+        return {'cause':'host_reboot','boot_id':boot_id,'samples':0}
+    if prev.get('status')=='hold' and prev.get('reason') in REJOIN_REASONS:
+        return {'cause':'zigbee_rejoin','boot_id':boot_id,'samples':0}
+    return None
+
+def confirm_recheck(state,config,actual,room_timestamp,now,boot_id):
+    """Stable relay and fresh room sensor; never actuate during revalidation."""
+    recheck=state['restart_recheck']
+    require(0<=(now-stamp(room_timestamp)).total_seconds()<=RESTART_ROOM_MAX_AGE,'restart_room_not_fresh')
+    same=(recheck.get('commission_id')==config['commission_id']
+          and recheck.get('revision')==config['revision']
+          and recheck.get('boot_id')==boot_id
+          and type(recheck.get('relay_on')) is bool and recheck['relay_on']==actual)
+    try:
+        since=(now-stamp(recheck.get('last_ok_utc'))).total_seconds() if same else -1
+        elapsed=(now-stamp(recheck.get('first_ok_utc'))).total_seconds() if same else -1
+    except Hold:since=-1;elapsed=-1
+    if not (0<since<=120 and elapsed>=0):same=False
+    if same:
+        recheck['samples']=min(RESTART_MIN_SAMPLES,recheck.get('samples',0)+1)
+    else:
+        recheck.update(commission_id=config['commission_id'],revision=config['revision'],
+                       relay_on=actual,first_ok_utc=now.isoformat(),samples=1)
+        elapsed=0
+    recheck['last_ok_utc']=now.isoformat()
+    return recheck['samples']>=RESTART_MIN_SAMPLES and elapsed>=RESTART_SETTLE_SECONDS
+
 def owner_claimed():
     return load_state(STATE_PATH).get('owns_relay') is True
 
@@ -230,12 +288,18 @@ def guarded_ha_request(fn):
             return fn(path=path,method=method,payload=payload)
     return wrapped
 
-def cycle(identity,cloud,ha,*,now=None,state_path=None,wait=time.sleep):
+def cycle(identity,cloud,ha,*,now=None,state_path=None,wait=time.sleep,boot_id=None):
     if not matches(identity): return None
     now=now or datetime.now(timezone.utc);path=state_path or STATE_PATH
     with _LOCK:
         prev=load_state(path)
+        boot=host_boot_id() if boot_id is None else boot_id
         s={'schema':1,'device_uuid':UUID,'site_id':SITE,'serial_number':SERIAL,'updated_utc':now.isoformat(),'phase':'uncommissioned','status':'hold','owns_relay':prev.get('owns_relay') is True,'locked':prev.get('locked') is True,'physical_control_active':False,'shadow_ready':False,'readback_verified':False,'service_called':False}
+        if boot:s['host_boot_id']=boot
+        if prev.get('locked') and isinstance(prev.get('latched_reason'),str):
+            s['latched_reason']=prev['latched_reason']
+        recheck=restart_recheck(prev,boot)
+        if recheck is not None:s['restart_recheck']=recheck
         for key in ('commission_id','pump_reg','room_reg','relay_on','revision','mode','comfort_c','frost_c'):
             if key in prev:s[key]=prev[key]
         def done():atomic(path,s);return s
@@ -249,6 +313,7 @@ def cycle(identity,cloud,ha,*,now=None,state_path=None,wait=time.sleep):
                     require(all(prev.get(k)==c[k] for k in ('mode','comfort_c','frost_c')),'config_changed_without_revision')
             s.update({k:c[k] for k in ('commission_id','revision','phase','mode','comfort_c','frost_c','pump_reg','room_reg')})
             if c['phase']=='disarmed':
+                s.pop('restart_recheck',None);s.pop('latched_reason',None)
                 s.update(status='disarmed',owns_relay=False,locked=False,reason='explicit_disarm_no_write');return done()
             require(not (prev.get('owns_relay') and prev.get('commission_id')!=c['commission_id']),'explicit_disarm_before_new_owner')
             # Require a known, uniquely mapped secondary circuit; cloud audit and local shadow validate before arm.
@@ -260,10 +325,18 @@ def cycle(identity,cloud,ha,*,now=None,state_path=None,wait=time.sleep):
             if c['phase']=='shadow':
                 require(not prev.get('owns_relay'),'disarm_before_shadow')
                 require(not (same and prev.get('locked')),'new_commission_id_required')
+                s.pop('restart_recheck',None);s.pop('latched_reason',None)
                 s.update(status='shadow',locked=False,shadow_ready=True,readback_verified=True,reason='shadow_no_write');return done()
             require(same and not prev.get('locked'),'uncommissioned_or_latched_fault')
             require(prev.get('owns_relay') is True or (prev.get('phase')=='shadow' and prev.get('shadow_ready') is True and prev.get('revision')==c['revision'] and 0<=(now-stamp(prev.get('updated_utc'))).total_seconds()<=120),'fresh_matching_shadow_required')
-            require(not (prev.get('owns_relay') and type(prev.get('relay_on')) is bool and prev['relay_on']!=actual),'unexpected_external_relay_change')
+            resumed=False
+            if 'restart_recheck' in s:
+                if not confirm_recheck(s,c,actual,t,now,boot):
+                    s.update(status='recovering',reason='revalidating_'+s['restart_recheck']['cause'],readback_verified=False)
+                    return done()
+                # Stable readings across >=30s. Never clear a real hard lock.
+                s.pop('restart_recheck',None);resumed=True
+            require(resumed or not (prev.get('owns_relay') and type(prev.get('relay_on')) is bool and prev['relay_on']!=actual),'unexpected_external_relay_change')
             s['owns_relay']=True; s['status']='armed_checking';atomic(path,s)
             if s['desired_on']!=actual:
                 s['service_called']=True;s['locked']=True;atomic(path,s) # latch before uncertain I/O, even after abrupt restart
@@ -275,11 +348,19 @@ def cycle(identity,cloud,ha,*,now=None,state_path=None,wait=time.sleep):
                     if s['relay_on']==s['desired_on']:break
                     wait(.5)
                 require(s['relay_on']==s['desired_on'],'relay_readback_mismatch')
+            s.pop('restart_recheck',None);s.pop('latched_reason',None)
             s.update(status='active',locked=False,physical_control_active=True,readback_verified=True,reason='thermostat_active');return done()
         except Exception as exc:
             reason=str(exc) if isinstance(exc,Hold) else type(exc).__name__
-            if s.get('service_called') or reason=='unexpected_external_relay_change':s['locked']=True
-            # No blind switch on stale/unknown state. Keep last relay position and flag a fault.
+            if s.get('service_called') or reason=='unexpected_external_relay_change':
+                s['locked']=True
+                s['latched_reason']=reason
+            # A failed poll invalidates the consecutive stability proof.
+            if 'restart_recheck' in s:
+                s['restart_recheck']['samples']=0
+            if s['locked'] and reason=='uncommissioned_or_latched_fault' and s.get('latched_reason'):
+                reason='latched_'+s['latched_reason']
+            # Do not replay uncertain writes. Preserve the physical position.
             s.update(status='locked' if s['locked'] else 'hold',physical_control_active=False,reason=reason);return done()
 
 def get_local_status(identity):

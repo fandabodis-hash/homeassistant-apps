@@ -1,0 +1,25 @@
+name: F173 isolated Midea 00019 power restoration
+on:
+  pull_request:
+    paths:
+      - "iqfanda-agent/rootfs/app/f171_midea_00019_thermostat.py"
+      - "iqfanda-agent/tests/test_f171_midea_00019_thermostat.py"
+      - "iqfanda-agent/tests/test_f171_offline.py"
+      - "iqfanda-agent/tests/test_f173_midea_00019_recovery.py"
+      - ".github/workflows/f173-00019-power-restoration.yml"
+  push:
+    branches:
+      - "candidate/f173-*"
+jobs:
+  simulated-recovery-only:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Static Python validation
+        run: |
+          python3 -m py_compile iqfanda-agent/rootfs/app/f171_midea_00019_thermostat.py iqfanda-agent/tests/test_f171_midea_00019_thermostat.py iqfanda-agent/tests/test_f173_midea_00019_recovery.py
+      - name: F171 unchanged behavior plus F173 safe recovery (no real I/O)
+        run: |
+          PYTHONPATH=iqfanda-agent/rootfs/app:iqfanda-agent/tests python3 -m unittest -v test_f171_midea_00019_thermostat test_f171_offline test_f173_midea_00019_recovery
