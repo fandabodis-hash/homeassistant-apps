@@ -96,7 +96,7 @@ class IO:
     wait: object
 
 
-def execute(identity, raw_commission, journal, io, *, enabled=False):
+def execute(identity, raw_commission, journal, io, *, enabled=False, mode_delay_zero=False):
     if identity!=IDENTITY:return {'status':'foreign','writes':0}
     if enabled is not True:return {'status':'release_disabled','writes':0}
     intent=False; writes=0; record=None; p=None
@@ -118,7 +118,12 @@ def execute(identity, raw_commission, journal, io, *, enabled=False):
             io.persist(record)
             return result('hold' if p.action.endswith('_hold') else 'confirmed_noop',p.action)
         check(p.group in (AKU,TUV) and type(p.on) is bool,'group_scope')
-        if elapsed<c['min_on_s' if any(before.values()) else 'min_off_s']:
+        # R94 only changes the additional mode-request delay for the exact
+        # existing R92R1 owner. No hardware limit, readback or journal gate removed.
+        check(type(mode_delay_zero) is bool,'r94_delay_flag')
+        if mode_delay_zero:
+            check(c['commission_id']=='ac00678fc22a46dd8b5e86df83214cc6' and c['min_on_s']==36000 and c['min_off_s']==18000 and c['independent_safety_verified'] is True,'r94_delay_scope')
+        if elapsed<(0 if mode_delay_zero else c['min_on_s' if any(before.values()) else 'min_off_s']):
             io.persist(record);return result('hold','equipment_minimum_cycle')
         expected={**before,**dict.fromkeys(p.group,p.on)};check(stable(expected),'interlock_plan_violation')
         def reauthorize():

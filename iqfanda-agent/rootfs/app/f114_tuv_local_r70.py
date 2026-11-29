@@ -206,7 +206,7 @@ def commission_local(identity,cloud,ha,approval):
         return {'status':'commissioned_no_relay_write','pairs':obs.pairs}
 
 
-def cycle(identity,cloud,ha):
+def cycle(identity,cloud,ha,*,mode_delay_zero=False):
     if not matches(identity):return None
     from f114_heating_circuit_local import get_local_status as top_status
     from device_config import load_cached_cloud_config
@@ -227,7 +227,9 @@ def cycle(identity,cloud,ha):
                     obs,detail=observed(identity,load_cached_cloud_config(),ha,top_status(identity),prior,owner,clock())
                     status.update(detail);return obs
                 io=coord.IO(observe,lambda:aku_runtime.read_pairs(ha),lambda g,w:dispatch(ha,g,w),lambda r:legacy.durable(JOURNAL_PATH,r),lambda:load(OWNER_PATH),clock,time.sleep)
-                status.update(coord.execute(IDENTITY,c,j,io,enabled=RELEASE_ARM_ENABLED))
+                status.update(coord.execute(IDENTITY,c,j,io,enabled=RELEASE_ARM_ENABLED,mode_delay_zero=mode_delay_zero))
+                if mode_delay_zero is True:
+                    status.update(effective_min_on_s=0,effective_min_off_s=0,mode_delay_correction='r94')
                 if status.get('status')=='confirmed' and type(status.get('actual_pairs')) is dict:status['pairs']=status['actual_pairs']
                 # New status is authoritative for both groups; legacy AKU
                 # observation remains advisory, not a second writer.
