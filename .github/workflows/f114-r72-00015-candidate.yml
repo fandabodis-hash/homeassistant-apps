@@ -1,4 +1,4 @@
-name: F114 00015 0185 cumulative candidate
+name: F114 00015 0185-0186 cumulative candidate
 on:
   push:
     branches: ["candidate/f114-r72-00015-*"]
@@ -7,6 +7,7 @@ on:
       - "iqfanda-agent/rootfs/app/f114_joint_release_r72.py"
       - "iqfanda-agent/rootfs/app/f114_tuv*.py"
       - "iqfanda-agent/tests/test_f114_joint_release_r72.py"
+      - "iqfanda-agent/tests/test_f114_joint_cloud_r91.py"
       - ".github/workflows/f114-r72-00015-candidate.yml"
 permissions:
   contents: read
@@ -26,14 +27,24 @@ jobs:
           python-version: '3.12'
       - name: Exact version and immutable history
         run: |
-          test "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.185
-          python iqfanda-agent/scripts/check_agent_version.py --minimum 0.1.185
-          python iqfanda-agent/scripts/check_manual_battery_release.py --base-ref 3d9d177bc9bfbcb4284d031d68d2ce1e0485409e
+          version=$(cat iqfanda-agent/rootfs/app/VERSION)
+          case "$version" in
+            0.1.185) base=3d9d177bc9bfbcb4284d031d68d2ce1e0485409e ;;
+            0.1.186) base=fca8a3d04ccfdfeb49956df79682d81592b6a94b ;;
+            *) echo "Unreviewed F114 version: $version" >&2; exit 1 ;;
+          esac
+          python iqfanda-agent/scripts/check_agent_version.py --minimum "$version"
+          python iqfanda-agent/scripts/check_manual_battery_release.py --base-ref "$base"
       - name: Local 00015 tests only, no hardware
         run: |
           for t in test_f114_joint_release_r72.py test_f114_tuv_priority_r70.py test_f114_tuv_r69.py test_f114_aku_live_r68.py test_f114_aku_runtime_r67.py test_f114_aku_pair_parallel_r65.py test_f114_aku_pair_executor_r64.py test_f114_aku_local_r63.py test_heating_circuit_controller.py test_f114_heating_circuit_local.py; do
             python "iqfanda-agent/tests/$t" || exit 1
           done
+          if [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.186 ]; then
+            python iqfanda-agent/tests/test_f114_joint_cloud_r91.py
+            python iqfanda-agent/tests/test_f171_midea_00019_thermostat.py
+            python iqfanda-agent/tests/test_f171_offline.py
+          fi
       - name: Mandatory Linux-only legacy regression (real fcntl; simulated transport)
         run: |
           python -c 'import fcntl; print("NATIVE_LINUX_FCNTL_AVAILABLE")'
@@ -46,5 +57,6 @@ jobs:
       - uses: docker/setup-buildx-action@v3
       - name: Build local ARM64 image, never push or run services
         run: |
-          docker buildx build --platform linux/arm64 --load -t f114-r72-review:0.1.185 iqfanda-agent
-          docker run --rm --network none --platform linux/arm64 --entrypoint python3 f114-r72-review:0.1.185 -c 'from pathlib import Path; import f114_joint_release_r72 as m; import f114_tuv_local_r70 as r; from zoneinfo import ZoneInfo; assert m.installed_version()=="0.1.185"; assert r.RELEASE_ARM_ENABLED is False; assert r.legacy.RELEASE_ARM_ENABLED is False; assert not r.local_claim(); assert ZoneInfo("Europe/Prague"); print("PASS_ARM64_IMPORT_NO_SERVICES_NO_WRITES")'
+          version=$(cat iqfanda-agent/rootfs/app/VERSION)
+          docker buildx build --platform linux/arm64 --load -t "f114-r72-review:$version" iqfanda-agent
+          docker run --rm --network none --platform linux/arm64 --entrypoint python3 "f114-r72-review:$version" -c 'from pathlib import Path; import f114_joint_release_r72 as m; import f114_tuv_local_r70 as r; from zoneinfo import ZoneInfo; assert m.installed_version()==m.VERSION and m.VERSION in ("0.1.185","0.1.186"); assert r.RELEASE_ARM_ENABLED is False; assert r.legacy.RELEASE_ARM_ENABLED is False; assert not r.local_claim(); assert ZoneInfo("Europe/Prague"); print("PASS_ARM64_IMPORT_NO_SERVICES_NO_WRITES")'
