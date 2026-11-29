@@ -1,10 +1,7 @@
 {
-  "agent_version": "0.1.185",
-  "build_inputs": {
-    "Dockerfile": "663f98d078e3873a5ba253a9b1703dc3158f5b5840b974bb41b6a2737d91f1ef",
-    "config.yaml": "223201ef45847060c94f822fe5f6c1dce672278088f38cdb220008c115eb6b04"
-  },
+  "schema_version": 1,
   "feature": "local_manual_battery",
+  "agent_version": "0.1.185",
   "files": {
     "VERSION": "7e555e7a3aea1eb8fec32b2074e0879b0ec6bfbf211bd19d8495c1549b171c87",
     "battery_control_canary.py": "27d4538b8388bd8ca065c26f1cab4fc9e26d026e603a338c3f79a4b667f07a9d",
@@ -42,7 +39,7 @@
     "f114_tuv_local_r70.py": "43a3280137fe13ad7b69209566e748e61947c4cde09623605c66b82819224faf",
     "f114_tuv_priority_r70.py": "619d2b51b8c969d154dc0b20ba8874a82284fa4a95bb682134ae5d3e23faef1c",
     "f114_tuv_settings_r69.py": "52d869f3823a35e8a52eb51aececa516cce05a7920c2c9fdd25b56cae3f445d0",
-    "f171_midea_00019_thermostat.py": "2d015c9bacc62fb703bce2b2a74d6a3ac9328301ef8d1c2fcb76de856457e3d0",
+    "f171_midea_00019_thermostat.py": "3dc6d3d939c5bbcb276a0a8476946193a5e8317e4095e41c92f5bf75bebcdb45",
     "foxess_00018_owner_recovery.py": "ccdce2c0ba98ee80b8b447a8242797c86aba2064bcff843995866760e4c1cf9c",
     "foxess_zero_remote_release.py": "be53097b8d74433c0d51276b5d53c52fb3af515a4376b7d8c8aa76ee6705abac",
     "heartbeat.py": "9da35c92aa76f9eac46720c00fc919e984034d5db94fd1ce4d7d6a22ee4b2f9d",
@@ -55,6 +52,9 @@
   "rootfs_files": {
     "etc/services.d/iqfanda/run": "14f3f2fbe262d2884bf40082a75876b25c300085995d69c4d3e67e4c670fe735"
   },
-  "runtime_fingerprint": "6debb8a1d5c059f2d8036d146e694bae3c98a5dcb81d4831f3eabbce04a6658a",
-  "schema_version": 1
+  "build_inputs": {
+    "Dockerfile": "663f98d078e3873a5ba253a9b1703dc3158f5b5840b974bb41b6a2737d91f1ef",
+    "config.yaml": "223201ef45847060c94f822fe5f6c1dce672278088f38cdb220008c115eb6b04"
+  },
+  "runtime_fingerprint": "5bad3dcf635c703735fe6e48111f2ded0ab8163f3dd7bd9279dc259a55ed05c4"
 }

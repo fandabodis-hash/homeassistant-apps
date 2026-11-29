@@ -175,12 +175,20 @@
       "revision": 25,
       "runtime_fingerprint": "6debb8a1d5c059f2d8036d146e694bae3c98a5dcb81d4831f3eabbce04a6658a",
       "source_fingerprint": "d57a3845eb55df89303a0dbb0dbbaa31e012884aa312280fbc08d180982ff49b"
+    },
+    {
+      "agent_version": "0.1.185",
+      "reason": "F173 00019 safe local reboot/ZHA revalidation candidate with 3 stable samples and retained hard faults; exact F171 only, no device deployment or physical evidence",
+      "revision": 26,
+      "runtime_fingerprint": "5bad3dcf635c703735fe6e48111f2ded0ab8163f3dd7bd9279dc259a55ed05c4",
+      "source_fingerprint": "afbe0d226c26f81c6cc9a7c7f2e62d983537e214fed3bc64c23fed75fc847a0b"
     }
   ],
   "feature": "local_manual_battery",
   "files": {
     ".github/workflows/f106-midea-00019-readonly.yml": "02eb178a2f836e15a2166ee4bc6d27eaa0f859f080cdb987e042932752bfc7f8",
     ".github/workflows/f114-r72-00015-candidate.yml": "8e64479963779a773e7d10c408aba1821359e95d8369ae9150d0e94bb5f5f43a",
+    ".github/workflows/f173-00019-power-restoration.yml": "f52eb5752bbb50e3ca042e8056cf5272c31181d736e57e78a08cd82a1162465f",
     ".github/workflows/f57-foxess-renewal-candidate.yml": "bc723927ef9bbd88ce1cfde5e602afab888abe21fc1ea944e770782a295b6860",
     ".github/workflows/f58-foxess-only-175.yml": "75c6cdc4cfbc0b00f729d7ae18f847e4384a946e52857603a3c62ed632566c9e",
     ".github/workflows/manual-battery-release-guard.yml": "385b1d05f7da7a049e57ea4397f2260acf77f86a107aa6c3818e1d4ea3eabe3b",
@@ -224,7 +232,7 @@
     "iqfanda-agent/rootfs/app/f114_tuv_local_r70.py": "43a3280137fe13ad7b69209566e748e61947c4cde09623605c66b82819224faf",
     "iqfanda-agent/rootfs/app/f114_tuv_priority_r70.py": "619d2b51b8c969d154dc0b20ba8874a82284fa4a95bb682134ae5d3e23faef1c",
     "iqfanda-agent/rootfs/app/f114_tuv_settings_r69.py": "52d869f3823a35e8a52eb51aececa516cce05a7920c2c9fdd25b56cae3f445d0",
-    "iqfanda-agent/rootfs/app/f171_midea_00019_thermostat.py": "2d015c9bacc62fb703bce2b2a74d6a3ac9328301ef8d1c2fcb76de856457e3d0",
+    "iqfanda-agent/rootfs/app/f171_midea_00019_thermostat.py": "3dc6d3d939c5bbcb276a0a8476946193a5e8317e4095e41c92f5bf75bebcdb45",
     "iqfanda-agent/rootfs/app/foxess_00018_owner_recovery.py": "ccdce2c0ba98ee80b8b447a8242797c86aba2064bcff843995866760e4c1cf9c",
     "iqfanda-agent/rootfs/app/foxess_zero_remote_release.py": "be53097b8d74433c0d51276b5d53c52fb3af515a4376b7d8c8aa76ee6705abac",
     "iqfanda-agent/rootfs/app/heartbeat.py": "9da35c92aa76f9eac46720c00fc919e984034d5db94fd1ce4d7d6a22ee4b2f9d",
@@ -259,6 +267,7 @@
     "iqfanda-agent/tests/test_f171_midea_00019_thermostat.py": "da46f06e204e4ed608d2baa2d10cca34b1d09197fe109a287439ef163d88927e",
     "iqfanda-agent/tests/test_f171_offline.py": "580524754020c37fdb9aee5a8e903602bb960521dd6815384860981e0da67d9e",
     "iqfanda-agent/tests/test_f171_release_contract.py": "261b23591b480739c4634296df4d1b24bb3393929cf1a3e832e10038f9742f89",
+    "iqfanda-agent/tests/test_f173_midea_00019_recovery.py": "6774fb841d96e8b3c8983e2a7d753104f40f55b4db15b60d93f425973758ad6c",
     "iqfanda-agent/tests/test_f58_foxess_only_175.py": "c192f98fc1ff90b06b4b64c736efd694513379305e24c3382b7c602a6025bcc1",
     "iqfanda-agent/tests/test_f99_00018_owner_recovery.py": "1f19a80ab04c2e738063c5c60341c69949b379aab491ee26028ae30e573c2fc9",
     "iqfanda-agent/tests/test_foxess_battery_control.py": "d151fedf33527b8bac67430b4de9d7c997f010463da3c91ffb9f49947a69ed0c",
@@ -338,7 +347,7 @@
       "unavailable_reason": null
     }
   },
-  "runtime_fingerprint": "6debb8a1d5c059f2d8036d146e694bae3c98a5dcb81d4831f3eabbce04a6658a",
+  "runtime_fingerprint": "5bad3dcf635c703735fe6e48111f2ded0ab8163f3dd7bd9279dc259a55ed05c4",
   "schema_version": 1,
-  "source_fingerprint": "d57a3845eb55df89303a0dbb0dbbaa31e012884aa312280fbc08d180982ff49b"
+  "source_fingerprint": "afbe0d226c26f81c6cc9a7c7f2e62d983537e214fed3bc64c23fed75fc847a0b"
 }
