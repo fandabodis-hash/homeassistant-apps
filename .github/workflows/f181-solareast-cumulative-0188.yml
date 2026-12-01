@@ -36,6 +36,7 @@ jobs:
           python iqfanda-agent/scripts/check_manual_battery_release.py --base-ref 7d0dfbcfccbea0dbe307f008481e7e3977822427
       - name: SolarEast simulation and 187 to 188 compatibility
         run: |
+          version=$(cat iqfanda-agent/rootfs/app/VERSION)
           python iqfanda-agent/tests/test_f179_solareast_readonly.py
           python iqfanda-agent/tests/test_f180_solareast_cloud_probe.py
           if [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.188 ]; then

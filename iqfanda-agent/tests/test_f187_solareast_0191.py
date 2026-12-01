@@ -166,7 +166,8 @@ class TestCumulative(unittest.TestCase):
         previous=json.loads(subprocess.check_output(["git","show",BASE+":"+p],cwd=ROOT))
         current=json.loads((ROOT/p).read_bytes())
         self.assertEqual(current["agent_version"],"0.1.191")
-        self.assertEqual(current["change_history"][:-1],previous["change_history"])
+        self.assertEqual(current["change_history"][:len(previous["change_history"])],previous["change_history"])
+        self.assertTrue(all(x["agent_version"]=="0.1.191" for x in current["change_history"][len(previous["change_history"]):]))
         self.assertEqual(current["profiles"],previous["profiles"])
         self.assertTrue(set(previous["files"])<=set(current["files"]))
         permitted={"iqfanda-agent/config.yaml",APP+"VERSION",APP+"command_worker.py",

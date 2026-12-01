@@ -217,13 +217,20 @@
       "revision": 31,
       "runtime_fingerprint": "8d42d6ead7751fa49a53867c70938b33c7bc844a90a0d3c04125dcab3b5b9b6b",
       "source_fingerprint": "0f9373192901afba185ee19f0b202f25b987191562d4018be8a0ee7e789b1311"
+    },
+    {
+      "agent_version": "0.1.191",
+      "reason": "F187 R2 draft CI correction: set exact version in historical regression step; preserve prior tests and runtime bytes; no physical evidence changes",
+      "revision": 32,
+      "runtime_fingerprint": "8d42d6ead7751fa49a53867c70938b33c7bc844a90a0d3c04125dcab3b5b9b6b",
+      "source_fingerprint": "c956af08f6cb6e296e68dafe453e3e2aa447c423a0b3799928fc82e7da26569c"
     }
   ],
   "feature": "local_manual_battery",
   "files": {
     ".github/workflows/f106-midea-00019-readonly.yml": "a8c2ac449141bb9416cda21db3ca7ef2ac230f20f165c54fd9141a0666b253d6",
     ".github/workflows/f114-r72-00015-candidate.yml": "3dc401a6fd25ec4cec1730bfb7baa7fcb90bc43d9e5776e36c0eda40519d2713",
-    ".github/workflows/f181-solareast-cumulative-0188.yml": "3c77270334b5f614e822ec5924c6551f6404ad0f5cd274cc762aa01f00fad95d",
+    ".github/workflows/f181-solareast-cumulative-0188.yml": "98d75dda57ec7c6f7228df6e84211a40ba7c6afd32eaed8aa4d56487f99df549",
     ".github/workflows/f57-foxess-renewal-candidate.yml": "bc723927ef9bbd88ce1cfde5e602afab888abe21fc1ea944e770782a295b6860",
     ".github/workflows/f58-foxess-only-175.yml": "75c6cdc4cfbc0b00f729d7ae18f847e4384a946e52857603a3c62ed632566c9e",
     ".github/workflows/manual-battery-release-guard.yml": "385b1d05f7da7a049e57ea4397f2260acf77f86a107aa6c3818e1d4ea3eabe3b",
@@ -323,7 +330,7 @@
     "iqfanda-agent/tests/test_f179_solareast_readonly.py": "a386a1714874f5ff6ea20b89f2fd285af82b30d2b27fae994560d90146cfafd4",
     "iqfanda-agent/tests/test_f180_solareast_cloud_probe.py": "503742d2de1fb03536cc4a3270f115378c7819c4309ee37bee32553ddb6324eb",
     "iqfanda-agent/tests/test_f181_cumulative_0188.py": "68addd12c4f7f06cae512f41951d649380e4960cf7d6fe380c4b701191c94226",
-    "iqfanda-agent/tests/test_f187_solareast_0191.py": "74c039fb5c20164e419180b28f9962d4b0d009b4f163335e4c8b69ca810b1427",
+    "iqfanda-agent/tests/test_f187_solareast_0191.py": "f5455130f8ee3d5d5b9e41ca4dd2c8175196cd6a8c0da1a59aa2f18695a55d48",
     "iqfanda-agent/tests/test_f58_foxess_only_175.py": "c192f98fc1ff90b06b4b64c736efd694513379305e24c3382b7c602a6025bcc1",
     "iqfanda-agent/tests/test_f99_00018_owner_recovery.py": "1f19a80ab04c2e738063c5c60341c69949b379aab491ee26028ae30e573c2fc9",
     "iqfanda-agent/tests/test_foxess_battery_control.py": "d151fedf33527b8bac67430b4de9d7c997f010463da3c91ffb9f49947a69ed0c",
@@ -405,5 +412,5 @@
   },
   "runtime_fingerprint": "8d42d6ead7751fa49a53867c70938b33c7bc844a90a0d3c04125dcab3b5b9b6b",
   "schema_version": 1,
-  "source_fingerprint": "0f9373192901afba185ee19f0b202f25b987191562d4018be8a0ee7e789b1311"
+  "source_fingerprint": "c956af08f6cb6e296e68dafe453e3e2aa447c423a0b3799928fc82e7da26569c"
 }
