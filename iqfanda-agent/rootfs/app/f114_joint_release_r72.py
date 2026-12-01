@@ -17,7 +17,8 @@ import f114_tuv_local_r70 as r70
 from f114_aku_settings import IDENTITY
 from f114_aku_pair_executor_r64 import Stop, check
 
-VERSION = '0.1.187'
+VERSION = '0.1.187'  # immutable R91/R94 approval/receipt protocol version
+SUPPORTED_RUNTIME_VERSIONS = (VERSION, '0.1.188')
 CLOUD_KEY = 'f114_joint_commission_r91_v1'
 CLOUD_DOMAIN = b'TNG-IQ-FANDA/00015/R91/commission/v1\0'
 MAX_CLOUD_AGE = 1800
@@ -119,7 +120,7 @@ def tick(identity, cloud, ha):
     # Ordinary shadow reads must not delay the existing room-pump loop.
     r70.RELEASE_ARM_ENABLED = False
     try:
-        check(installed_version() == VERSION, 'installed_version_mismatch')
+        check(installed_version() in SUPPORTED_RUNTIME_VERSIONS, 'installed_version_mismatch')
         check(r70.legacy.RELEASE_ARM_ENABLED is False and r70.aku_runtime.RELEASE_ARM_ENABLED is False, 'legacy_writer_enabled')
         if r70.local_claim() or RECEIPT_PATH.exists() or USED_REQUEST_PATH.exists():
             with r70.shared_lock():
