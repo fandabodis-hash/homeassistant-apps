@@ -10,6 +10,9 @@ PILOT = {"serial_number": "F800711-TNG-00016",
          "site_id": "5def8d5d-23d6-4f6f-8ee1-89c872ae8229"}
 PORT = "/dev/serial/by-id/usb-FTDI_FT232R_USB_UART_BG01FGDW-if00-port0"
 SIGNATURE = (446, 0, 1, 143)
+# F187: exact measured 00016 firmware word, no model/scaling/write approval.
+OBSERVED_00016_SIGNATURE = (448, 0, 1, 143)
+PILOT_SIGNATURES = (SIGNATURE, OBSERVED_00016_SIGNATURE)
 ADDRESSES = (0x004A, 0x0050, 0x0054, 0x0059, 0x0074, 0x0021, 0x0305)
 
 
@@ -94,7 +97,7 @@ def probe_once(*, identity, profile_key, port_path, exclusive_owner_confirmed,
 
         ident = read(0x0360, 4)
         result["identity_reads"].append({"raw_u16": list(ident), "sampled_at_utc": utc()})
-        if ident != SIGNATURE:
+        if ident not in PILOT_SIGNATURES:
             raise ProbeError("HISTORICAL_SIGNATURE_MISMATCH")
         result["signature_match"] = True
         for round_number in (1, 2):
