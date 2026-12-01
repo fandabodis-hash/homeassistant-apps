@@ -144,6 +144,14 @@ def read_isolated(*, runtime_configuration, profile, serial_path, bus_lock):
                 or snapshot.get("telemetry_source") != SOURCE
                 or not isinstance(entities, list) or not entities):
             raise DeyeReadError("incomplete_snapshot")
+        # F114 R117: independent, bounded optional native PV counter. Preserve
+        # all required entities if the supplemental read fails or is unavailable.
+        if serial_path == "/dev/serial/by-id/usb-FTDI_FT232R_USB_UART_BG01EV0L-if00-port0":
+            try:
+                from f114_deye_pv_lifetime_r117 import append_optional
+                append_optional(snapshot, serial_path=serial_path)
+            except Exception:
+                pass
         mark("read_ok", entity_count=len(entities))
         return snapshot
     except Exception as exc:
