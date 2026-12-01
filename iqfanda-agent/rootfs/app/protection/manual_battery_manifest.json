@@ -1,12 +1,12 @@
 {
-  "agent_version": "0.1.191",
+  "agent_version": "0.1.192",
   "build_inputs": {
     "Dockerfile": "663f98d078e3873a5ba253a9b1703dc3158f5b5840b974bb41b6a2737d91f1ef",
-    "config.yaml": "d111535039d147bc9f921ae2b55d11d79c8db893b906b49a025bc4c23b05d959"
+    "config.yaml": "56bbadcc8e122ef98cb44e5cfadf2d680da5aac2c4f1cc8aa147e82bd0608479"
   },
   "feature": "local_manual_battery",
   "files": {
-    "VERSION": "7adeb903f532fdbfeaacbe07d17b74a80fc4a7e9e2528a45bbbca2021120bf0c",
+    "VERSION": "e2d6f8d94dd6201221f0539dd633277b59596fecf4100aa9d4401339c6ad1a71",
     "battery_control_canary.py": "27d4538b8388bd8ca065c26f1cab4fc9e26d026e603a338c3f79a4b667f07a9d",
     "command_worker.py": "854110f9e5e57c127931a3ae20619c2feab7008cd23514304e2288f1663932ce",
     "communication/battery_control_safety.py": "c1637e26fb9b9a17e17c405b7e0e5f92c2d18dcb0165eaf4727793804c518284",
@@ -27,7 +27,7 @@
     "communication/inverter_profiles/goodwe_et_15_30kw.json": "35ce7a5b99f4ff092a209847e260e600e7abf955b3b568b2dbe56b6e318cad3f",
     "communication/inverter_profiles/solax_x3_hybrid_g4.json": "2e571117bbc0a1c455890388f618319b5417f3cf2bf548e1e51222179a811e38",
     "communication/json_utils.py": "5e622e084388923234c044aec1a6199d67a545306649430734c1d8453dc3f8ac",
-    "communication/midea_00019_power.py": "9e52312028dbda60d6ec28235ca00b73ba7549f001e5acce65463950817117ec",
+    "communication/midea_00019_power.py": "fc51cafe95b1d2c982d533d5c9e83a0dced6c04034e5de07c622feeb05d1eaf3",
     "communication/modbus_bus_lock.py": "a5b1e7366e816545e0e3eefbfb1c99c609f85271144d21727b54acbfff4da00c",
     "communication/solareast_cloud_probe.py": "f5531edcbfefca9b52e6eaae3c984d050755f07e08937b2fb29798023c265f61",
     "communication/solareast_inventory_readonly.py": "387814e44a247f53e3ab763eef09addf4444c261355f7327ee76a3d73985058b",
@@ -40,9 +40,10 @@
     "f114_aku_pair_parallel_r65.py": "a304fd091f2f7cc8ed453b725e5dcd490cd95d0fc038bdc615c180b4c2358e32",
     "f114_aku_runtime_r67.py": "03e93595d0e4769b06bb9ecda1c84f42342d693b3b46047d5caaeda683eb9804",
     "f114_aku_settings.py": "0d1bd4471113faf4df403e35c4cebf084b2c24068c675f6d023354762bf31c6d",
-    "f114_deye_telemetry_r107.py": "c84a9398e0b30c242a23bcb6703c57a3d152cb22fc5aeb39fcb9fc0577b69f98",
+    "f114_deye_pv_lifetime_r117.py": "a70c1933cbb2364158e9403d235fdf8999deae4f200a01969cd37ba4b6920491",
+    "f114_deye_telemetry_r107.py": "fafb1ac9468736578d3352d9b1fb0fa0bba2894583c09d40fea111e7cdc9a210",
     "f114_heating_circuit_local.py": "78079f0e4560c38bcaa5be384a13558a2b0d3ce828a6d4be13b6928db86e8eb0",
-    "f114_joint_release_r72.py": "4dcb9d003ccc0ebba7afd2d100627ff0b419dd53c9c32951b0dd497825cc4149",
+    "f114_joint_release_r72.py": "98b670f21f403d8325951ce79ad0853f242f6562bc388280d1b208b2e558f733",
     "f114_joint_timing_r94.py": "dad426e250990a4687633bd4294f26a131185a63d840157d60f75eb907da1b39",
     "f114_tuv_decision_r69.py": "07e39e7b5202cd8dc1fb89141ba296b1d1b0fad3424deaa8633608bd17c2eb91",
     "f114_tuv_local_r70.py": "3c366d5e85b11b87f99ee293a15acde2ee61e8fa013ce2a732376a55be9e0768",
@@ -62,6 +63,6 @@
   "rootfs_files": {
     "etc/services.d/iqfanda/run": "14f3f2fbe262d2884bf40082a75876b25c300085995d69c4d3e67e4c670fe735"
   },
-  "runtime_fingerprint": "8d42d6ead7751fa49a53867c70938b33c7bc844a90a0d3c04125dcab3b5b9b6b",
+  "runtime_fingerprint": "47631fa8fffb0bbb84ad71566021f06a45dd7a366bebbfd6eb1871f211df4a3d",
   "schema_version": 1
 }
