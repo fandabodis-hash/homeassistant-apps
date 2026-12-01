@@ -1,0 +1,51 @@
+name: F181 SolarEast cumulative 0188 candidate
+on:
+  push:
+    branches: ["candidate/f181-solareast-00016-0188"]
+  pull_request:
+    paths:
+      - "iqfanda-agent/rootfs/app/communication/solareast*.py"
+      - "iqfanda-agent/tests/test_f179*.py"
+      - "iqfanda-agent/tests/test_f180*.py"
+      - "iqfanda-agent/tests/test_f181*.py"
+      - ".github/workflows/f181-solareast-cumulative-0188.yml"
+permissions:
+  contents: read
+jobs:
+  cumulative:
+    runs-on: ubuntu-latest
+    env:
+      PYTHONPATH: iqfanda-agent/rootfs/app:iqfanda-agent/tests
+      PYTHONDONTWRITEBYTECODE: "1"
+      F114_R67_REQUIRE_REAL_TOP: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Exact cumulative release and physical evidence history
+        run: |
+          test "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.188
+          python iqfanda-agent/scripts/check_agent_version.py --minimum 0.1.188
+          python iqfanda-agent/scripts/check_manual_battery_release.py --base-ref 7d0dfbcfccbea0dbe307f008481e7e3977822427
+      - name: SolarEast simulation and 187 to 188 compatibility
+        run: |
+          python iqfanda-agent/tests/test_f179_solareast_readonly.py
+          python iqfanda-agent/tests/test_f180_solareast_cloud_probe.py
+          python iqfanda-agent/tests/test_f181_cumulative_0188.py
+          python -m py_compile iqfanda-agent/rootfs/app/communication/solareast*.py iqfanda-agent/rootfs/app/command_worker.py
+      - name: Existing 00015 and 00019 simulations on the candidate
+        run: |
+          for t in test_f114_joint_release_r72.py test_f114_joint_cloud_r91.py test_f114_joint_timing_r94.py test_f114_tuv_priority_r70.py test_f114_tuv_r69.py test_f114_aku_live_r68.py test_f114_aku_runtime_r67.py test_f114_aku_pair_parallel_r65.py test_f114_aku_pair_executor_r64.py test_f114_aku_local_r63.py test_heating_circuit_controller.py test_f114_heating_circuit_local.py test_f171_midea_00019_thermostat.py test_f171_offline.py test_f169_agent.py; do
+            python "iqfanda-agent/tests/$t" || exit 1
+          done
+      - uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+      - uses: docker/setup-buildx-action@v3
+      - name: ARM64 build and offline import, no services or device access
+        run: |
+          docker buildx build --platform linux/arm64 --load -t f181-review:0.1.188 iqfanda-agent
+          docker run --rm --network none --platform linux/arm64 --entrypoint python3 f181-review:0.1.188 -c 'import inspect, termios; from pymodbus.client import ModbusSerialClient; import communication.solareast_readonly as s; import communication.solareast_cloud_probe as b; import f114_joint_release_r72 as j; import f114_tuv_local_r70 as r; assert j.installed_version()=="0.1.188" and j.installed_version() in j.SUPPORTED_RUNTIME_VERSIONS; assert hasattr(termios,"TIOCEXCL"); assert "device_id" in inspect.signature(ModbusSerialClient.read_holding_registers).parameters; assert not r.RELEASE_ARM_ENABLED and not r.legacy.RELEASE_ARM_ENABLED; assert b.EXPECTED["read_only"] is True; print("PASS_F181_ARM64_IMPORT_NO_PHYSICAL_IO")'
