@@ -322,6 +322,15 @@ def send_heartbeat(config: dict) -> dict:
 
     communication_state = build_communication_state()
 
+    # F114 R107: exact pilot, observation only; no serial, HA or cloud I/O here.
+    try:
+        from f114_deye_telemetry_r107 import status as _deye_status, STATUS_KEY as _DEYE_KEY
+        _deye = _deye_status(config)
+        if _deye is not None:
+            communication_state[_DEYE_KEY] = _deye
+    except Exception as _deye_exc:
+        logging.warning("F114 DEYE status unavailable: %s", type(_deye_exc).__name__)
+
     # F132: exclusively for FANDA 00019 and only from real USB inventory.
     # No serial reads, device commands, configuration writes or side effects.
     if str(config.get("device_uuid") or "").lower() == "648d4229-7c17-400f-bbed-ffe5ab04b844":
