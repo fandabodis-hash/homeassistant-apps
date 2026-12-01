@@ -4267,6 +4267,22 @@ def execute_command(
         )
         return
 
+    # F180_SOLAREAST_00016_READONLY_START
+    if (
+        command_type == "solareast_00016_modbus_readonly_v1"
+        and identity.get("device_uuid") == "e08b4744-4154-4ef5-b0fe-6ddaedaf6116"
+        and identity.get("site_id") == "5def8d5d-23d6-4f6f-8ee1-89c872ae8229"
+    ):
+        from communication.solareast_cloud_probe import execute_readonly_command
+        execute_readonly_command(
+            identity=identity,
+            command_id=command_id,
+            command_payload=command_payload,
+            submit_result=submit_command_result,
+        )
+        return
+    # F180_SOLAREAST_00016_READONLY_END
+
     # F107: strictly one device, read-only Midea RTU. No universal Modbus writes.
     if (
         command_type == "midea_00019_modbus_readonly_v1"
