@@ -1,0 +1,6 @@
+# F114 R110 — cumulative 0.1.190 candidate
+
+Base: 19c18f13a3c95379290773062df107393e4a44b2 (released 189). Scope: exact 00015 DEYE telemetry only.
+Evidence: physical survey F114_R109R1_00015_DEYE_IDENTITA_20261201-131941-264.txt; read-only command a8bc2644-81d0-48e7-a0d1-af855ca20df0; all 21 blocks passed. Compared with F36_R6R3R8 survey 2026-10-05: identity register 1 changed from 1 to 1280 (0x0500), all other identity words and serial matched. Request unit remains 1.
+Keep the existing gate for normal identities and every other installation. Only the exact previously measured FTDI path, local 00015 UUID/site and exact 22-word identity fingerprint accept 0x0500. Do not write registers, change transport addresses, weaken interlocks, change register mapping, or certify control hardware. Original source values retained; add explicit diagnostic verification method and transport unit. Test actual child against the measured survey replay, negative identities, and 189 regressions.
+Existing signed 187 approval and R94 timing remain valid. SolarEast, Midea, existing controls and prior physical evidence retained. Manual-only OTA after CI and device-specific readiness. No physical confirmation of recovered streaming until new live samples arrive.
