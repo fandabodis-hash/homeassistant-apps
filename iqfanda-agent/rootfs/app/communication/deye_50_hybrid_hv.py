@@ -1062,7 +1062,7 @@ def _live_entities(
     return result
 
 
-def read_snapshot(
+def _read_snapshot_in_process(
     *,
     runtime_configuration: dict[str, Any],
     profile: dict[str, Any],
@@ -1385,3 +1385,21 @@ def read_snapshot(
         "entities":
             entities,
     }
+
+
+def read_snapshot(
+    *, runtime_configuration: dict[str, Any], profile: dict[str, Any],
+    serial_path: str, bus_lock: Any,
+) -> dict[str, Any]:
+    """F114 R107: exact 00015 only; all other installations retain the original reader."""
+    from device_config import load_device_identity
+    from f114_deye_telemetry_r107 import matches, read_isolated
+    try:
+        identity = load_device_identity()
+    except (OSError, ValueError, TypeError):
+        identity = None
+    args = dict(runtime_configuration=runtime_configuration, profile=profile,
+                serial_path=serial_path, bus_lock=bus_lock)
+    if matches(identity):
+        return read_isolated(**args)
+    return _read_snapshot_in_process(**args)

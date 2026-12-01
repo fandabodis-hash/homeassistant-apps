@@ -2016,9 +2016,17 @@ def odeslat_baterie_telemetrii(
 def odeslat_telemetrii_jednou() -> int:
     """Nacte a odesle jeden snapshot FVE telemetrie."""
     identity = load_device_identity()
-    cloud_config = load_cached_cloud_config()
+    from f114_deye_telemetry_r107 import stage_for, classify
+    stage = stage_for(identity)
+    stage("config_loading")
+    try:
+        cloud_config = load_cached_cloud_config()
+    except Exception as exc:
+        stage("config_error", error_code=type(exc).__name__)
+        raise
 
     if not isinstance(cloud_config, dict):
+        stage("config_missing")
         raise RuntimeError(
             "Cloudova konfigurace zatim neni dostupna."
         )
@@ -2027,6 +2035,7 @@ def odeslat_telemetrii_jednou() -> int:
         cloud_config
     )
 
+    stage("battery_telemetry")
     try:
         odeslat_baterie_telemetrii(
             identity=identity,
@@ -2038,11 +2047,14 @@ def odeslat_telemetrii_jednou() -> int:
             exc,
         )
 
+    revision = cloud_config.get("config_version")
+    stage("config_selection", config_version=revision if type(revision) is int else None)
     runtime_configuration = najdi_fve_runtime(
         cloud_config
     )
 
     if runtime_configuration is None:
+        stage("config_no_eligible_fve")
         logging.info(
             "Aktivni podporovana FVE telemetrie neni "
             "v cloudove konfiguraci povolena."
@@ -2062,14 +2074,20 @@ def odeslat_telemetrii_jednou() -> int:
 
         return local_interval
 
-    (
-        snapshot,
-        entities,
-        telemetry_source,
-        telemetry_reader,
-    ) = nacti_fve_telemetrii(
-        runtime_configuration
-    )
+    stage("fve_read")
+    try:
+        (
+            snapshot,
+            entities,
+            telemetry_source,
+            telemetry_reader,
+        ) = nacti_fve_telemetrii(
+            runtime_configuration
+        )
+    except Exception as exc:
+        code, blocks = classify(exc)
+        stage("fve_read_error", error_code=code, failed_blocks=blocks)
+        raise
 
     manufacturer = str(
         runtime_configuration.get(
@@ -2092,6 +2110,7 @@ def odeslat_telemetrii_jednou() -> int:
         model,
     )
 
+    stage("pv_surplus_evaluation", entity_count=len(entities))
     try:
         #
         # Rizeni prebytku vzdy dostava stejny
@@ -2119,23 +2138,28 @@ def odeslat_telemetrii_jednou() -> int:
         is True
     )
 
-    response = cloud_client.submit_module_telemetry(
-        device_uuid=str(
-            identity[
-                "device_uuid"
-            ]
-        ),
-        device_token=str(
-            identity[
-                "device_token"
-            ]
-        ),
-        module_key="photovoltaic",
-        source=telemetry_source,
-        captured_at=captured_at,
-        entities=entities,
-        snapshot_complete=snapshot_complete,
-    )
+    stage("cloud_submit", entity_count=len(entities))
+    try:
+        response = cloud_client.submit_module_telemetry(
+            device_uuid=str(
+                identity[
+                    "device_uuid"
+                ]
+            ),
+            device_token=str(
+                identity[
+                    "device_token"
+                ]
+            ),
+            module_key="photovoltaic",
+            source=telemetry_source,
+            captured_at=captured_at,
+            entities=entities,
+            snapshot_complete=snapshot_complete,
+        )
+    except Exception as exc:
+        stage("cloud_error", error_code=type(exc).__name__)
+        raise
 
     if (
         not isinstance(
@@ -2168,11 +2192,13 @@ def odeslat_telemetrii_jednou() -> int:
             else "Neplatna odpoved cloudoveho klienta."
         )
 
+        stage("cloud_rejected", http_status=status_code if type(status_code) is int else None)
         raise RuntimeError(
             "Odeslani FVE telemetrie selhalo. "
             f"HTTP: {status_code}, chyba: {error}"
         )
 
+    stage("cloud_accepted", entity_count=len(entities))
     response_data = response.get(
         "data"
     )
@@ -2210,6 +2236,7 @@ def odeslat_telemetrii_jednou() -> int:
         next_interval,
     )
 
+    stage("pv_surplus_telemetry")
     try:
         odeslat_pv_surplus_telemetrii(
             identity=identity,
@@ -2223,6 +2250,7 @@ def odeslat_telemetrii_jednou() -> int:
             exc,
         )
 
+    stage("cycle_done", entity_count=len(entities))
     return next_interval
 
 
