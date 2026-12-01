@@ -106,6 +106,14 @@ jobs:
             (cd "$old186" && PYTHONPATH=iqfanda-agent/rootfs/app:iqfanda-agent/tests python3 iqfanda-agent/tests/test_f114_joint_cloud_r91.py)
             PYTHONPATH=iqfanda-agent/rootfs/app python3 -m unittest discover -s iqfanda-agent/tests -p 'test_f171_midea_00019_thermostat.py' -v
             PYTHONPATH=iqfanda-agent/rootfs/app python3 -m unittest discover -s iqfanda-agent/tests -p 'test_f171_offline.py' -v
+          elif [ "$version" = "0.1.188" ]; then
+            old187=$(mktemp -d); rmdir "$old187"
+            trap 'git worktree remove --force "$old187" || true' EXIT
+            git worktree add --detach "$old187" 7d0dfbcfccbea0dbe307f008481e7e3977822427
+            (cd "$old187" && PYTHONPATH=iqfanda-agent/rootfs/app:iqfanda-agent/tests python3 iqfanda-agent/tests/test_f114_joint_timing_r94.py)
+            PYTHONPATH=iqfanda-agent/rootfs/app python3 -m unittest discover -s iqfanda-agent/tests -p 'test_f171_midea_00019_thermostat.py' -v
+            PYTHONPATH=iqfanda-agent/rootfs/app python3 -m unittest discover -s iqfanda-agent/tests -p 'test_f171_offline.py' -v
+            PYTHONPATH=iqfanda-agent/rootfs/app:iqfanda-agent/tests python3 iqfanda-agent/tests/test_f181_cumulative_0188.py
           else
             echo "Unreviewed successor version: $version" >&2
             exit 1
