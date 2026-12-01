@@ -1,0 +1,6 @@
+# F114 R108 — cumulative 0.1.189 candidate (NOT RELEASED)
+
+Base: 51046dc1d22b5f3abb57e1d486786a82249d221e (SolarEast 188). R107 source patch: d618a524e4590154ef85a95a88f4b6dd110b86a0.
+Target: exact existing DEYE 00015 installation. Remote OTA only after CI and explicit device-specific preflight. Existing 187 approval protocol, signed timing correction, journal and interlocks are unchanged. SolarEast and Midea source behavior retained; their deployment remains separate.
+The original FC03 decoder runs in a child under the existing per-port lock. A busy bus fails safely after 10 s; a normal child timeout at 120 s terminates and reaps only that child. No register writes, synthetic telemetry, partial snapshots or forced release of another owner's lock. Heartbeat exposes bounded phase/error metadata. Legacy provisioned identities may omit serial but must have the exact device and site UUID; conflicting serials fail matching. A physical disconnection, another indefinitely held lock or failed register may still require further repair.
+CI simulations and ARM64 build are mandatory. No physical evidence is created. Main, backend, frontend and other device configurations are not changed by this candidate.

@@ -1,7 +1,7 @@
 name: F181 SolarEast cumulative 0188 candidate
 on:
   push:
-    branches: ["candidate/f181-solareast-00016-0188"]
+    branches: ["candidate/f181-solareast-00016-0188", "candidate/f114-r108-00015-0189"]
   pull_request:
     paths:
       - "iqfanda-agent/rootfs/app/communication/solareast*.py"
@@ -27,14 +27,27 @@ jobs:
           python-version: "3.12"
       - name: Exact cumulative release and physical evidence history
         run: |
-          test "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.188
-          python iqfanda-agent/scripts/check_agent_version.py --minimum 0.1.188
+          version=$(cat iqfanda-agent/rootfs/app/VERSION)
+          case "$version" in
+            0.1.188|0.1.189) ;;
+            *) echo "Unreviewed successor version: $version" >&2; exit 1 ;;
+          esac
+          python iqfanda-agent/scripts/check_agent_version.py --minimum "$version"
           python iqfanda-agent/scripts/check_manual_battery_release.py --base-ref 7d0dfbcfccbea0dbe307f008481e7e3977822427
       - name: SolarEast simulation and 187 to 188 compatibility
         run: |
           python iqfanda-agent/tests/test_f179_solareast_readonly.py
           python iqfanda-agent/tests/test_f180_solareast_cloud_probe.py
-          python iqfanda-agent/tests/test_f181_cumulative_0188.py
+          if [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.188 ]; then
+            python iqfanda-agent/tests/test_f181_cumulative_0188.py
+          else
+            old188=$(mktemp -d); rmdir "$old188"
+            trap 'git worktree remove --force "$old188" || true' EXIT
+            git worktree add --detach "$old188" 51046dc1d22b5f3abb57e1d486786a82249d221e
+            (cd "$old188" && PYTHONPATH=iqfanda-agent/rootfs/app:iqfanda-agent/tests python iqfanda-agent/tests/test_f181_cumulative_0188.py)
+            python iqfanda-agent/tests/test_f114_r108_cumulative_0189.py
+            python iqfanda-agent/tests/test_f114_deye_telemetry_r107.py
+          fi
           python -m py_compile iqfanda-agent/rootfs/app/communication/solareast*.py iqfanda-agent/rootfs/app/command_worker.py
       - name: Existing 00015 and 00019 simulations on the candidate
         run: |
@@ -47,5 +60,6 @@ jobs:
       - uses: docker/setup-buildx-action@v3
       - name: ARM64 build and offline import, no services or device access
         run: |
-          docker buildx build --platform linux/arm64 --load -t f181-review:0.1.188 iqfanda-agent
-          docker run --rm --network none --platform linux/arm64 --entrypoint python3 f181-review:0.1.188 -c 'import inspect, termios; from pymodbus.client import ModbusSerialClient; import communication.solareast_readonly as s; import communication.solareast_cloud_probe as b; import f114_joint_release_r72 as j; import f114_tuv_local_r70 as r; assert j.installed_version()=="0.1.188" and j.installed_version() in j.SUPPORTED_RUNTIME_VERSIONS; assert hasattr(termios,"TIOCEXCL"); assert "device_id" in inspect.signature(ModbusSerialClient.read_holding_registers).parameters; assert not r.RELEASE_ARM_ENABLED and not r.legacy.RELEASE_ARM_ENABLED; assert b.EXPECTED["read_only"] is True; print("PASS_F181_ARM64_IMPORT_NO_PHYSICAL_IO")'
+          version=$(cat iqfanda-agent/rootfs/app/VERSION)
+          docker buildx build --platform linux/arm64 --load -t "f181-review:$version" iqfanda-agent
+          docker run --rm --network none --platform linux/arm64 --entrypoint python3 "f181-review:$version" -c 'import inspect, termios; from pymodbus.client import ModbusSerialClient; import communication.solareast_readonly as s; import communication.solareast_cloud_probe as b; import f114_joint_release_r72 as j; import f114_tuv_local_r70 as r; assert j.installed_version() in ("0.1.188","0.1.189") and j.installed_version() in j.SUPPORTED_RUNTIME_VERSIONS; assert hasattr(termios,"TIOCEXCL"); assert "device_id" in inspect.signature(ModbusSerialClient.read_holding_registers).parameters; assert not r.RELEASE_ARM_ENABLED and not r.legacy.RELEASE_ARM_ENABLED; assert b.EXPECTED["read_only"] is True; print("PASS_F181_ARM64_IMPORT_NO_PHYSICAL_IO")'

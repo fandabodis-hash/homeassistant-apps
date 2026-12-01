@@ -35,7 +35,8 @@ def matches(identity):
     return (isinstance(identity, dict)
             and str(identity.get("device_uuid", "")).lower() == DEVICE
             and str(identity.get("site_id", "")).lower() == SITE
-            and identity.get("serial_number", SERIAL) == SERIAL)
+            and all(not identity.get(k) or identity[k] == SERIAL
+                    for k in ("serial_number", "device_serial_number")))
 
 
 def mark(phase, **fields):
@@ -46,6 +47,9 @@ def mark(phase, **fields):
         for name in ("error_code", "failed_blocks", "http_status", "entity_count"):
             _status.pop(name, None)
         _status.update(phase=phase, updated_utc=now, **fields)
+        if fields.get("error_code"):
+            _status["last_error"] = {"phase": phase, "code": fields["error_code"],
+                                     "blocks": list(fields.get("failed_blocks", [])), "at_utc": now}
         if phase == "read_ok":
             _status["last_read_ok_utc"] = now
         if phase == "cloud_accepted":
@@ -60,7 +64,8 @@ def status(identity):
     if not matches(identity):
         return None
     with _STATUS_LOCK:
-        return {"schema_version": 1, **_status,
+        # Copy nested fields too, so heartbeat cannot mutate live diagnostics.
+        return {"schema_version": 1, **json.loads(json.dumps(_status)),
                 "phase_age_s": round(max(0.0, time.monotonic() - _changed), 1)}
 
 
@@ -96,7 +101,7 @@ def read_isolated(*, runtime_configuration, profile, serial_path, bus_lock):
     # another owner's lock, create a second master, or retry a still-running child.
     mark("waiting_bus")
     if not bus_lock.acquire(timeout=LOCK_TIMEOUT):
-        mark("read_error", error_code="bus_lock_timeout")
+        mark("read_error", error_code="bus_lock_timeout", failed_blocks=[])
         raise DeyeReadError("bus_lock_timeout")
     try:
         mark("reading_rs485")

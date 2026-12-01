@@ -2019,7 +2019,11 @@ def odeslat_telemetrii_jednou() -> int:
     from f114_deye_telemetry_r107 import stage_for, classify
     stage = stage_for(identity)
     stage("config_loading")
-    cloud_config = load_cached_cloud_config()
+    try:
+        cloud_config = load_cached_cloud_config()
+    except Exception as exc:
+        stage("config_error", error_code=type(exc).__name__)
+        raise
 
     if not isinstance(cloud_config, dict):
         stage("config_missing")
@@ -2043,7 +2047,8 @@ def odeslat_telemetrii_jednou() -> int:
             exc,
         )
 
-    stage("config_selection")
+    revision = cloud_config.get("config_version")
+    stage("config_selection", config_version=revision if type(revision) is int else None)
     runtime_configuration = najdi_fve_runtime(
         cloud_config
     )
