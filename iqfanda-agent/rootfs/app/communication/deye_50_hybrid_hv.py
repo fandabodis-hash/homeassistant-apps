@@ -1062,6 +1062,41 @@ def _live_entities(
     return result
 
 
+# F114 R110: measured 2026-12-01, F114_R109R1 survey. The request
+# address is still 1. Register 1 itself changed to 0x0500. The remaining
+# 22 identity words, including serial and firmware words, match 2026-10-05.
+_R110_PORT = "/dev/serial/by-id/usb-FTDI_FT232R_USB_UART_BG01EV0L-if00-port0"
+_R110_IDENTITY_SHA256 = "8e3c1b07897d740a50edbd71dde9d9b22cf674478b634b07675f47e5c0ef5650"
+
+
+def _r110_verified_identity_variant(
+    registers: dict[int, int], *, device_id: int, serial_path: str
+) -> bool:
+    """Narrow read-only compatibility for the physically verified 00015 unit.
+
+    Never interpret 0x0500 as a transport address, never write it, and never
+    relax the existing identity gate for a different installation or signature.
+    """
+    if device_id != DEVICE_ID or serial_path != _R110_PORT:
+        return False
+    if registers.get(1) != 0x0500:
+        return False
+    import hashlib
+    try:
+        # Exact identity block apart from the one measured changed register.
+        words = [registers[i] for i in range(23) if i != 1]
+        if any(type(word) is not int or not 0 <= word <= 65535 for word in words):
+            return False
+        digest = hashlib.sha256(b"".join(word.to_bytes(2, "big") for word in words)).hexdigest()
+        if digest != _R110_IDENTITY_SHA256:
+            return False
+        from device_config import load_device_identity
+        from f114_deye_telemetry_r107 import matches
+        return matches(load_device_identity())
+    except (OSError, ValueError, TypeError, KeyError):
+        return False
+
+
 def _read_snapshot_in_process(
     *,
     runtime_configuration: dict[str, Any],
@@ -1244,9 +1279,16 @@ def _read_snapshot_in_process(
         ]
         is not True
     ):
-        raise RuntimeError(
-            "Deye 50 HV identity nebyla potvrzena."
-        )
+        if not _r110_verified_identity_variant(
+            registers, device_id=DEVICE_ID, serial_path=serial_path
+        ):
+            raise RuntimeError(
+                "Deye 50 HV identity nebyla potvrzena."
+            )
+        # Preserve the measured word, including its legacy diagnostic field.
+        identity["verified"] = True
+        identity["identity_verification_method"] = "f114_r110_exact_00015_register1_variant"
+        identity["transport_unit_id"] = DEVICE_ID
 
     entities = (
         _live_entities(
