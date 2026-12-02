@@ -18,7 +18,7 @@ from f114_aku_settings import IDENTITY
 from f114_aku_pair_executor_r64 import Stop, check
 
 VERSION = '0.1.187'  # immutable R91/R94 approval/receipt protocol version
-SUPPORTED_RUNTIME_VERSIONS = (VERSION, '0.1.188', '0.1.189', '0.1.190', '0.1.191', '0.1.192')
+SUPPORTED_RUNTIME_VERSIONS = (VERSION, '0.1.188', '0.1.189', '0.1.190', '0.1.191', '0.1.192', '0.1.193')
 CLOUD_KEY = 'f114_joint_commission_r91_v1'
 CLOUD_DOMAIN = b'TNG-IQ-FANDA/00015/R91/commission/v1\0'
 MAX_CLOUD_AGE = 1800

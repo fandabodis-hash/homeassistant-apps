@@ -454,6 +454,16 @@ def main() -> None:
     except Exception as _f171_exc:
         logging.warning("F171 thermostat not started: %s", type(_f171_exc).__name__)
 
+    # F188 R12: exact 00016 pilot; local permission required before any FC03 IO.
+    solareast_live_thread = None
+    try:
+        from device_config import load_device_identity as _f188_identity
+        from communication.solareast_00016_live import matches as _f188_matches, run_forever as _f188_run
+        if _f188_matches(_f188_identity()):
+            solareast_live_thread = vytvorit_vlakno(cil=_f188_run, nazev="f188-00016-live-readonly")
+    except Exception as _f188_exc:
+        logging.warning("F188 SolarEast reader not started: %s", type(_f188_exc).__name__)
+
     local_mixing_thread = vytvorit_vlakno(
         cil=spustit_lokalni_smesovani_00013,
         nazev="f47-00013-local-mixing",
@@ -475,8 +485,12 @@ def main() -> None:
     if local_aku_shadow_thread is not None:
         local_aku_shadow_thread.start()
 
+    if solareast_live_thread is not None:
+        solareast_live_thread.start()
+
     kontrolovat_sluzby(
         {
+            **({"f188-00016-live-readonly": solareast_live_thread} if solareast_live_thread is not None else {}),
             "installer-api": installer_api_thread,
             "host-api": host_api_thread,
             "access-point-manager": access_point_thread,

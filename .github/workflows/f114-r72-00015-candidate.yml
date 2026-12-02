@@ -1,7 +1,7 @@
 name: F114 00015 0185-0192 cumulative candidate
 on:
   push:
-    branches: ["candidate/f114-r72-00015-*"]
+    branches: ["candidate/f114-r72-00015-*", "candidate/f188-r16-00016-0193"]
   pull_request:
     paths:
       - "iqfanda-agent/rootfs/app/f114_joint_release_r72.py"
@@ -39,6 +39,7 @@ jobs:
             0.1.190) base=19c18f13a3c95379290773062df107393e4a44b2 ;;
             0.1.191) base=9aff65135aa34c7433a9f273b1255546fdab5ec4 ;;
             0.1.192) base=ee2f4debe091d9f3eb34018e72cee236ce77c177 ;;
+            0.1.193) base=4c9f0f2657ac9463b3fd9e77709721db2c273de8 ;;
             *) echo "Unreviewed F114 version: $version" >&2; exit 1 ;;
           esac
           python iqfanda-agent/scripts/check_agent_version.py --minimum "$version"
@@ -48,12 +49,12 @@ jobs:
           for t in test_f114_joint_release_r72.py test_f114_tuv_priority_r70.py test_f114_tuv_r69.py test_f114_aku_live_r68.py test_f114_aku_runtime_r67.py test_f114_aku_pair_parallel_r65.py test_f114_aku_pair_executor_r64.py test_f114_aku_local_r63.py test_heating_circuit_controller.py test_f114_heating_circuit_local.py; do
             python "iqfanda-agent/tests/$t" || exit 1
           done
-          if [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.186 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.187 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.188 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.189 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.190 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.191 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.192 ]; then
+          if [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.186 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.187 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.188 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.189 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.190 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.191 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.192 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.193 ]; then
             python iqfanda-agent/tests/test_f114_joint_cloud_r91.py
             python iqfanda-agent/tests/test_f171_midea_00019_thermostat.py
             python iqfanda-agent/tests/test_f171_offline.py
           fi
-          if [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.187 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.188 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.189 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.190 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.191 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.192 ]; then
+          if [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.187 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.188 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.189 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.190 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.191 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.192 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.193 ]; then
             python iqfanda-agent/tests/test_f114_joint_timing_r94.py
           fi
       - name: Mandatory Linux-only legacy regression (real fcntl; simulated transport)
