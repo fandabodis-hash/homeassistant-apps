@@ -1,0 +1,25 @@
+name: F173 R5 00019 model-only recovery tests
+on:
+  push:
+    branches:
+      - candidate/f173-r4-00019-recovery-on-0193
+permissions:
+  contents: read
+jobs:
+  simulation:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Simulated thermostat tests (no production access)
+        env:
+          PYTHONPATH: iqfanda-agent/rootfs/app:iqfanda-agent/tests
+        run: |
+          python3 -m py_compile iqfanda-agent/rootfs/app/f171_midea_00019_thermostat.py
+          python3 -m unittest discover -s iqfanda-agent/tests -p 'test_f171_midea_00019_thermostat.py' -v
+          python3 -m unittest discover -s iqfanda-agent/tests -p 'test_f171_offline.py' -v
+          python3 -m unittest discover -s iqfanda-agent/tests -p 'test_f173_r4_power_recovery.py' -v
+          python3 -m unittest iqfanda-agent/tests/test_f173_r5_kitchen_sensor.py -v
+          python3 -m unittest discover -s iqfanda-agent/tests -p 'test_heating_circuit_controller.py' -v
+          python3 -m unittest discover -s iqfanda-agent/tests -p 'test_f114_heating_circuit_local.py' -v
