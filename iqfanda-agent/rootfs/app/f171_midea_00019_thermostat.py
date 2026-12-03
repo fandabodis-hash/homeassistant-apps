@@ -21,6 +21,10 @@ SITE='980e5e5e-76b4-4cac-9b6c-1f31fa5fd6e1'
 MODULE='059ab88f-4e85-465b-bdf6-6aee4729c06d'
 ROOM='sensor.tze284_9ern5sfh_ts0601_teplota'
 ROOM_IEEE='a4:c1:38:12:7d:73:ea:39'
+# F173 R5: 00019 audit verified these two residential sensors. Never accept AKU/battery as the room sensor.
+KITCHEN='sensor.ewelink_snzb_02p_teplota'
+KITCHEN_IEEE='70:d0:7e:ff:fe:a4:18:e6'
+ROOM_SENSORS={ROOM:(ROOM_IEEE,('_tze284_9ern5sfh',),'TS0601'),KITCHEN:(KITCHEN_IEEE,('ewelink','sonoff'),'SNZB-02P')}
 PUMP='switch.sonoff_zbminir2'
 PUMP_IEEE='c0:2c:ed:ff:fe:bf:86:7b'
 KEY='f171_midea_00019_thermostat_v1'
@@ -82,6 +86,21 @@ def atomic(path,data):
     finally:
         if os.path.exists(tmp): os.unlink(tmp)
 
+def selected_room(mappings):
+    room=mappings.get('midea19-room-temperature')
+    if room is None:return ROOM  # legacy commissioned configuration
+    require(isinstance(room,dict) and room.get('entity_id') in ROOM_SENSORS and room.get('transport')=='zigbee','room_binding_changed')
+    entity=room['entity_id']
+    if entity==KITCHEN:
+        require(room.get('device_id')==KITCHEN_IEEE and room.get('source_device_uuid')==UUID and room.get('capability')=='temperature','room_binding_identity_invalid')
+    else:
+        require(room.get('device_id',ROOM_IEEE)==ROOM_IEEE and room.get('source_device_uuid',UUID)==UUID and room.get('capability','temperature')=='temperature','room_binding_identity_invalid')
+    return entity
+
+def room_from_cloud(cloud):
+    modules=[m for m in cloud['module_runtime_configurations'] if isinstance(m,dict) and m.get('module_key')=='individual_project']
+    return selected_room(modules[0]['configuration']['schema_entity_bindings_v1'])
+
 def config(identity,cloud):
     require(matches(identity),'foreign_device')
     require(isinstance(cloud,dict) and cloud.get('device_uuid')==UUID,'foreign_or_missing_config')
@@ -108,7 +127,7 @@ def config(identity,cloud):
     cfg=exact[0].get('configuration');require(isinstance(cfg,dict),'module_config_missing')
     mappings=cfg.get('schema_entity_bindings_v1');require(isinstance(mappings,dict),'schema_bindings_missing')
     pump=mappings.get('midea19-radiator-pump-switch');require(isinstance(pump,dict) and pump.get('entity_id')==PUMP and pump.get('transport')=='zigbee','pump_binding_changed')
-    room=mappings.get('midea19-room-temperature');require(room is None or (isinstance(room,dict) and room.get('entity_id')==ROOM and room.get('transport')=='zigbee'),'room_binding_changed')
+    selected_room(mappings)
     refs={PUMP,PUMP_IEEE,c['pump_reg']}
     require(not has_ref({k:v for k,v in mappings.items() if k!='midea19-radiator-pump-switch'},refs),'competing_schema_binding')
     # F108 declared a passive duplicate radiator_pump record, separate from
@@ -170,10 +189,11 @@ def has_ref(x,refs):
     if isinstance(x,list): return any(has_ref(v,refs) for v in x)
     return False
 
-def check_hardware(ha,c):
+def check_hardware(ha,c,room_entity=ROOM):
     devices=ha.get_zha_devices(); entries=ha.get_entity_registry_entries()
     require(isinstance(devices,list) and isinstance(entries,list),'zigbee_inventory_unavailable')
-    for entity,ieee,reg,manufacturer,model in [(PUMP,PUMP_IEEE,c['pump_reg'],'sonoff','ZBMINIR2'),(ROOM,ROOM_IEEE,c['room_reg'],'_tze284_9ern5sfh','TS0601')]:
+    room_ieee,manufacturers,room_model=ROOM_SENSORS[room_entity]
+    for entity,ieee,reg,allowed_manufacturers,model in [(PUMP,PUMP_IEEE,c['pump_reg'],('sonoff',),'ZBMINIR2'),(room_entity,room_ieee,c['room_reg'],manufacturers,room_model)]:
         ee=[e for e in entries if isinstance(e,dict) and e.get('entity_id')==entity]
         require(bool(ee),'entity_registry_temporarily_unavailable')
         require(len(ee)==1 and ee[0].get('device_id')==reg and ee[0].get('platform')=='zha' and not ee[0].get('disabled_by'),'entity_registry_mismatch')
@@ -182,7 +202,7 @@ def check_hardware(ha,c):
         require(len(dd)==1 and dd[0].get('device_reg_id')==reg,'zigbee_device_identity_mismatch')
         require(dd[0].get('available') is True,'zigbee_device_temporarily_unavailable')
         sig=dd[0].get('signature') or {}
-        require(str(dd[0].get('manufacturer') or sig.get('manufacturer') or '').lower()==manufacturer and (dd[0].get('model') or sig.get('model'))==model,'zigbee_model_mismatch')
+        require(str(dd[0].get('manufacturer') or sig.get('manufacturer') or '').lower() in allowed_manufacturers and (dd[0].get('model') or sig.get('model'))==model,'zigbee_model_mismatch')
         if entity==PUMP:
             clusters=[str(x).lower() for ep in (sig.get('endpoints') or {}).values() if isinstance(ep,dict) for x in ep.get('input_clusters',[])]
             require(any(x in ('6','0x0006','0x6') for x in clusters),'onoff_cluster_not_verified')
@@ -200,10 +220,10 @@ def stamp(s):
     require(t.tzinfo is not None,'measurement_time_missing_zone')
     return t.astimezone(timezone.utc)
 
-def room_state(ha,now):
-    s=ha.get_entity_state(ROOM)
+def room_state(ha,now,room_entity=ROOM):
+    s=ha.get_entity_state(room_entity)
     require(isinstance(s,dict),'room_entity_unavailable')
-    require(s.get('entity_id')==ROOM,'room_entity_mismatch')
+    require(s.get('entity_id')==room_entity,'room_entity_mismatch')
     require(s.get('state') not in (None,'unknown','unavailable'),'room_measurement_unavailable')
     a=s.get('attributes');require(isinstance(a,dict) and a.get('device_class')=='temperature' and a.get('unit_of_measurement')=='°C','room_unit_invalid')
     t=stamp(s.get('last_reported') or s.get('last_updated'))
@@ -321,9 +341,12 @@ def cycle(identity,cloud,ha,*,now=None,state_path=None,wait=time.sleep,boot_id=N
                 s.update(status='disarmed',owns_relay=False,locked=False,reason='explicit_disarm_no_write');return done()
             require(not (prev.get('owns_relay') and prev.get('commission_id')!=c['commission_id']),'explicit_disarm_before_new_owner')
             # Require a known, uniquely mapped secondary circuit; cloud audit and local shadow validate before arm.
-            check_hardware(ha,c)
+            room_entity=room_from_cloud(cloud)
+            # A mapping edit alone cannot replace the commissioned room registry.
+            # The cloud must explicitly disarm, reselect the registry in shadow and arm.
+            check_hardware(ha,c,room_entity)
             actual=relay_state(ha);s['relay_on']=actual
-            room,t=room_state(ha,now);s.update(room_c=room,room_observed_utc=t)
+            room,t=room_state(ha,now,room_entity);s.update(room_c=room,room_observed_utc=t,room_entity=room_entity)
             s.update(decide(c['mode'],c['comfort_c'],c['frost_c'],room,actual))
             same=prev.get('commission_id')==c['commission_id']
             if c['phase']=='shadow':
