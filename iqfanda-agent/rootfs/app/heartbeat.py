@@ -322,16 +322,20 @@ def send_heartbeat(config: dict) -> dict:
 
     communication_state = build_communication_state()
 
-    # F188 R12: copy a local snapshot; never perform RTU I/O inside heartbeat.
-    if (str(config.get("device_uuid") or "") == "e08b4744-4154-4ef5-b0fe-6ddaedaf6116"
-            and str(config.get("site_id") or "") == "5def8d5d-23d6-4f6f-8ee1-89c872ae8229"):
+    # F188 R28: use the same registered identity as the local reader, not merged options.
+    if str(config.get("device_uuid") or "") == "e08b4744-4154-4ef5-b0fe-6ddaedaf6116":
         communication_state.pop("solareast_00016_live_v1", None)
+        communication_state.pop("solareast_00016_reader_diagnostic_v1", None)
         try:
-            from communication.solareast_00016_live import heartbeat_status as _f188_status
-            _f188_snapshot = _f188_status(config)
-            if _f188_snapshot is not None:
-                communication_state["solareast_00016_live_v1"] = _f188_snapshot
+            from communication.solareast_00016_heartbeat import attach as _f188_attach
+            _f188_attach(communication_state, config)
         except Exception as _f188_exc:
+            communication_state.pop("solareast_00016_live_v1", None)
+            communication_state["solareast_00016_reader_diagnostic_v1"] = {
+                "schema_version": 1, "source": "f188_reader_heartbeat", "status_published": False,
+                "reason": "READER_HEARTBEAT_HOOK_EXCEPTION", "read_only": True,
+                "control_enabled": False, "modbus_writes": False,
+            }
             logging.warning("F188 SolarEast status unavailable: %s", type(_f188_exc).__name__)
 
     # F114 R107: exact pilot, observation only; no serial, HA or cloud I/O here.
