@@ -343,11 +343,13 @@ def run_cycle(identity, *, enabled=local_enabled, reader=read_local_snapshot,
 def run_forever():
     """Independent local thread. No WAN and no cloud commands used for reading."""
     from device_config import load_device_identity
+    from communication.solareast_00016_permission import enabled as permission_enabled
     last_reason = None
     while True:
         started = time.monotonic()
         try:
-            snapshot = run_cycle(load_device_identity())
+            identity = load_device_identity()
+            snapshot = run_cycle(identity, enabled=lambda: permission_enabled(identity))
         except Exception as exc:
             snapshot = inactive(type(exc).__name__)
             record_state(snapshot)

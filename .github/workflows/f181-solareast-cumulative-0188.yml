@@ -1,7 +1,7 @@
 name: F181 SolarEast cumulative 0188 candidate
 on:
   push:
-    branches: ["candidate/f181-solareast-00016-0188", "candidate/f114-r108-00015-0189", "candidate/f114-r110-00015-0190", "candidate/f187-solareast-00016-0191", "candidate/f114-r117-00015-0192", "candidate/f188-r16-00016-0193"]
+    branches: ["candidate/f181-solareast-00016-0188", "candidate/f114-r108-00015-0189", "candidate/f114-r110-00015-0190", "candidate/f187-solareast-00016-0191", "candidate/f114-r117-00015-0192", "candidate/f188-r16-00016-0193", "candidate/f188-r21-00016-0194"]
   pull_request:
     paths:
       - "iqfanda-agent/rootfs/app/communication/solareast*.py"
@@ -29,7 +29,7 @@ jobs:
         run: |
           version=$(cat iqfanda-agent/rootfs/app/VERSION)
           case "$version" in
-            0.1.188|0.1.189|0.1.190|0.1.191|0.1.192|0.1.193) ;;
+            0.1.188|0.1.189|0.1.190|0.1.191|0.1.192|0.1.193|0.1.194) ;;
             *) echo "Unreviewed successor version: $version" >&2; exit 1 ;;
           esac
           python iqfanda-agent/scripts/check_agent_version.py --minimum "$version"
@@ -46,29 +46,37 @@ jobs:
             trap 'git worktree remove --force "$old188" || true' EXIT
             git worktree add --detach "$old188" 51046dc1d22b5f3abb57e1d486786a82249d221e
             (cd "$old188" && PYTHONPATH=iqfanda-agent/rootfs/app:iqfanda-agent/tests python iqfanda-agent/tests/test_f181_cumulative_0188.py)
-            if [ "$version" = 0.1.190 ] || [ "$version" = 0.1.191 ] || [ "$version" = 0.1.192 ] || [ "$version" = "0.1.193" ]; then
+            if [ "$version" = 0.1.190 ] || [ "$version" = 0.1.191 ] || [ "$version" = 0.1.192 ] || [ "$version" = "0.1.193" ] || [ "$version" = "0.1.194" ]; then
               old189=$(mktemp -d); rmdir "$old189"
               trap 'git worktree remove --force "$old188" || true; git worktree remove --force "$old189" || true' EXIT
               git worktree add --detach "$old189" 57c9fd088f37bd8dd54aafac12101859d304fd1e
               (cd "$old189" && PYTHONPATH=iqfanda-agent/rootfs/app:iqfanda-agent/tests python iqfanda-agent/tests/test_f114_r108_cumulative_0189.py)
-              if [ "$version" = 0.1.191 ] || [ "$version" = 0.1.192 ] || [ "$version" = "0.1.193" ]; then
+              if [ "$version" = 0.1.191 ] || [ "$version" = 0.1.192 ] || [ "$version" = "0.1.193" ] || [ "$version" = "0.1.194" ]; then
                 old190=$(mktemp -d); rmdir "$old190"
                 trap 'git worktree remove --force "$old188" || true; git worktree remove --force "$old189" || true; git worktree remove --force "$old190" || true' EXIT
                 git worktree add --detach "$old190" 9aff65135aa34c7433a9f273b1255546fdab5ec4
                 (cd "$old190" && PYTHONPATH=iqfanda-agent/rootfs/app:iqfanda-agent/tests python iqfanda-agent/tests/test_f114_r110_cumulative_0190.py)
                 python -m unittest -v test_f114_r110_cumulative_0190.Identity test_f114_r110_cumulative_0190.ActualChildReplay
-                if [ "$version" = 0.1.192 ] || [ "$version" = "0.1.193" ]; then
+                if [ "$version" = 0.1.192 ] || [ "$version" = "0.1.193" ] || [ "$version" = "0.1.194" ]; then
                   old191=$(mktemp -d); rmdir "$old191"
                   trap 'git worktree remove --force "$old188" || true; git worktree remove --force "$old189" || true; git worktree remove --force "$old190" || true; git worktree remove --force "$old191" || true' EXIT
                   git worktree add --detach "$old191" ee2f4debe091d9f3eb34018e72cee236ce77c177
                   (cd "$old191" && PYTHONPATH=iqfanda-agent/rootfs/app:iqfanda-agent/tests python iqfanda-agent/tests/test_f187_solareast_0191.py)
                   python -m unittest -v test_f187_solareast_0191.TestInventory test_f187_solareast_0191.Timing191
-                  if [ "$version" = "0.1.193" ]; then
+                  if [ "$version" = "0.1.193" ] || [ "$version" = "0.1.194" ]; then
                     old192=$(mktemp -d); rmdir "$old192"
                     git worktree add --detach "$old192" 4c9f0f2657ac9463b3fd9e77709721db2c273de8
                     (cd "$old192" && PYTHONPATH=iqfanda-agent/rootfs/app:iqfanda-agent/tests python iqfanda-agent/tests/test_f114_r117_pv_lifetime_0192.py)
                     git worktree remove --force "$old192"
-                    python -m unittest -v test_f114_r117_pv_lifetime_0192.Native test_f188_r16_cumulative_0193
+                    if [ "$version" = "0.1.194" ]; then
+                      old193=$(mktemp -d); rmdir "$old193"
+                      git worktree add --detach "$old193" c350dd125a80fbb802f6cc3da8e830d57b836307
+                      (cd "$old193" && PYTHONPATH=iqfanda-agent/rootfs/app:iqfanda-agent/tests python iqfanda-agent/tests/test_f188_r16_cumulative_0193.py)
+                      git worktree remove --force "$old193"
+                      python -m unittest -v test_f114_r117_pv_lifetime_0192.Native test_f188_r21_cumulative_0194 test_f188_r21_permission
+                    else
+                      python -m unittest -v test_f114_r117_pv_lifetime_0192.Native test_f188_r16_cumulative_0193
+                    fi
                     python iqfanda-agent/tests/test_f188_r12_local_live.py -v
                   else
                     python iqfanda-agent/tests/test_f114_r117_pv_lifetime_0192.py
@@ -98,7 +106,10 @@ jobs:
         run: |
           version=$(cat iqfanda-agent/rootfs/app/VERSION)
           docker buildx build --platform linux/arm64 --load -t "f181-review:$version" iqfanda-agent
-          docker run --rm --network none --platform linux/arm64 --entrypoint python3 "f181-review:$version" -c 'import inspect, termios; from pymodbus.client import ModbusSerialClient; import communication.solareast_readonly as s; import communication.solareast_cloud_probe as b; import f114_joint_release_r72 as j; import f114_tuv_local_r70 as r; assert j.installed_version() in ("0.1.188","0.1.189","0.1.190","0.1.191","0.1.192","0.1.193") and j.installed_version() in j.SUPPORTED_RUNTIME_VERSIONS; assert hasattr(termios,"TIOCEXCL"); assert "device_id" in inspect.signature(ModbusSerialClient.read_holding_registers).parameters; assert not r.RELEASE_ARM_ENABLED and not r.legacy.RELEASE_ARM_ENABLED; assert b.EXPECTED["read_only"] is True; print("PASS_F181_ARM64_IMPORT_NO_PHYSICAL_IO")'
-          if [ "$version" = "0.1.193" ]; then
+          docker run --rm --network none --platform linux/arm64 --entrypoint python3 "f181-review:$version" -c 'import inspect, termios; from pymodbus.client import ModbusSerialClient; import communication.solareast_readonly as s; import communication.solareast_cloud_probe as b; import f114_joint_release_r72 as j; import f114_tuv_local_r70 as r; assert j.installed_version() in ("0.1.188","0.1.189","0.1.190","0.1.191","0.1.192","0.1.193","0.1.194") and j.installed_version() in j.SUPPORTED_RUNTIME_VERSIONS; assert hasattr(termios,"TIOCEXCL"); assert "device_id" in inspect.signature(ModbusSerialClient.read_holding_registers).parameters; assert not r.RELEASE_ARM_ENABLED and not r.legacy.RELEASE_ARM_ENABLED; assert b.EXPECTED["read_only"] is True; print("PASS_F181_ARM64_IMPORT_NO_PHYSICAL_IO")'
+          if [ "$version" = "0.1.193" ] || [ "$version" = "0.1.194" ]; then
             docker run --rm --network none --platform linux/arm64 --entrypoint python3 "f181-review:$version" -c 'import communication.solareast_00016_live as live; assert len(live.ADDRESSES)==66; assert not live.local_enabled(); assert live.ENABLE_RECORD["control_enabled"] is False and live.ENABLE_RECORD["modbus_writes"] is False; print("PASS_F188_ARM64_READONLY_IMPORT_DISABLED")'
+          fi
+          if [ "$version" = "0.1.194" ]; then
+            docker run --rm --network none --platform linux/arm64 --entrypoint python3 "f181-review:$version" -c 'from communication import solareast_00016_permission as p; from communication import solareast_00016_live as live; assert p.decision(live.IDENTITY,None)=="local"; assert not p.enabled(live.IDENTITY); assert not p.ALLOW["modbus_writes"]; print("PASS_F188_R21_ARM64_PERMISSION_DISABLED")'
           fi
