@@ -252,6 +252,13 @@
       "revision": 36,
       "runtime_fingerprint": "9f3085309a66f9f87f6f370fcf8857774db000c95fee0c37afa9cf61bd884f37",
       "source_fingerprint": "f5390f89e5c9fa6681fc8e5558c67e3562cd1b75d424d0a11b5afca5e12c22d5"
+    },
+    {
+      "agent_version": "0.1.195",
+      "reason": "F173 R6: handle read-only HA API startup failures, preserve hard lock after uncertain service; add simulations; no physical evidence",
+      "revision": 37,
+      "runtime_fingerprint": "1abee5099bee637b87f35d63a2151dfb91bfad6aafc8e3ca6c604a67686794cf",
+      "source_fingerprint": "bcaac9ffe9c0e079b6a58a4b3f32a9740f408339fbc85cb3681670eef5113170"
     }
   ],
   "feature": "local_manual_battery",
@@ -319,7 +326,7 @@
     "iqfanda-agent/rootfs/app/f114_tuv_local_r70.py": "3c366d5e85b11b87f99ee293a15acde2ee61e8fa013ce2a732376a55be9e0768",
     "iqfanda-agent/rootfs/app/f114_tuv_priority_r70.py": "69e39f0d5f697e426eea4ca1b02a98ce9b5e06d53de401a919f752d52ef19cbd",
     "iqfanda-agent/rootfs/app/f114_tuv_settings_r69.py": "52d869f3823a35e8a52eb51aececa516cce05a7920c2c9fdd25b56cae3f445d0",
-    "iqfanda-agent/rootfs/app/f171_midea_00019_thermostat.py": "409aa300c0fcb1c752da5698405b9fd616f919f8a0e4a68bb7667969c0a8815a",
+    "iqfanda-agent/rootfs/app/f171_midea_00019_thermostat.py": "8df3d060091f8fc7a2f43ba735928475b82eba085d9bc38b0f2f754d6b4c6f49",
     "iqfanda-agent/rootfs/app/foxess_00018_owner_recovery.py": "ccdce2c0ba98ee80b8b447a8242797c86aba2064bcff843995866760e4c1cf9c",
     "iqfanda-agent/rootfs/app/foxess_zero_remote_release.py": "be53097b8d74433c0d51276b5d53c52fb3af515a4376b7d8c8aa76ee6705abac",
     "iqfanda-agent/rootfs/app/heartbeat.py": "3904ce65fc5b4f4bec92273faa8286a1292b08e74bc78d0ce78279d56eb1f6d7",
@@ -361,9 +368,9 @@
     "iqfanda-agent/tests/test_f171_midea_00019_thermostat.py": "da46f06e204e4ed608d2baa2d10cca34b1d09197fe109a287439ef163d88927e",
     "iqfanda-agent/tests/test_f171_offline.py": "580524754020c37fdb9aee5a8e903602bb960521dd6815384860981e0da67d9e",
     "iqfanda-agent/tests/test_f171_release_contract.py": "261b23591b480739c4634296df4d1b24bb3393929cf1a3e832e10038f9742f89",
-    "iqfanda-agent/tests/test_f173_r4_power_recovery.py": "fa9985427ba959f0c9320dd0b5f528f957c4edd88e15819533cf378aae7ab2ac",
+    "iqfanda-agent/tests/test_f173_r4_power_recovery.py": "26b64d3ccf7bcc9b0bf3978ad317df48d70c8cf39ff5f1304c07a564c271a2a8",
     "iqfanda-agent/tests/test_f173_r5_kitchen_sensor.py": "131576fe2b25497b4854659c5e4d5af86194a203f28f8decc06013eb3a001fb4",
-    "iqfanda-agent/tests/test_f173_r6_cumulative_0195.py": "b830ea8765c1d54be0b9e13d00448621b49e3bc687c2c61e13445930a90b518e",
+    "iqfanda-agent/tests/test_f173_r6_cumulative_0195.py": "2ba5afc4093b2c7b4069e843b9a01f3fe6c3ce76238ac5f7028993b3a0b7d435",
     "iqfanda-agent/tests/test_f179_solareast_readonly.py": "a386a1714874f5ff6ea20b89f2fd285af82b30d2b27fae994560d90146cfafd4",
     "iqfanda-agent/tests/test_f180_solareast_cloud_probe.py": "503742d2de1fb03536cc4a3270f115378c7819c4309ee37bee32553ddb6324eb",
     "iqfanda-agent/tests/test_f181_cumulative_0188.py": "68addd12c4f7f06cae512f41951d649380e4960cf7d6fe380c4b701191c94226",
@@ -451,7 +458,7 @@
       "unavailable_reason": null
     }
   },
-  "runtime_fingerprint": "9f3085309a66f9f87f6f370fcf8857774db000c95fee0c37afa9cf61bd884f37",
+  "runtime_fingerprint": "1abee5099bee637b87f35d63a2151dfb91bfad6aafc8e3ca6c604a67686794cf",
   "schema_version": 1,
-  "source_fingerprint": "f5390f89e5c9fa6681fc8e5558c67e3562cd1b75d424d0a11b5afca5e12c22d5"
+  "source_fingerprint": "bcaac9ffe9c0e079b6a58a4b3f32a9740f408339fbc85cb3681670eef5113170"
 }

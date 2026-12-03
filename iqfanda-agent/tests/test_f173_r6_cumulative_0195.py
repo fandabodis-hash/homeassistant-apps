@@ -21,7 +21,8 @@ class Cumulative(unittest.TestCase):
         old=json.loads(git('show',BASE+':'+CONTRACT));cur=json.loads((ROOT/CONTRACT).read_bytes())
         self.assertEqual(cur['agent_version'],'0.1.195')
         self.assertEqual(cur['profiles'],old['profiles'])
-        self.assertEqual(cur['change_history'][:-1],old['change_history'])
+        n=len(old['change_history']);self.assertEqual(cur['change_history'][:n],old['change_history'])
+        self.assertTrue(cur['change_history'][n:]);self.assertTrue(all(x['agent_version']=='0.1.195' for x in cur['change_history'][n:]))
         self.assertTrue(set(old['files']) <= set(cur['files']))
         self.assertEqual((ROOT/EVIDENCE).read_bytes(),git('show',BASE+':'+EVIDENCE))
         for p,h in old['files'].items():

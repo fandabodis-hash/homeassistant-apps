@@ -51,7 +51,7 @@
     "f114_tuv_local_r70.py": "3c366d5e85b11b87f99ee293a15acde2ee61e8fa013ce2a732376a55be9e0768",
     "f114_tuv_priority_r70.py": "69e39f0d5f697e426eea4ca1b02a98ce9b5e06d53de401a919f752d52ef19cbd",
     "f114_tuv_settings_r69.py": "52d869f3823a35e8a52eb51aececa516cce05a7920c2c9fdd25b56cae3f445d0",
-    "f171_midea_00019_thermostat.py": "409aa300c0fcb1c752da5698405b9fd616f919f8a0e4a68bb7667969c0a8815a",
+    "f171_midea_00019_thermostat.py": "8df3d060091f8fc7a2f43ba735928475b82eba085d9bc38b0f2f754d6b4c6f49",
     "foxess_00018_owner_recovery.py": "ccdce2c0ba98ee80b8b447a8242797c86aba2064bcff843995866760e4c1cf9c",
     "foxess_zero_remote_release.py": "be53097b8d74433c0d51276b5d53c52fb3af515a4376b7d8c8aa76ee6705abac",
     "heartbeat.py": "3904ce65fc5b4f4bec92273faa8286a1292b08e74bc78d0ce78279d56eb1f6d7",
@@ -65,6 +65,6 @@
   "rootfs_files": {
     "etc/services.d/iqfanda/run": "14f3f2fbe262d2884bf40082a75876b25c300085995d69c4d3e67e4c670fe735"
   },
-  "runtime_fingerprint": "9f3085309a66f9f87f6f370fcf8857774db000c95fee0c37afa9cf61bd884f37",
+  "runtime_fingerprint": "1abee5099bee637b87f35d63a2151dfb91bfad6aafc8e3ca6c604a67686794cf",
   "schema_version": 1
 }

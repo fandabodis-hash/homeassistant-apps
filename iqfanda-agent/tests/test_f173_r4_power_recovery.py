@@ -11,16 +11,21 @@ BOOT_A='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
 BOOT_B='bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
 
 class RestartHA(HA):
+    class HomeAssistantApiError(RuntimeError):pass
     def __init__(self):
         super().__init__()
         self.ready=True
         self.room_age=1
         self.now=NOW
+        self.ha_error=False
+        self.readback_error=False
     def get_zha_devices(self):
+        if self.ha_error:raise self.HomeAssistantApiError('Core starting')
         ds=super().get_zha_devices()
         if not self.ready:ds[1]['available']=False
         return ds
     def get_entity_state(self,entity):
+        if self.readback_error and entity==m.PUMP:raise self.HomeAssistantApiError('readback unavailable')
         s=super().get_entity_state(entity)
         if entity==m.ROOM:
             s['last_reported']=(self.now-timedelta(seconds=self.room_age)).isoformat()
@@ -56,6 +61,29 @@ class TestPowerRecovery(unittest.TestCase):
             self.assertFalse(s['physical_control_active'])
             self.assertEqual(self.h.calls,[True])
         self.assertTrue(self.poll()['physical_control_active'])
+    def test_real_adapter_error_during_boot_preserves_recovery(self):
+        self.arm();self.outage();self.h.ha_error=True
+        for _ in range(4):
+            s=self.poll()
+            self.assertEqual(s['reason'],'zigbee_inventory_unavailable')
+            self.assertFalse(s['locked'])
+            self.assertEqual(s['restart_recheck']['cause'],'host_reboot')
+        self.h.ha_error=False;self.h.ready=True
+        self.check_recovery()
+        self.assertEqual(self.h.calls,[True,True])
+    def test_read_failure_after_service_keeps_hard_lock(self):
+        self.arm()
+        original=self.h.call_binary_power_output_service
+        def call(**kwargs):
+            original(**kwargs);self.h.readback_error=True
+        self.h.call_binary_power_output_service=call
+        self.h.room=25
+        s=self.poll()
+        self.assertTrue(s['locked'])
+        self.assertEqual(s['latched_reason'],'relay_state_unknown')
+        self.h.readback_error=False;self.boot=BOOT_B
+        self.assertTrue(self.poll()['locked'])
+        self.assertEqual(self.h.calls,[True,False])
     def test_long_power_outage_and_delayed_sensor(self):
         self.arm()
         self.outage()

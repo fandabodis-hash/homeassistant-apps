@@ -37,7 +37,7 @@ BOOT_ID_PATH=Path('/proc/sys/kernel/random/boot_id')
 RESTART_SETTLE_SECONDS=30
 RESTART_MIN_SAMPLES=3
 RESTART_ROOM_MAX_AGE=180
-TRANSIENT_REASONS=frozenset(('zigbee_inventory_unavailable','zigbee_device_temporarily_unavailable','entity_registry_temporarily_unavailable','relay_state_unknown','room_entity_unavailable','room_measurement_unavailable','room_measurement_stale','restart_room_not_fresh','automation_inventory_unavailable'))
+TRANSIENT_REASONS=frozenset(('zigbee_inventory_unavailable','zigbee_device_temporarily_unavailable','entity_registry_temporarily_unavailable','relay_state_unknown','room_entity_unavailable','room_measurement_unavailable','room_measurement_stale','restart_room_not_fresh','automation_inventory_unavailable','measurement_time_missing','measurement_time_invalid','measurement_time_missing_zone'))
 _LOCK=threading.RLock()
 _LOCAL=threading.local()
 
@@ -189,8 +189,22 @@ def has_ref(x,refs):
     if isinstance(x,list): return any(has_ref(v,refs) for v in x)
     return False
 
+def ha_read(ha,fn,reason,*args,**kwargs):
+    # The real local HA adapter raises HomeAssistantApiError during Core/ZHA startup.
+    # Convert only read failures; never mask uncertain service calls or bad identities.
+    api_error=getattr(ha,'HomeAssistantApiError',None)
+    try:
+        return fn(*args,**kwargs)
+    except OSError:
+        raise Hold(reason) from None
+    except Exception as exc:
+        if isinstance(api_error,type) and isinstance(exc,api_error):
+            raise Hold(reason) from None
+        raise
+
 def check_hardware(ha,c,room_entity=ROOM):
-    devices=ha.get_zha_devices(); entries=ha.get_entity_registry_entries()
+    devices=ha_read(ha,ha.get_zha_devices,'zigbee_inventory_unavailable')
+    entries=ha_read(ha,ha.get_entity_registry_entries,'entity_registry_temporarily_unavailable')
     require(isinstance(devices,list) and isinstance(entries,list),'zigbee_inventory_unavailable')
     room_ieee,manufacturers,room_model=ROOM_SENSORS[room_entity]
     for entity,ieee,reg,allowed_manufacturers,model in [(PUMP,PUMP_IEEE,c['pump_reg'],('sonoff',),'ZBMINIR2'),(room_entity,room_ieee,c['room_reg'],manufacturers,room_model)]:
@@ -206,7 +220,7 @@ def check_hardware(ha,c,room_entity=ROOM):
         if entity==PUMP:
             clusters=[str(x).lower() for ep in (sig.get('endpoints') or {}).values() if isinstance(ep,dict) for x in ep.get('input_clusters',[])]
             require(any(x in ('6','0x0006','0x6') for x in clusters),'onoff_cluster_not_verified')
-    states=ha.home_assistant_request(path='/states')
+    states=ha_read(ha,ha.home_assistant_request,'automation_inventory_unavailable',path='/states')
     require(isinstance(states,list),'automation_inventory_unavailable')
     # Conservative ownership check, never disable other automations.
     for st in states:
@@ -221,7 +235,7 @@ def stamp(s):
     return t.astimezone(timezone.utc)
 
 def room_state(ha,now,room_entity=ROOM):
-    s=ha.get_entity_state(room_entity)
+    s=ha_read(ha,ha.get_entity_state,'room_entity_unavailable',room_entity)
     require(isinstance(s,dict),'room_entity_unavailable')
     require(s.get('entity_id')==room_entity,'room_entity_mismatch')
     require(s.get('state') not in (None,'unknown','unavailable'),'room_measurement_unavailable')
@@ -231,7 +245,7 @@ def room_state(ha,now,room_entity=ROOM):
     return float(number(s.get('state'),-20,60)),t.isoformat()
 
 def relay_state(ha):
-    s=ha.get_entity_state(PUMP);require(isinstance(s,dict) and s.get('entity_id')==PUMP and s.get('state') in ('on','off'),'relay_state_unknown')
+    s=ha_read(ha,ha.get_entity_state,'relay_state_unknown',PUMP);require(isinstance(s,dict) and s.get('entity_id')==PUMP and s.get('state') in ('on','off'),'relay_state_unknown')
     return s['state']=='on'
 
 def host_boot_id():
