@@ -44,6 +44,7 @@ jobs:
             0.1.195) base=e4208928b587d5e3d74042c28713b416263bfc52 ;;
             0.1.196) base=d1e13e82a0fc7b37a635255ee875bbd5fc5af181 ;;
             0.1.197) base=16639290d6bfcee5e081d14aa895a3796d96cc79 ;;
+            0.1.198) base=087198bbabfbcefb648d075702c518e667eb7946 ;;
             *) echo "Unreviewed F114 version: $version" >&2; exit 1 ;;
           esac
           python iqfanda-agent/scripts/check_agent_version.py --minimum "$version"
@@ -53,17 +54,29 @@ jobs:
           for t in test_f114_joint_release_r72.py test_f114_tuv_priority_r70.py test_f114_tuv_r69.py test_f114_aku_live_r68.py test_f114_aku_runtime_r67.py test_f114_aku_pair_parallel_r65.py test_f114_aku_pair_executor_r64.py test_f114_aku_local_r63.py test_heating_circuit_controller.py test_f114_heating_circuit_local.py; do
             python "iqfanda-agent/tests/$t" || exit 1
           done
-          if [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.186 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.187 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.188 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.189 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.190 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.191 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.192 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.193 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.194 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.195 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.196 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.197 ]; then
+          if [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.186 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.187 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.188 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.189 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.190 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.191 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.192 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.193 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.194 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.195 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.196 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.197 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.198 ]; then
             python iqfanda-agent/tests/test_f114_joint_cloud_r91.py
             python iqfanda-agent/tests/test_f171_midea_00019_thermostat.py
             python iqfanda-agent/tests/test_f171_offline.py
           fi
-          if [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.187 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.188 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.189 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.190 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.191 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.192 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.193 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.194 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.195 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.196 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.197 ]; then
+          if [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.187 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.188 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.189 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.190 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.191 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.192 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.193 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.194 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.195 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.196 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.197 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.198 ]; then
             python iqfanda-agent/tests/test_f114_joint_timing_r94.py
           fi
       - name: R197 power restore journal and startup regression
         run: |
-          python -m unittest -v test_f114_power_recovery_197 test_f114_r197_cumulative
+          if [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.198 ]; then
+            old197=$(mktemp -d); rmdir "$old197"
+            git worktree add --detach "$old197" 087198bbabfbcefb648d075702c518e667eb7946
+            (cd "$old197" && PYTHONPATH=iqfanda-agent/rootfs/app:iqfanda-agent/tests python -m unittest -v test_f114_power_recovery_197 test_f114_r197_cumulative)
+            git worktree remove --force "$old197"
+          else
+            python -m unittest -v test_f114_power_recovery_197 test_f114_r197_cumulative
+          fi
+      - name: R198 independent recovery regression
+        run: |
+          if [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.198 ]; then
+            python -m unittest -v test_f114_startup_r198 test_f114_r198_cumulative
+          fi
       - name: Mandatory Linux-only legacy regression (real fcntl; simulated transport)
         run: |
           python -c 'import fcntl; print("NATIVE_LINUX_FCNTL_AVAILABLE")'
@@ -79,3 +92,6 @@ jobs:
           version=$(cat iqfanda-agent/rootfs/app/VERSION)
           docker buildx build --platform linux/arm64 --load -t "f114-r72-review:$version" iqfanda-agent
           docker run --rm --network none --platform linux/arm64 --entrypoint python3 "f114-r72-review:$version" -c 'from pathlib import Path; import f114_joint_release_r72 as m; import f114_tuv_local_r70 as r; from zoneinfo import ZoneInfo; assert m.installed_version() in getattr(m,"SUPPORTED_RUNTIME_VERSIONS",(m.VERSION,)) and m.VERSION in ("0.1.185","0.1.186","0.1.187"); assert r.RELEASE_ARM_ENABLED is False; assert r.legacy.RELEASE_ARM_ENABLED is False; assert not r.local_claim(); assert ZoneInfo("Europe/Prague"); print("PASS_ARM64_IMPORT_NO_SERVICES_NO_WRITES")'
+          if [ "$version" = 0.1.198 ]; then
+            docker run --rm --network none --platform linux/arm64 --entrypoint python3 "f114-r72-review:$version" -c 'import f114_startup_r198 as r; assert r.installed()=="0.1.198"; assert not any(p.exists() for p in r.LEDGERS.values()); assert not r.allow_transport("call_service",{},r.IDENTITY); print("PASS_R198_OFFLINE_IMPORT_NO_SERVICES")'
+          fi

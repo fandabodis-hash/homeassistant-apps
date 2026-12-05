@@ -173,6 +173,10 @@ def guarded_websocket(fn):
             return fn(command_type=command_type,payload=payload)
         if command_type in ('config/entity_registry/list','zha/devices') and not payload:
             return fn(command_type=command_type,payload=payload)
+        if command_type == 'zha/devices/clusters/attributes/value':
+            from f114_startup_r198 import allow_transport
+            if allow_transport(command_type, payload, device_identity()):
+                return fn(command_type=command_type, payload=payload)
         with shared_lock():
             check(not claimed(), 'aku_owner_requires_rest_guard_or_disarm_for_maintenance')
             return fn(command_type=command_type,payload=payload)

@@ -18,7 +18,7 @@ from f114_aku_settings import IDENTITY
 from f114_aku_pair_executor_r64 import Stop, check
 
 VERSION = '0.1.187'  # immutable R91/R94 approval/receipt protocol version
-SUPPORTED_RUNTIME_VERSIONS = (VERSION, '0.1.188', '0.1.189', '0.1.190', '0.1.191', '0.1.192', '0.1.193', '0.1.194', '0.1.195', '0.1.196', '0.1.197')
+SUPPORTED_RUNTIME_VERSIONS = (VERSION, '0.1.188', '0.1.189', '0.1.190', '0.1.191', '0.1.192', '0.1.193', '0.1.194', '0.1.195', '0.1.196', '0.1.197', '0.1.198')
 CLOUD_KEY = 'f114_joint_commission_r91_v1'
 CLOUD_DOMAIN = b'TNG-IQ-FANDA/00015/R91/commission/v1\0'
 MAX_CLOUD_AGE = 1800
@@ -185,8 +185,8 @@ def run_forever():
         try:
             identity=r70.device_identity()
             if r70.matches(identity):
-                from f114_power_recovery_r197 import run_cycle
-                run_cycle(tick,identity,load_cached_cloud_config(),ha)
+                from f114_startup_r198 import run_cycle
+                run_cycle("joint",tick,identity,load_cached_cloud_config(),ha)
         except Exception as exc:
             logging.warning('F114 R72 local loop hold: %s',type(exc).__name__)
         time.sleep(r70.shadow.POLL_SECONDS)

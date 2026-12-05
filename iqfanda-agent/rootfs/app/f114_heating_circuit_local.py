@@ -435,7 +435,7 @@ def run_forever():
         try:
             identity=load_device_identity()
             if matches(identity):
-                from f114_power_recovery_r197 import run_cycle
-                run_cycle(cycle,identity,load_cached_cloud_config(),ha)
+                from f114_startup_r198 import run_cycle
+                run_cycle("top",cycle,identity,load_cached_cloud_config(),ha)
         except Exception as e:logging.warning('F114 R17 local loop hold: %s',type(e).__name__)
         time.sleep(POLL_SECONDS)

@@ -434,7 +434,8 @@ def send_heartbeat(config: dict) -> dict:
     if str(config.get("device_uuid") or "") == "ec77027b-fea4-464b-bb11-94ea790f2706":
         try:
             from device_config import load_device_identity as _r197_identity
-            from f114_power_recovery_r197 import current_status as _r197_status, STATUS_KEY as _R197_KEY
+            from f114_startup_r198 import current_status as _r197_status
+            from f114_power_recovery_r197 import STATUS_KEY as _R197_KEY
             _r197_registered = _r197_identity()
             if _r197_registered.get("device_token") == config.get("device_token"):
                 _r197 = _r197_status(_r197_registered)
