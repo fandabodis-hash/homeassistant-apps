@@ -430,6 +430,19 @@ def send_heartbeat(config: dict) -> dict:
         except Exception as _r70_exc:
             logging.warning("F114 R70 joint status unavailable: %s", type(_r70_exc).__name__)
 
+    # F114 R197: observation only, exact registered device; no recovery or HA I/O in heartbeat.
+    if str(config.get("device_uuid") or "") == "ec77027b-fea4-464b-bb11-94ea790f2706":
+        try:
+            from device_config import load_device_identity as _r197_identity
+            from f114_power_recovery_r197 import current_status as _r197_status, STATUS_KEY as _R197_KEY
+            _r197_registered = _r197_identity()
+            if _r197_registered.get("device_token") == config.get("device_token"):
+                _r197 = _r197_status(_r197_registered)
+                if _r197 is not None:
+                    communication_state[_R197_KEY] = _r197
+        except Exception as _r197_exc:
+            logging.warning("F114 R197 recovery status unavailable: %s", type(_r197_exc).__name__)
+
     # Observation only: the local battery loop never waits for the heartbeat.
     try:
         from manual_battery_runtime import get_local_battery_status

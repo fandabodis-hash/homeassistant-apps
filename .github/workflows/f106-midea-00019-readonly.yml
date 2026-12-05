@@ -10,6 +10,7 @@ on:
       - "candidate/f188-r21-00016-0194"
       - "candidate/f188-r28-00016-0195"
       - "candidate/f173-r13-unified-0196"
+      - "candidate/f114-r72-00015-power-0197"
   pull_request:
     paths:
       - "iqfanda-agent/rootfs/app/communication/midea_00019_readonly.py"
@@ -226,6 +227,38 @@ jobs:
             (cd "$old195m" && PYTHONPATH=iqfanda-agent/rootfs/app:iqfanda-agent/tests python3 iqfanda-agent/tests/test_f173_r6_cumulative_0195.py)
             git worktree remove --force "$old195m"
             PYTHONPATH=iqfanda-agent/rootfs/app:iqfanda-agent/tests python3 -m unittest -v test_f114_r117_pv_lifetime_0192.Native test_f173_r13_unified_0196 test_f188_r21_permission test_f188_r28_reader_heartbeat
+          elif [ "$version" = "0.1.197" ]; then
+            old191=$(mktemp -d); rmdir "$old191"
+            trap 'git worktree remove --force "$old191" || true' EXIT
+            git worktree add --detach "$old191" ee2f4debe091d9f3eb34018e72cee236ce77c177
+            (cd "$old191" && PYTHONPATH=iqfanda-agent/rootfs/app:iqfanda-agent/tests python3 iqfanda-agent/tests/test_f187_solareast_0191.py)
+            PYTHONPATH=iqfanda-agent/rootfs/app python3 -m unittest discover -s iqfanda-agent/tests -p 'test_f171_midea_00019_thermostat.py' -v
+            PYTHONPATH=iqfanda-agent/rootfs/app python3 -m unittest discover -s iqfanda-agent/tests -p 'test_f171_offline.py' -v
+            old192=$(mktemp -d); rmdir "$old192"
+            git worktree add --detach "$old192" 4c9f0f2657ac9463b3fd9e77709721db2c273de8
+            (cd "$old192" && PYTHONPATH=iqfanda-agent/rootfs/app:iqfanda-agent/tests python3 iqfanda-agent/tests/test_f114_r117_pv_lifetime_0192.py)
+            git worktree remove --force "$old192"
+            old193=$(mktemp -d); rmdir "$old193"
+            git worktree add --detach "$old193" c350dd125a80fbb802f6cc3da8e830d57b836307
+            (cd "$old193" && PYTHONPATH=iqfanda-agent/rootfs/app:iqfanda-agent/tests python3 iqfanda-agent/tests/test_f188_r16_cumulative_0193.py)
+            git worktree remove --force "$old193"
+            old194=$(mktemp -d); rmdir "$old194"
+            git worktree add --detach "$old194" e4208928b587d5e3d74042c28713b416263bfc52
+            (cd "$old194" && PYTHONPATH=iqfanda-agent/rootfs/app:iqfanda-agent/tests python3 iqfanda-agent/tests/test_f188_r21_cumulative_0194.py)
+            git worktree remove --force "$old194"
+            old195s=$(mktemp -d); rmdir "$old195s"
+            git worktree add --detach "$old195s" d1e13e82a0fc7b37a635255ee875bbd5fc5af181
+            (cd "$old195s" && PYTHONPATH=iqfanda-agent/rootfs/app:iqfanda-agent/tests python3 iqfanda-agent/tests/test_f188_r28_cumulative_0195.py)
+            git worktree remove --force "$old195s"
+            old195m=$(mktemp -d); rmdir "$old195m"
+            git worktree add --detach "$old195m" 7bad25c30877f08050231f558b067580372dd9f9
+            (cd "$old195m" && PYTHONPATH=iqfanda-agent/rootfs/app:iqfanda-agent/tests python3 iqfanda-agent/tests/test_f173_r6_cumulative_0195.py)
+            git worktree remove --force "$old195m"
+            old196=$(mktemp -d); rmdir "$old196"
+            git worktree add --detach "$old196" 16639290d6bfcee5e081d14aa895a3796d96cc79
+            (cd "$old196" && PYTHONPATH=iqfanda-agent/rootfs/app:iqfanda-agent/tests python3 iqfanda-agent/tests/test_f173_r13_unified_0196.py)
+            git worktree remove --force "$old196"
+            PYTHONPATH=iqfanda-agent/rootfs/app:iqfanda-agent/tests python3 -m unittest -v test_f114_r117_pv_lifetime_0192.Native test_f114_r197_cumulative test_f114_power_recovery_197 test_f188_r21_permission test_f188_r28_reader_heartbeat
           else
             echo "Unreviewed successor version: $version" >&2
             exit 1

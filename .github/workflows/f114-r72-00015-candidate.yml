@@ -43,6 +43,7 @@ jobs:
             0.1.194) base=c350dd125a80fbb802f6cc3da8e830d57b836307 ;;
             0.1.195) base=e4208928b587d5e3d74042c28713b416263bfc52 ;;
             0.1.196) base=d1e13e82a0fc7b37a635255ee875bbd5fc5af181 ;;
+            0.1.197) base=16639290d6bfcee5e081d14aa895a3796d96cc79 ;;
             *) echo "Unreviewed F114 version: $version" >&2; exit 1 ;;
           esac
           python iqfanda-agent/scripts/check_agent_version.py --minimum "$version"
@@ -52,14 +53,17 @@ jobs:
           for t in test_f114_joint_release_r72.py test_f114_tuv_priority_r70.py test_f114_tuv_r69.py test_f114_aku_live_r68.py test_f114_aku_runtime_r67.py test_f114_aku_pair_parallel_r65.py test_f114_aku_pair_executor_r64.py test_f114_aku_local_r63.py test_heating_circuit_controller.py test_f114_heating_circuit_local.py; do
             python "iqfanda-agent/tests/$t" || exit 1
           done
-          if [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.186 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.187 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.188 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.189 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.190 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.191 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.192 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.193 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.194 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.195 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.196 ]; then
+          if [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.186 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.187 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.188 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.189 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.190 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.191 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.192 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.193 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.194 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.195 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.196 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.197 ]; then
             python iqfanda-agent/tests/test_f114_joint_cloud_r91.py
             python iqfanda-agent/tests/test_f171_midea_00019_thermostat.py
             python iqfanda-agent/tests/test_f171_offline.py
           fi
-          if [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.187 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.188 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.189 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.190 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.191 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.192 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.193 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.194 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.195 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.196 ]; then
+          if [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.187 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.188 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.189 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.190 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.191 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.192 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.193 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.194 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.195 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.196 ] || [ "$(cat iqfanda-agent/rootfs/app/VERSION)" = 0.1.197 ]; then
             python iqfanda-agent/tests/test_f114_joint_timing_r94.py
           fi
+      - name: R197 power restore journal and startup regression
+        run: |
+          python -m unittest -v test_f114_power_recovery_197 test_f114_r197_cumulative
       - name: Mandatory Linux-only legacy regression (real fcntl; simulated transport)
         run: |
           python -c 'import fcntl; print("NATIVE_LINUX_FCNTL_AVAILABLE")'

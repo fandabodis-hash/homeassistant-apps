@@ -3,6 +3,7 @@ on:
   push:
     branches:
       - candidate/f173-r13-unified-0196
+      - candidate/f114-r72-00015-power-0197
 permissions:
   contents: read
 jobs:
