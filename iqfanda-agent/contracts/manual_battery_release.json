@@ -294,11 +294,18 @@
       "revision": 42,
       "runtime_fingerprint": "ee12fd8988876e4c3bdedbbbb78e55adde486e172e3512712ab8f1febb94eabf",
       "source_fingerprint": "4433efa6dd5d6873e7710d0d174f1abc61a4ec69da502a058b76d2eff3c75b50"
+    },
+    {
+      "agent_version": "0.1.199",
+      "reason": "F200 register 0.1.199 in F106 test-model-only VERSION ladder",
+      "revision": 43,
+      "runtime_fingerprint": "ee12fd8988876e4c3bdedbbbb78e55adde486e172e3512712ab8f1febb94eabf",
+      "source_fingerprint": "2636c8fdc9fdc41e6930c90256aafcd1fdf6ed8c04d4c0898c869c842aa39fad"
     }
   ],
   "feature": "local_manual_battery",
   "files": {
-    ".github/workflows/f106-midea-00019-readonly.yml": "38c7e7c3bdc80799cf120ec88a5f16610ffbe4c451b3e36101cffe1531dea9a0",
+    ".github/workflows/f106-midea-00019-readonly.yml": "0e36015ead6aabb49e84c55c77cdfb646ef77721885a67ecec8fc0124a142300",
     ".github/workflows/f114-r72-00015-candidate.yml": "50fd24be385bfb7f85d63548ae7be04ea4360d1b97118f7d89f2e8ee9d03b5db",
     ".github/workflows/f173-r5-00019-model-tests.yml": "9ce6a6cf528e5c686e969da707647380a7d9b901f84d32040b30ba545983f405",
     ".github/workflows/f181-solareast-cumulative-0188.yml": "d4f243a3caff73f3b8b81346062a583c679bf6d92bcb0f10b954bd4366e15088",
@@ -505,5 +512,5 @@
   },
   "runtime_fingerprint": "ee12fd8988876e4c3bdedbbbb78e55adde486e172e3512712ab8f1febb94eabf",
   "schema_version": 1,
-  "source_fingerprint": "4433efa6dd5d6873e7710d0d174f1abc61a4ec69da502a058b76d2eff3c75b50"
+  "source_fingerprint": "2636c8fdc9fdc41e6930c90256aafcd1fdf6ed8c04d4c0898c869c842aa39fad"
 }
