@@ -32,6 +32,20 @@ Guards:
 - No cloud planner change required for this latch; Spot/manual still share the same driver.
 - Physical re-verification of FoxESS control fingerprint is required on installations that already pin `foxess_control_fingerprint` (certified source hash changes with this driver).
 
+## Expected delay after portal upgrade (not a reclaim bug)
+
+Observed on 00018 after portal update to **0.1.199**: smart discharge returned after about **~10 minutes**, then worked.
+
+This is **not** caused by the F200 reclaim min-interval (30 s) or the hourly reclaim budget.
+
+It comes from `manual_battery_runtime` **`stop_pending` retry backoff**:
+
+- On each failed AUTO/STOP: wait `min(300, 10 × 2^min(attempts,5))` seconds (cap **5 minutes**).
+- Tick retries about every 10 s once the backoff expires.
+- A long-lived pre-upgrade latch (thousands of `stop_attempts`) therefore waits the full 300 s after each failed post-update attempt (for example Modbus not ready at addon start). **Two failed attempts ≈ ~10 minutes** before the first successful idle reclaim clears `stop_pending` and START can proceed.
+
+That backoff is intentional and safe (avoids hammering Modbus while STOP is unverified). No faster reclaim / new Agent version is required for this delay alone. After `stop_pending` clears once, later idle `44000` rebounds should heal on the next intent within the 30 s reclaim spacing, not minutes.
+
 ## Regression coverage
 
 `tests/test_foxess_battery_control.py`:
