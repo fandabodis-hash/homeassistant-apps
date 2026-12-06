@@ -19,9 +19,12 @@ SERIAL='F800711-TNG-00019'
 UUID='648d4229-7c17-400f-bbed-ffe5ab04b844'
 SITE='980e5e5e-76b4-4cac-9b6c-1f31fa5fd6e1'
 MODULE='059ab88f-4e85-465b-bdf6-6aee4729c06d'
-ROOM='sensor.tze284_9ern5sfh_ts0601_teplota'
+ROOM='sensor.tze284_9ern5sfh_ts0601_teplota'  # hallway / chodba
 ROOM_IEEE='a4:c1:38:12:7d:73:ea:39'
+HALLWAY=ROOM
+HALLWAY_IEEE=ROOM_IEEE
 # F173 R5: 00019 audit verified these two residential sensors. Never accept AKU/battery as the room sensor.
+# F202: dual indoor regulation — ON if kitchen OR hallway below target−hysteresis; OFF from kitchen only.
 KITCHEN='sensor.ewelink_snzb_02p_teplota'
 KITCHEN_IEEE='70:d0:7e:ff:fe:a4:18:e6'
 ROOM_SENSORS={ROOM:(ROOM_IEEE,('_tze284_9ern5sfh',),'TS0601'),KITCHEN:(KITCHEN_IEEE,('ewelink','sonoff'),'SNZB-02P')}
@@ -63,12 +66,25 @@ def targets(mode,comfort_c,frost_c):
     require(frost<=comfort,'frost_above_comfort')
     return comfort if mode=='comfort' else frost
 
-def decide(mode,comfort_c,frost_c,room_c,pump_on):
+def decide(mode,comfort_c,frost_c,kitchen_c,hallway_c,pump_on):
+    """Dual indoor sensors: OR for ON, kitchen-only for OFF."""
     target=targets(mode,comfort_c,frost_c)
     require(type(pump_on) is bool,'unknown_relay_state')
-    room=number(room_c,-20,60)
-    desired=True if room<=target-Decimal('0.3') else False if room>=target else pump_on
-    return {'target_c':float(target),'on_at_c':float(target-Decimal('0.3')),'off_at_c':float(target),'desired_on':desired}
+    hyst=Decimal('0.3'); on_at=target-hyst
+    kitchen=None if kitchen_c is None else number(kitchen_c,-20,60)
+    hallway=None if hallway_c is None else number(hallway_c,-20,60)
+    require(kitchen is not None or hallway is not None,'room_temperature_unavailable')
+    # Kitchen-only OFF has priority over hallway demand so Protizámrz/comfort
+    # can release the pump once the kitchen proves the target was reached.
+    if kitchen is not None and kitchen>=target:
+        desired=False
+    elif (kitchen is not None and kitchen<=on_at) or (hallway is not None and hallway<=on_at):
+        desired=True
+    else:
+        # Kitchen in hysteresis band, or kitchen missing so OFF cannot be proven.
+        desired=pump_on
+    return {'target_c':float(target),'on_at_c':float(on_at),'off_at_c':float(target),'desired_on':desired,
+            'kitchen_c':None if kitchen is None else float(kitchen),'hallway_c':None if hallway is None else float(hallway)}
 
 def load_state(path):
     try:
@@ -87,8 +103,9 @@ def atomic(path,data):
         if os.path.exists(tmp): os.unlink(tmp)
 
 def selected_room(mappings):
+    """Optional display/admin mapping. Dual regulation does not require a single regulating sensor."""
     room=mappings.get('midea19-room-temperature')
-    if room is None:return ROOM  # legacy commissioned configuration
+    if room is None:return None
     require(isinstance(room,dict) and room.get('entity_id') in ROOM_SENSORS and room.get('transport')=='zigbee','room_binding_changed')
     entity=room['entity_id']
     if entity==KITCHEN:
@@ -202,15 +219,18 @@ def ha_read(ha,fn,reason,*args,**kwargs):
             raise Hold(reason) from None
         raise
 
-def check_hardware(ha,c,room_entity=ROOM):
+def check_hardware(ha,c,room_entity=None):
+    """Verify pump plus both residential indoor sensors. room_reg may be kitchen or hallway (legacy)."""
     devices=ha_read(ha,ha.get_zha_devices,'zigbee_inventory_unavailable')
     entries=ha_read(ha,ha.get_entity_registry_entries,'entity_registry_temporarily_unavailable')
     require(isinstance(devices,list) and isinstance(entries,list),'zigbee_inventory_unavailable')
-    room_ieee,manufacturers,room_model=ROOM_SENSORS[room_entity]
-    for entity,ieee,reg,allowed_manufacturers,model in [(PUMP,PUMP_IEEE,c['pump_reg'],('sonoff',),'ZBMINIR2'),(room_entity,room_ieee,c['room_reg'],manufacturers,room_model)]:
+    found_regs={}
+    checklist=[(PUMP,PUMP_IEEE,('sonoff',),'ZBMINIR2'),(HALLWAY,HALLWAY_IEEE,('_tze284_9ern5sfh',),'TS0601'),(KITCHEN,KITCHEN_IEEE,('ewelink','sonoff'),'SNZB-02P')]
+    for entity,ieee,allowed_manufacturers,model in checklist:
         ee=[e for e in entries if isinstance(e,dict) and e.get('entity_id')==entity]
         require(bool(ee),'entity_registry_temporarily_unavailable')
-        require(len(ee)==1 and ee[0].get('device_id')==reg and ee[0].get('platform')=='zha' and not ee[0].get('disabled_by'),'entity_registry_mismatch')
+        require(len(ee)==1 and ee[0].get('platform')=='zha' and not ee[0].get('disabled_by'),'entity_registry_mismatch')
+        reg=ee[0].get('device_id');require(isinstance(reg,str) and re.fullmatch('[0-9a-f]{32}',reg),'entity_registry_mismatch')
         dd=[d for d in devices if isinstance(d,dict) and str(d.get('ieee','')).lower()==ieee]
         require(bool(dd),'zigbee_device_temporarily_unavailable')
         require(len(dd)==1 and dd[0].get('device_reg_id')==reg,'zigbee_device_identity_mismatch')
@@ -220,12 +240,18 @@ def check_hardware(ha,c,room_entity=ROOM):
         if entity==PUMP:
             clusters=[str(x).lower() for ep in (sig.get('endpoints') or {}).values() if isinstance(ep,dict) for x in ep.get('input_clusters',[])]
             require(any(x in ('6','0x0006','0x6') for x in clusters),'onoff_cluster_not_verified')
+            require(reg==c['pump_reg'],'entity_registry_mismatch')
+        found_regs[entity]=reg
+    require(c['room_reg'] in (found_regs[HALLWAY],found_regs[KITCHEN]),'entity_registry_mismatch')
+    if room_entity in ROOM_SENSORS:
+        require(c['room_reg']==found_regs[room_entity],'entity_registry_mismatch')
     states=ha_read(ha,ha.home_assistant_request,'automation_inventory_unavailable',path='/states')
     require(isinstance(states,list),'automation_inventory_unavailable')
     # Conservative ownership check, never disable other automations.
     for st in states:
         if isinstance(st,dict) and str(st.get('entity_id','')).startswith(('automation.','script.')):
             require(st.get('state')=='off','possible_competing_ha_automation')
+    return found_regs
 
 def stamp(s):
     require(isinstance(s,str),'measurement_time_missing')
@@ -354,14 +380,29 @@ def cycle(identity,cloud,ha,*,now=None,state_path=None,wait=time.sleep,boot_id=N
                 for k in ('restart_recheck','latched_reason','last_verified_relay_on'):s.pop(k,None)
                 s.update(status='disarmed',owns_relay=False,locked=False,reason='explicit_disarm_no_write');return done()
             require(not (prev.get('owns_relay') and prev.get('commission_id')!=c['commission_id']),'explicit_disarm_before_new_owner')
-            # Require a known, uniquely mapped secondary circuit; cloud audit and local shadow validate before arm.
-            room_entity=room_from_cloud(cloud)
+            # Dual residential sensors: optional admin mapping must not block OR kitchen|hallway regulation.
+            mapped=room_from_cloud(cloud)
             # A mapping edit alone cannot replace the commissioned room registry.
             # The cloud must explicitly disarm, reselect the registry in shadow and arm.
-            check_hardware(ha,c,room_entity)
+            check_hardware(ha,c,mapped)
             actual=relay_state(ha);s['relay_on']=actual
-            room,t=room_state(ha,now,room_entity);s.update(room_c=room,room_observed_utc=t,room_entity=room_entity)
-            s.update(decide(c['mode'],c['comfort_c'],c['frost_c'],room,actual))
+            kitchen=hallway=None; kitchen_t=hallway_t=None; sensor_errors=[]
+            for entity,slot in ((KITCHEN,'kitchen'),(HALLWAY,'hallway')):
+                try:
+                    value,ts=room_state(ha,now,entity)
+                except Hold as exc:
+                    sensor_errors.append(str(exc)); continue
+                if slot=='kitchen': kitchen,kitchen_t=value,ts
+                else: hallway,hallway_t=value,ts
+            require(kitchen is not None or hallway is not None,(sensor_errors[0] if sensor_errors else 'room_temperature_unavailable'))
+            # Primary OFF authority and cloud-compatible room_* fields prefer kitchen.
+            primary_entity=KITCHEN if kitchen is not None else HALLWAY
+            primary_c=kitchen if kitchen is not None else hallway
+            primary_t=kitchen_t if kitchen_t is not None else hallway_t
+            s.update(kitchen_c=kitchen,hallway_c=hallway,kitchen_observed_utc=kitchen_t,hallway_observed_utc=hallway_t,
+                     room_c=primary_c,room_observed_utc=primary_t,room_entity=primary_entity,
+                     mapped_room_entity=mapped,regulation='dual_kitchen_or_hallway_on_kitchen_off')
+            s.update(decide(c['mode'],c['comfort_c'],c['frost_c'],kitchen,hallway,actual))
             same=prev.get('commission_id')==c['commission_id']
             if c['phase']=='shadow':
                 require(not prev.get('owns_relay'),'disarm_before_shadow')
@@ -376,7 +417,7 @@ def cycle(identity,cloud,ha,*,now=None,state_path=None,wait=time.sleep,boot_id=N
             # A transient sensor outage alone never authorizes a changed relay.
             require(reboot_proven or not (prev.get('owns_relay') and type(prior_relay) is bool and prior_relay!=actual),'unexpected_external_relay_change')
             if recovery is not None:
-                if not confirm_recheck(s,c,actual,t,now):
+                if not confirm_recheck(s,c,actual,primary_t,now):
                     s.update(status='recovering',reason='revalidating_'+recovery['cause'])
                     return done()
                 s.pop('restart_recheck',None)

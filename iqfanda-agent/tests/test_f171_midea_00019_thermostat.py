@@ -4,18 +4,34 @@ from pathlib import Path
 import f171_midea_00019_thermostat as m
 NOW=datetime(2026,11,28,2,0,tzinfo=timezone.utc)
 IDENT={'device_uuid':m.UUID,'site_id':m.SITE,'serial_number':m.SERIAL}
-PREG='a'*32;RREG='b'*32
+PREG='a'*32;RREG='b'*32;KREG='d'*32
 C={'schema':1,'phase':'shadow','commission_id':'c'*32,'revision':1,'mode':'comfort','comfort_c':21,'frost_c':8,'pump_reg':PREG,'room_reg':RREG,'module_id':m.MODULE}
 def cloud(c=C):
     return {'device_uuid':m.UUID,'settings':{m.KEY:copy.deepcopy(c)},'module_runtime_configurations':[{'module_key':'individual_project','module_type':'custom_project','module_id':m.MODULE,'configuration':{'schema_entity_bindings_v1':{'midea19-radiator-pump-switch':{'entity_id':m.PUMP,'transport':'zigbee'}}}}]}
 class HA:
-    def __init__(self):self.on=False;self.room=20;self.stale=False;self.calls=[];self.automation=False;self.wrong=False;self.fail=False
-    def get_zha_devices(self):return [{'ieee':m.PUMP_IEEE,'device_reg_id':PREG if not self.wrong else RREG,'available':True,'manufacturer':'SONOFF','model':'ZBMINIR2','signature':{'endpoints':{'1':{'input_clusters':[6]}}}},{'ieee':m.ROOM_IEEE,'device_reg_id':RREG,'available':True,'manufacturer':'_TZE284_9ern5sfh','model':'TS0601'}]
-    def get_entity_registry_entries(self):return [{'entity_id':e,'device_id':r,'platform':'zha','disabled_by':None} for e,r in [(m.PUMP,PREG),(m.ROOM,RREG)]]
+    def __init__(self):self.on=False;self.room=20;self.kitchen=None;self.hallway=None;self.stale=False;self.kitchen_stale=False;self.hallway_stale=False;self.calls=[];self.automation=False;self.wrong=False;self.fail=False;self.kitchen_ready=True;self.hallway_ready=True;self.kitchen_model='SNZB-02P';self.now=NOW
+    def get_zha_devices(self):
+        return [
+            {'ieee':m.PUMP_IEEE,'device_reg_id':PREG if not self.wrong else RREG,'available':True,'manufacturer':'SONOFF','model':'ZBMINIR2','signature':{'endpoints':{'1':{'input_clusters':[6]}}}},
+            {'ieee':m.ROOM_IEEE,'device_reg_id':RREG,'available':self.hallway_ready,'manufacturer':'_TZE284_9ern5sfh','model':'TS0601'},
+            {'ieee':m.KITCHEN_IEEE,'device_reg_id':KREG,'available':self.kitchen_ready,'manufacturer':'eWeLink','model':self.kitchen_model},
+        ]
+    def get_entity_registry_entries(self):return [{'entity_id':e,'device_id':r,'platform':'zha','disabled_by':None} for e,r in [(m.PUMP,PREG),(m.ROOM,RREG),(m.KITCHEN,KREG)]]
     def home_assistant_request(self,**k):return [{'entity_id':'automation.conflict','state':'on' if self.automation else 'off'}]
     def get_entity_state(self,e):
         if e==m.PUMP:return {'entity_id':e,'state':'on' if self.on else 'off'}
-        return {'entity_id':e,'state':str(self.room),'attributes':{'device_class':'temperature','unit_of_measurement':'°C'},'last_reported':(NOW-timedelta(seconds=1801 if self.stale else 1)).isoformat()}
+        if e==m.KITCHEN:
+            if not self.kitchen_ready:return {'entity_id':e,'state':'unavailable','attributes':{'device_class':'temperature','unit_of_measurement':'°C'},'last_reported':NOW.isoformat()}
+            val=self.room if self.kitchen is None else self.kitchen
+            stale=self.stale or self.kitchen_stale
+        elif e==m.ROOM:
+            if not self.hallway_ready:return {'entity_id':e,'state':'unavailable','attributes':{'device_class':'temperature','unit_of_measurement':'°C'},'last_reported':NOW.isoformat()}
+            val=self.room if self.hallway is None else self.hallway
+            stale=self.stale or self.hallway_stale
+        else:
+            raise AssertionError(e)
+        stamp=self.now-timedelta(seconds=1801 if stale else 1)
+        return {'entity_id':e,'state':str(val),'attributes':{'device_class':'temperature','unit_of_measurement':'°C'},'last_reported':stamp.isoformat()}
     def call_binary_power_output_service(self,*,entity_id,desired_on):
         assert entity_id==m.PUMP;self.calls.append(desired_on)
         if not self.fail:self.on=desired_on
@@ -26,9 +42,21 @@ class T(unittest.TestCase):
     def arm(self):self.assertTrue(self.run_cycle()['shadow_ready']);self.assertEqual(self.h.calls,[]);self.c['phase']='armed';return self.run_cycle()
     def test_boundaries(self):
         for mode,target in [('comfort',21),('frost',8)]:
-            for room,on,desired in [(target-.31,False,True),(target-.3,False,True),(target-.2,False,False),(target-.2,True,True),(target,True,False),(target+.1,True,False)]:self.assertIs(m.decide(mode,21,8,round(room,2),on)['desired_on'],desired)
+            for room,on,desired in [(target-.31,False,True),(target-.3,False,True),(target-.2,False,False),(target-.2,True,True),(target,True,False),(target+.1,True,False)]:
+                # Both sensors equal: same as legacy single-sensor behaviour.
+                self.assertIs(m.decide(mode,21,8,round(room,2),round(room,2),on)['desired_on'],desired)
+    def test_dual_or_on_kitchen_off(self):
+        # Either sensor below on-threshold requests heat, but kitchen at/above target forces OFF.
+        self.assertTrue(m.decide('frost',21,5,4.6,15.6,False)['desired_on'])
+        self.assertFalse(m.decide('frost',21,5,15.6,4.5,True)['desired_on'])
+        self.assertFalse(m.decide('frost',21,5,5.0,4.5,True)['desired_on'])
+        self.assertTrue(m.decide('frost',21,5,4.6,4.6,False)['desired_on'])
+        # Missing kitchen cannot prove OFF; hallway may still request ON.
+        self.assertTrue(m.decide('frost',21,5,None,15.6,True)['desired_on'])
+        self.assertFalse(m.decide('frost',21,5,None,15.6,False)['desired_on'])
+        self.assertTrue(m.decide('frost',21,5,None,4.5,False)['desired_on'])
     def test_invalid_targets(self):
-        for a in [('comfort',21,22,20,False),('comfort',float('nan'),8,20,False),('frost',21,4,20,False),('comfort',21.05,8,20,False),('comfort',21,8,20,None)]:
+        for a in [('comfort',21,22,20,20,False),('comfort',float('nan'),8,20,20,False),('frost',21,4,20,20,False),('comfort',21.05,8,20,20,False),('comfort',21,8,20,20,None),('comfort',21,8,None,None,False)]:
             with self.assertRaises(m.Hold):m.decide(*a)
     def test_shadow_no_write(self):self.assertEqual(self.run_cycle()['status'],'shadow');self.assertEqual(self.h.calls,[])
     def test_arm_without_shadow(self):self.c['phase']='armed';self.assertFalse(self.run_cycle()['physical_control_active']);self.assertEqual(self.h.calls,[])

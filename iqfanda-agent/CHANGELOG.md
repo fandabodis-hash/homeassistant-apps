@@ -1,5 +1,11 @@
 # TNG IQ FANDA Agent – poznámky k vydání
 
+## 0.1.201 – F202, 00019 dual indoor heating sensors
+
+- Vytápění/Protizámrz for FANDA 00019: pump **ON** if kitchen **or** hallway is below target−0,3 °C; pump **OFF** from the kitchen sensor only (kitchen at/above target wins over hallway demand).
+- Both residential Zigbee sensors are always verified; a single Regulační čidlo selection is no longer required for dual regulation.
+- Prior Midea/FoxESS/SolarEast/DEYE capability retained. Publish via git/portal only.
+
 ## 0.1.200 – F201, FoxESS reclaim → vybíjení ≤10 s
 
 - Zachovává F200 idle reclaim (`44000=1`/`44002=0` bez markeru; aktivní cizí výkon stále odmítnut).
