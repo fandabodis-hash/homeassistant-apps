@@ -96,6 +96,37 @@ class LocalBatteryFeatureGuardTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "FoxESS control source differs"):
             guard.verify_battery_feature("foxess_h3_10_0_e")
 
+    def test_f201_reviewed_prior_foxess_pin_survives_idle_reclaim_upgrade(self):
+        self._f58_write_new_foxess_pin()
+        registry = json.loads(self.pin_path.read_text())
+        registry["profiles"]["foxess_h3_10_0_e"]["foxess_control_fingerprint"] = (
+            guard.FOXESS_F99_VACULIK_CONTROL_FINGERPRINT
+        )
+        self.pin_path.write_text(json.dumps(registry))
+        (self.root / "communication/foxess_ems_controller.py").write_text(
+            "reviewed idle reclaim successor\n"
+        )
+        (self.root / "VERSION").write_text("0.1.200\n")
+        updated = self.refresh()
+        self.assertEqual(
+            guard.verify_battery_feature("foxess_h3_10_0_e"),
+            updated["runtime_fingerprint"],
+        )
+
+    def test_f201_unknown_prior_foxess_pin_still_fails_closed(self):
+        self._f58_write_new_foxess_pin()
+        registry = json.loads(self.pin_path.read_text())
+        registry["profiles"]["foxess_h3_10_0_e"]["foxess_control_fingerprint"] = (
+            "0" * 64
+        )
+        self.pin_path.write_text(json.dumps(registry))
+        (self.root / "communication/foxess_ems_controller.py").write_text(
+            "unreviewed driver change\n"
+        )
+        self.refresh()
+        with self.assertRaisesRegex(RuntimeError, "FoxESS control source differs"):
+            guard.verify_battery_feature("foxess_h3_10_0_e")
+
     def test_f58_unrelated_goodwe_edit_does_not_break_foxess_physical_pin(self):
         self._f58_write_new_foxess_pin()
         (self.root/"communication/goodwe_ems_controller.py").write_text("unrelated tested driver")

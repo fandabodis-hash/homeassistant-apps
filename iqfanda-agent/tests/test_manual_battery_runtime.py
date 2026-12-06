@@ -90,6 +90,112 @@ class LocalRuntimeTests(unittest.TestCase):
             self.assertEqual(self.runtime.status()["state"], "stopped")
             self.clock.advance(1)
 
+    def _foxess_config(self):
+        self.config = {"module_runtime_configurations": [{
+            "module_key": "photovoltaic",
+            "manufacturer": "foxess",
+            "model": "H3-10.0-E",
+            "communicator_id": "usb-one",
+            "modbus_device_id": 247,
+            "communication_type": "rs485",
+        }]}
+        self.runtime = self.new_runtime()
+
+    def test_f201_foxess_reclaimable_stop_backoff_is_zero(self):
+        self._foxess_config()
+        foreign = RuntimeError(
+            "FoxESS AUTO neni potvrzeno: remote control je aktivni "
+            "bez vlastnictvi TNG IQ FANDA; cizi rizeni nebude zmeneno."
+        )
+        self.path.write_text(json.dumps({
+            "schema_version": 1,
+            "state": "active",
+            "manual": True,
+            "action": "discharge_grid",
+            "profile_id": "foxess_h3_10_0_e",
+            "intent": self.payload(),
+            "control_config": self.config,
+            "signature": "live",
+            "command_id": "cmd",
+            "session_id": "cmd",
+            "started_at": self.clock().isoformat(),
+            "expires_at": (self.clock() + timedelta(seconds=180)).isoformat(),
+            "verified": True,
+            "stop_attempts": 4835,
+        }), encoding="utf-8")
+        runtime = self.new_runtime()
+        self.inverter.stop_error = foreign
+        started = self.clock()
+        with self.assertRaisesRegex(RuntimeError, "STOP is unverified"):
+            runtime.submit(
+                payload=self.payload("auto"),
+                command_id="stop-1",
+                cloud_config=self.config,
+            )
+        status = runtime.status()
+        self.assertEqual(status["state"], "stop_pending")
+        retry_at = datetime.fromisoformat(status["next_stop_retry_at"])
+        self.assertLessEqual((retry_at - started).total_seconds(), 10)
+        self.assertEqual((retry_at - started).total_seconds(), 0)
+
+    def test_f201_reclaimable_stop_pending_clears_and_discharge_within_10s(self):
+        """Hard budget: even a 300s backoff must not block reclaim → discharge."""
+        self._foxess_config()
+        foreign = (
+            "FoxESS AUTO neni potvrzeno: remote control je aktivni "
+            "bez vlastnictvi TNG IQ FANDA; cizi rizeni nebude zmeneno."
+        )
+        future = (self.clock() + timedelta(seconds=300)).isoformat()
+        self.path.write_text(json.dumps({
+            "schema_version": 1,
+            "state": "stop_pending",
+            "manual": True,
+            "action": "discharge_grid",
+            "profile_id": "foxess_h3_10_0_e",
+            "reason": "process_restart",
+            "verified": False,
+            "stop_attempts": 4835,
+            "stop_error": foreign,
+            "next_stop_retry_at": future,
+            "started_at": "2026-11-19T00:00:00+00:00",
+            "expires_at": "2026-11-19T00:03:00+00:00",
+            "intent": self.payload(),
+            "control_config": self.config,
+            "signature": "stale",
+            "command_id": "old",
+            "session_id": "old",
+        }), encoding="utf-8")
+        runtime = self.new_runtime()
+        # Skip process_restart recover so the persisted 300s backoff stays;
+        # reclaimable FoxESS errors must still force an immediate STOP retry.
+        runtime.recovered = True
+        started = self.clock()
+        result = runtime.submit(
+            payload=self.payload("discharge_grid", manual=False),
+            command_id="post-199",
+            cloud_config=self.config,
+        )
+        elapsed = (self.clock() - started).total_seconds()
+        self.assertLessEqual(elapsed, 10)
+        self.assertEqual(elapsed, 0)
+        self.assertEqual(result["phase"], "local_battery_active")
+        self.assertEqual(runtime.status()["state"], "active")
+        self.assertEqual(
+            [call["action"] for call in self.inverter.calls],
+            ["auto", "discharge_grid"],
+        )
+
+    def test_f201_non_reclaimable_stop_keeps_exponential_backoff(self):
+        self.submit()
+        self.inverter.stop_error = RuntimeError("bus locked by peer")
+        with self.assertRaisesRegex(RuntimeError, "STOP is unverified"):
+            self.submit("auto")
+        retry_at = datetime.fromisoformat(self.runtime.status()["next_stop_retry_at"])
+        self.assertGreater((retry_at - self.clock()).total_seconds(), 10)
+        before = len(self.inverter.calls)
+        self.runtime.tick()
+        self.assertEqual(len(self.inverter.calls), before)
+
     def test_tick_renews_locally_without_a_cloud_request(self):
         self.submit()
         self.clock.advance(10)

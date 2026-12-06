@@ -397,6 +397,24 @@ class FoxessBatteryControlTests(unittest.TestCase):
             self.apply()
         self.assertEqual(self.inverter.registers[44000], 1)
 
+    def test_f201_auto_reclaim_does_not_block_immediate_discharge(self):
+        """≤10s path: AUTO heal then enable rebound must still allow discharge."""
+        self.inverter.registers.update({44000: 1, 44001: 20804, 44002: 0, 41000: 0})
+        stop = self.apply("auto")
+        self.assertTrue(stop.write_performed)
+        self.assertEqual(self.inverter.registers[44000], 0)
+        self.inverter.registers.update({44000: 1, 44001: 20804, 44002: 0, 41000: 0})
+        recovered = self.apply("discharge_grid")
+        self.assertTrue(recovered.verified)
+        self.assertTrue(recovered.write_performed)
+        self.assertEqual(self.inverter.registers[44000], 1)
+        self.assertEqual(self.inverter.registers[44002], 500)
+        audit = json.loads(self.reclaim.read_text(encoding="utf-8"))
+        self.assertEqual(
+            [event["action"] for event in audit["events"]][-2:],
+            ["auto", "discharge_grid"],
+        )
+
     def test_idle_reclaim_budget_recovers_after_interval(self):
         now = datetime.now(timezone.utc)
         self.reclaim.write_text(json.dumps({

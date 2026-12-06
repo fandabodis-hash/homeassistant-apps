@@ -1,5 +1,13 @@
 # TNG IQ FANDA Agent – poznámky k vydání
 
+## 0.1.200 – F201, FoxESS reclaim → vybíjení ≤10 s
+
+- Zachovává F200 idle reclaim (`44000=1`/`44002=0` bez markeru; aktivní cizí výkon stále odmítnut).
+- FoxESS reclaimable `stop_pending` už nečeká minutový exponential backoff (0 s delay + forced retry), aby po portálovém update běželo chytré vybíjení do **10 s**.
+- `discharge_grid`/`charge_grid` reclaim nepřeskakuje kvůli 30s AUTO intervalu; hodinový limit zůstává.
+- Reviewované předchozí FoxESS control fingerprinty (F99/Vaculík, 0.1.199) zůstávají platné po upgrade bez povinného canary.
+- Nasazení jen přes portál (git publish).
+
 ## 0.1.180 – F152, živé hodnoty Midea pouze 00019
 
 - Samostatný lokální reader pro přesný UUID/site/FTDI, FC03 Slave 1, pouze šest bloků z fyzicky úspěšného F151; interval 30 sekund, nezávislý na cloudu a bez zápisu.

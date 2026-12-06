@@ -31,6 +31,7 @@ Guards:
 - No change to GoodWe/SolaX/Deye paths.
 - No cloud planner change required for this latch; Spot/manual still share the same driver.
 - Physical re-verification of FoxESS control fingerprint is required on installations that already pin `foxess_control_fingerprint` (certified source hash changes with this driver).
+- **Timing follow-up:** after portal upgrade, multi-minute `stop_pending` backoff before reclaim was observed on 00018 (~10 minutes). That is fixed in **F201 / Agent 0.1.200** (`F201_FOXESS_RECLAIM_DISCHARGE_10S.md`): reclaim → discharge must complete within **≤10 seconds**.
 
 ## Regression coverage
 
