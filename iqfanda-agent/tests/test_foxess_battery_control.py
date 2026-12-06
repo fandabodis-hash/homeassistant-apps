@@ -128,6 +128,7 @@ class FoxessBatteryControlTests(unittest.TestCase):
         self.temporary = TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
         self.marker = Path(self.temporary.name) / "owner.json"
+        self.reclaim = Path(self.temporary.name) / "reclaim.json"
         self.clock = Clock()
         self.patched_time = patch.object(driver, "time", SimpleNamespace(sleep=self.clock.sleep))
         self.patched_time.start()
@@ -151,6 +152,7 @@ class FoxessBatteryControlTests(unittest.TestCase):
             allowed_discharge_power_w=500 if action == "discharge_grid" else 0,
             target_soc_percent=90, minimum_discharge_soc_percent=20,
             marker_path=self.marker,
+            reclaim_path=self.reclaim,
         )
         values.update(kwargs)
         return driver.apply_foxess_h3_action(**values)
@@ -197,12 +199,26 @@ class FoxessBatteryControlTests(unittest.TestCase):
         self.assertEqual(len(self.inverter.writes), 3)
         self.assertEqual(len(self.inverter.reads), 9)
 
-    def test_auto_without_ownership_does_not_claim_active_remote_is_stopped(self):
-        self.inverter.registers[44000] = 1
+    def test_auto_without_ownership_does_not_claim_active_foreign_power(self):
+        self.inverter.registers.update({44000: 1, 44002: 600})
         with self.assertRaisesRegex(RuntimeError, "AUTO neni potvrzeno"):
             self.apply()
         self.assertEqual(self.inverter.writes, [])
         self.assertFalse(self.marker.exists())
+        self.assertFalse(self.reclaim.exists())
+
+    def test_idle_unowned_remote_is_reclaimed_on_auto(self):
+        self.inverter.registers.update({44000: 1, 44001: 20804, 44002: 0, 41000: 0})
+        result = self.apply()
+        self.assertTrue(result.verified)
+        self.assertTrue(result.write_performed)
+        self.assertEqual(self.inverter.registers[44000], 0)
+        self.assertEqual(self.inverter.registers[44002], 0)
+        self.assertFalse(self.marker.exists())
+        audit = json.loads(self.reclaim.read_text(encoding="utf-8"))
+        self.assertEqual(audit["owner"], "tng_iq_fanda")
+        self.assertEqual(audit["events"][-1]["action"], "auto")
+        self.assertEqual(audit["events"][-1]["remote_timeout"], 20804)
 
     def test_auto_already_disabled_without_owner_is_noop(self):
         result = self.apply()
@@ -347,10 +363,76 @@ class FoxessBatteryControlTests(unittest.TestCase):
         self.assertFalse(self.marker.exists())
 
     def test_foreign_remote_owner_cannot_be_taken_over_for_charge(self):
-        self.inverter.registers[44000] = 1
+        self.inverter.registers.update({44000: 1, 44002: 600})
         with self.assertRaisesRegex(RuntimeError, "mimo TNG IQ FANDA"):
             self.apply("charge_grid")
         self.assertEqual(self.inverter.writes, [])
+        self.assertFalse(self.reclaim.exists())
+
+    def test_f99_post_auto_enable_rebound_allows_discharge_again(self):
+        """Owned AUTO clears the marker; idle 44000 rebound must not deadlock."""
+        self.apply("discharge_grid")
+        self.assertTrue(self.marker.exists())
+        self.assertEqual(self.inverter.registers[44000], 1)
+        stop = self.apply("auto")
+        self.assertTrue(stop.verified)
+        self.assertFalse(self.marker.exists())
+        self.assertEqual(self.inverter.registers[44000], 0)
+        # Exact F99 Nov-16 failure mode: enable returns without ownership.
+        self.inverter.registers.update({44000: 1, 44001: 20804, 44002: 0, 41000: 0})
+        recovered = self.apply("discharge_grid")
+        self.assertTrue(recovered.verified)
+        self.assertTrue(recovered.write_performed)
+        self.assertEqual(self.inverter.registers[44000], 1)
+        self.assertEqual(self.inverter.registers[44002], 500)
+        self.assertTrue(self.marker.exists())
+        audit = json.loads(self.reclaim.read_text(encoding="utf-8"))
+        self.assertEqual(audit["events"][-1]["action"], "discharge_grid")
+
+    def test_idle_reclaim_is_rate_limited(self):
+        self.inverter.registers.update({44000: 1, 44002: 0, 41000: 0})
+        self.assertTrue(self.apply().write_performed)
+        self.inverter.registers[44000] = 1
+        with self.assertRaisesRegex(RuntimeError, "docasne omezen"):
+            self.apply()
+        self.assertEqual(self.inverter.registers[44000], 1)
+
+    def test_idle_reclaim_budget_recovers_after_interval(self):
+        now = datetime.now(timezone.utc)
+        self.reclaim.write_text(json.dumps({
+            "schema_version": 1,
+            "owner": "tng_iq_fanda",
+            "profile_id": "foxess_h3_10_0_e",
+            "last_reclaim_at": (now - timedelta(seconds=5)).isoformat(),
+            "events": [{
+                "at": (now - timedelta(seconds=5)).isoformat(),
+                "action": "auto",
+                "work_mode": 0,
+                "remote_timeout": 20804,
+                "remote_enable_before": 1,
+                "remote_active_power_before": 0,
+            }],
+        }), encoding="utf-8")
+        self.inverter.registers.update({44000: 1, 44002: 0, 41000: 0})
+        with self.assertRaisesRegex(RuntimeError, "minimalni interval"):
+            self.apply()
+        self.reclaim.write_text(json.dumps({
+            "schema_version": 1,
+            "owner": "tng_iq_fanda",
+            "profile_id": "foxess_h3_10_0_e",
+            "last_reclaim_at": (now - timedelta(seconds=31)).isoformat(),
+            "events": [{
+                "at": (now - timedelta(seconds=31)).isoformat(),
+                "action": "auto",
+                "work_mode": 0,
+                "remote_timeout": 20804,
+                "remote_enable_before": 1,
+                "remote_active_power_before": 0,
+            }],
+        }), encoding="utf-8")
+        result = self.apply()
+        self.assertTrue(result.write_performed)
+        self.assertEqual(self.inverter.registers[44000], 0)
 
     def test_rejected_work_mode_never_sends_charge_or_discharge_power(self):
         for action in ("charge_grid", "discharge_grid"):

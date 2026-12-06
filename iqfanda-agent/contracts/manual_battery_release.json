@@ -1,5 +1,5 @@
 {
-  "agent_version": "0.1.198",
+  "agent_version": "0.1.199",
   "change_history": [
     {
       "agent_version": "0.1.168",
@@ -273,20 +273,48 @@
       "revision": 39,
       "runtime_fingerprint": "63d004002fea8f02be0cd3417772cb5ee9f4013aaf58e9cc219cdcd5b1904720",
       "source_fingerprint": "ba3578b3ac1cb0095b9fbe9c932fd90b45e588c0c84b75402e679f49eab63c66"
+    },
+    {
+      "agent_version": "0.1.199",
+      "reason": "F200 FoxESS idle unowned remote reclaim so post-AUTO 44000 rebound cannot permanently block discharge_grid",
+      "revision": 40,
+      "runtime_fingerprint": "ee12fd8988876e4c3bdedbbbb78e55adde486e172e3512712ab8f1febb94eabf",
+      "source_fingerprint": "4b5ab712e2468a4ee659a67f047faf853ae3c2f9dec657eb7a0e14e839ac83e9"
+    },
+    {
+      "agent_version": "0.1.199",
+      "reason": "F200 update F58 historical seal tests for idle reclaim supersession",
+      "revision": 41,
+      "runtime_fingerprint": "ee12fd8988876e4c3bdedbbbb78e55adde486e172e3512712ab8f1febb94eabf",
+      "source_fingerprint": "c0e5b3f0a3ce281db84690b5888af06f503b313cb2dbc6ae99afa338ac38c6cb"
+    },
+    {
+      "agent_version": "0.1.199",
+      "reason": "F200 accept Vaculik-with-idle-reclaim in F57 PR guard for Agent 0.1.199+",
+      "revision": 42,
+      "runtime_fingerprint": "ee12fd8988876e4c3bdedbbbb78e55adde486e172e3512712ab8f1febb94eabf",
+      "source_fingerprint": "4433efa6dd5d6873e7710d0d174f1abc61a4ec69da502a058b76d2eff3c75b50"
+    },
+    {
+      "agent_version": "0.1.199",
+      "reason": "F200 register 0.1.199 in F106 test-model-only VERSION ladder",
+      "revision": 43,
+      "runtime_fingerprint": "ee12fd8988876e4c3bdedbbbb78e55adde486e172e3512712ab8f1febb94eabf",
+      "source_fingerprint": "2636c8fdc9fdc41e6930c90256aafcd1fdf6ed8c04d4c0898c869c842aa39fad"
     }
   ],
   "feature": "local_manual_battery",
   "files": {
-    ".github/workflows/f106-midea-00019-readonly.yml": "38c7e7c3bdc80799cf120ec88a5f16610ffbe4c451b3e36101cffe1531dea9a0",
+    ".github/workflows/f106-midea-00019-readonly.yml": "0e36015ead6aabb49e84c55c77cdfb646ef77721885a67ecec8fc0124a142300",
     ".github/workflows/f114-r72-00015-candidate.yml": "50fd24be385bfb7f85d63548ae7be04ea4360d1b97118f7d89f2e8ee9d03b5db",
     ".github/workflows/f173-r5-00019-model-tests.yml": "9ce6a6cf528e5c686e969da707647380a7d9b901f84d32040b30ba545983f405",
     ".github/workflows/f181-solareast-cumulative-0188.yml": "d4f243a3caff73f3b8b81346062a583c679bf6d92bcb0f10b954bd4366e15088",
-    ".github/workflows/f57-foxess-renewal-candidate.yml": "bc723927ef9bbd88ce1cfde5e602afab888abe21fc1ea944e770782a295b6860",
+    ".github/workflows/f57-foxess-renewal-candidate.yml": "ce98f5da558fef93243276c13d6aec5a97dae451ee7e69484834783dce2b810b",
     ".github/workflows/f58-foxess-only-175.yml": "75c6cdc4cfbc0b00f729d7ae18f847e4384a946e52857603a3c62ed632566c9e",
     ".github/workflows/manual-battery-release-guard.yml": "385b1d05f7da7a049e57ea4397f2260acf77f86a107aa6c3818e1d4ea3eabe3b",
     "iqfanda-agent/Dockerfile": "663f98d078e3873a5ba253a9b1703dc3158f5b5840b974bb41b6a2737d91f1ef",
     "iqfanda-agent/MANUAL_BATTERY_RELEASE.md": "0af74076c43d28bd5cb94e9f312f95fed2aebe6f7ce794de4ee5e80c34fdc65d",
-    "iqfanda-agent/config.yaml": "c615fb3dc554ff9e0477098474d9f98f1d05c2b6f228c1600cbafd6a6768aba1",
+    "iqfanda-agent/config.yaml": "6cca5f7f22f707180ab13e3eb7d448d2a833112b04463266dded35d9adb8add4",
     "iqfanda-agent/docs/F114_R108_CUMULATIVE_0189_DEYE.md": "50f31873b526d7d31a67217084a6345722d5998801b77070ec39c7112ee84575",
     "iqfanda-agent/docs/F114_R110_DEYE_IDENTITY_0190.md": "38bc23c2339783453bb3561eed9bf997270761704cf10fa3767522590c9351e9",
     "iqfanda-agent/docs/F114_R117_DEYE_NATIVE_PV_TOTAL_0192.md": "288bbb8a95ce0e6cc5fa10b92e9f06c1177ade4f84154aaf32fc99b3c2232f9f",
@@ -295,14 +323,14 @@
     "iqfanda-agent/docs/F181_CUMULATIVE_0188_CANDIDATE.md": "9bacb354f4dc17d9d9e2910909439a4296a1e6a3fc296c77fbd7c549e697c68d",
     "iqfanda-agent/docs/F187_SOLAREAST_00016_IDENTITY_INVENTORY_0191.md": "fe0c5757dbc2f8b03c0dea7054bdc7b651833f1107b8405d8b44e15c7bdafc65",
     "iqfanda-agent/docs/F58_FOXESS_ONLY_0_1_175_RELEASE.md": "0cebdcbb0432fbea4a5962b5848a86ed2530c8a41201bb66c57f239c84959c06",
-    "iqfanda-agent/rootfs/app/VERSION": "d67f43d225c29ee3bcacda948b38d667be202dcb74f46809be563293b31a5a2d",
+    "iqfanda-agent/rootfs/app/VERSION": "399e227ba13cf761f286b7c8b9d26475e02d386c497562057b5219e40204d926",
     "iqfanda-agent/rootfs/app/battery_control_canary.py": "27d4538b8388bd8ca065c26f1cab4fc9e26d026e603a338c3f79a4b667f07a9d",
     "iqfanda-agent/rootfs/app/command_worker.py": "854110f9e5e57c127931a3ae20619c2feab7008cd23514304e2288f1663932ce",
     "iqfanda-agent/rootfs/app/communication/battery_control_safety.py": "c1637e26fb9b9a17e17c405b7e0e5f92c2d18dcb0165eaf4727793804c518284",
     "iqfanda-agent/rootfs/app/communication/battery_feature_guard.py": "3a73d9ddf58e1aca85a4d9eb85672b818a4f30fdb3ccee0b154468b793d277d3",
     "iqfanda-agent/rootfs/app/communication/deye_50_hybrid_hv.py": "038c647411355663bb10662f499a26bfc3680c276d7efbcd457ddce2791bc172",
     "iqfanda-agent/rootfs/app/communication/foxess_175_00007_commissioning.py": "d8e7c728ef2c15559f3accd199d4bc1dc10d4ba799fcb6cdcb3d068e48a167be",
-    "iqfanda-agent/rootfs/app/communication/foxess_ems_controller.py": "566a50d6e4afc945d07b9ac1b0bf550cb27fc1c5ac66d132a0ffef47afa1c2cd",
+    "iqfanda-agent/rootfs/app/communication/foxess_ems_controller.py": "3a04e118db48bff3dfcafc5abeab7bdb6e70c6c416de7938efb25fd7b05d2f74",
     "iqfanda-agent/rootfs/app/communication/foxess_remote_control_probe.py": "618d3563c44cec35d96af997289c28431ad6e8bc4d0bad8664ec4a3f838a54ce",
     "iqfanda-agent/rootfs/app/communication/goodwe_ems_controller.py": "f6290bde65c4ad5a4260b8368dd53bc44f291d167ce7aded3bc0140ba85fd95d",
     "iqfanda-agent/rootfs/app/communication/goodwe_probe.py": "df24b073a3d2e320c8c39b7559b58e30c1c980fea554c0b530e6a5b3442af3ae",
@@ -403,9 +431,9 @@
     "iqfanda-agent/tests/test_f188_r21_permission.py": "bd892ed492d8d4c6bbc10ed48ad46487e9f02ae82769167c454217a519d843b5",
     "iqfanda-agent/tests/test_f188_r28_cumulative_0195.py": "0f8a03f4cf2ae8fe42c752dfabaa32737d4606d45f16a1ad549bae85f799ac28",
     "iqfanda-agent/tests/test_f188_r28_reader_heartbeat.py": "b4892d21116d03468180efabdbd06e94926d6743d3e6eef9a6d5ff3520d9802e",
-    "iqfanda-agent/tests/test_f58_foxess_only_175.py": "c192f98fc1ff90b06b4b64c736efd694513379305e24c3382b7c602a6025bcc1",
+    "iqfanda-agent/tests/test_f58_foxess_only_175.py": "2fbcaa0b0d11c04400de332b8fc299df75c33b80eca071164031172edaaa2763",
     "iqfanda-agent/tests/test_f99_00018_owner_recovery.py": "1f19a80ab04c2e738063c5c60341c69949b379aab491ee26028ae30e573c2fc9",
-    "iqfanda-agent/tests/test_foxess_battery_control.py": "d151fedf33527b8bac67430b4de9d7c997f010463da3c91ffb9f49947a69ed0c",
+    "iqfanda-agent/tests/test_foxess_battery_control.py": "4f3c05ea5a16a2e21b93e50082e5706afc31b70893c6fd89eb791c1b9b4f1f2e",
     "iqfanda-agent/tests/test_foxess_remote_control_probe.py": "e2c5ff2f61f87581f805642b6c8f5de106f47e2a404063169d2ba9c0b43e928e",
     "iqfanda-agent/tests/test_foxess_zero_remote_release.py": "09a5e06213d97a1933b4f792dd51725d0562d6824e68b126e7a468e3974b913e",
     "iqfanda-agent/tests/test_heating_circuit_controller.py": "be9875f9539dde28341fcf21c83ddf974d459afbe807cc63bab6aef24a50bd66",
@@ -482,7 +510,7 @@
       "unavailable_reason": null
     }
   },
-  "runtime_fingerprint": "63d004002fea8f02be0cd3417772cb5ee9f4013aaf58e9cc219cdcd5b1904720",
+  "runtime_fingerprint": "ee12fd8988876e4c3bdedbbbb78e55adde486e172e3512712ab8f1febb94eabf",
   "schema_version": 1,
-  "source_fingerprint": "ba3578b3ac1cb0095b9fbe9c932fd90b45e588c0c84b75402e679f49eab63c66"
+  "source_fingerprint": "2636c8fdc9fdc41e6930c90256aafcd1fdf6ed8c04d4c0898c869c842aa39fad"
 }

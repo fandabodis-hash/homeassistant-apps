@@ -228,7 +228,7 @@ jobs:
             (cd "$old195m" && PYTHONPATH=iqfanda-agent/rootfs/app:iqfanda-agent/tests python3 iqfanda-agent/tests/test_f173_r6_cumulative_0195.py)
             git worktree remove --force "$old195m"
             PYTHONPATH=iqfanda-agent/rootfs/app:iqfanda-agent/tests python3 -m unittest -v test_f114_r117_pv_lifetime_0192.Native test_f173_r13_unified_0196 test_f188_r21_permission test_f188_r28_reader_heartbeat
-          elif [ "$version" = "0.1.197" ] || [ "$version" = "0.1.198" ]; then
+          elif [ "$version" = "0.1.197" ] || [ "$version" = "0.1.198" ] || [ "$version" = "0.1.199" ]; then
             old191=$(mktemp -d); rmdir "$old191"
             trap 'git worktree remove --force "$old191" || true' EXIT
             git worktree add --detach "$old191" ee2f4debe091d9f3eb34018e72cee236ce77c177
@@ -259,7 +259,19 @@ jobs:
             git worktree add --detach "$old196" 16639290d6bfcee5e081d14aa895a3796d96cc79
             (cd "$old196" && PYTHONPATH=iqfanda-agent/rootfs/app:iqfanda-agent/tests python3 iqfanda-agent/tests/test_f173_r13_unified_0196.py)
             git worktree remove --force "$old196"
-            if [ "$version" = "0.1.198" ]; then
+            if [ "$version" = "0.1.199" ]; then
+              # F200 FoxESS idle reclaim: keep 0.1.198 cumulative contracts on their
+              # sealed worktree; HEAD only runs version-agnostic natives.
+              old197=$(mktemp -d); rmdir "$old197"
+              git worktree add --detach "$old197" 087198bbabfbcefb648d075702c518e667eb7946
+              (cd "$old197" && PYTHONPATH=iqfanda-agent/rootfs/app:iqfanda-agent/tests python3 -m unittest -v test_f114_power_recovery_197 test_f114_r197_cumulative)
+              git worktree remove --force "$old197"
+              old198=$(mktemp -d); rmdir "$old198"
+              git worktree add --detach "$old198" 4eb7ea6a1fd08321d33a6c0b28f38a7991cf7383
+              (cd "$old198" && PYTHONPATH=iqfanda-agent/rootfs/app:iqfanda-agent/tests python3 -m unittest -v test_f114_startup_r198 test_f114_r198_cumulative)
+              git worktree remove --force "$old198"
+              PYTHONPATH=iqfanda-agent/rootfs/app:iqfanda-agent/tests python3 -m unittest -v test_f114_r117_pv_lifetime_0192.Native test_f114_power_recovery_197 test_f188_r21_permission test_f188_r28_reader_heartbeat
+            elif [ "$version" = "0.1.198" ]; then
               old197=$(mktemp -d); rmdir "$old197"
               git worktree add --detach "$old197" 087198bbabfbcefb648d075702c518e667eb7946
               (cd "$old197" && PYTHONPATH=iqfanda-agent/rootfs/app:iqfanda-agent/tests python3 -m unittest -v test_f114_power_recovery_197 test_f114_r197_cumulative)

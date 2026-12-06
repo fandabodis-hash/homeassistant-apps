@@ -62,6 +62,18 @@ OWNER_MARKER_PATH = Path(
         "/config/foxess_remote_control_owner.json",
     )
 )
+IDLE_REMOTE_RECLAIM_PATH = Path(
+    os.getenv(
+        "IQF_FOXESS_IDLE_REMOTE_RECLAIM_PATH",
+        "/config/foxess_idle_remote_reclaim.json",
+    )
+)
+# Post-AUTO firmware/supervisor rebound of 44000 with zero power must not
+# permanently deadlock START. Reclaim is rate-limited and never seizes
+# nonzero foreign setpoints.
+IDLE_REMOTE_RECLAIM_MIN_INTERVAL_SECONDS = 30
+IDLE_REMOTE_RECLAIM_MAX_PER_HOUR = 12
+IDLE_REMOTE_RECLAIM_HISTORY_LIMIT = 32
 
 
 @dataclass(frozen=True)
@@ -517,6 +529,269 @@ def _remove_marker(
     )
 
 
+def _parse_utc(value: Any) -> datetime | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        return None
+    return parsed.astimezone(timezone.utc)
+
+
+def _read_reclaim_audit(
+    reclaim_path: Path,
+) -> dict[str, Any]:
+    if reclaim_path.is_symlink():
+        raise RuntimeError(
+            "FoxESS idle remote reclaim audit nesmi byt symlink."
+        )
+    if not reclaim_path.exists():
+        return {
+            "schema_version": 1,
+            "owner": "tng_iq_fanda",
+            "profile_id": PROFILE_ID,
+            "events": [],
+        }
+    try:
+        payload = json.loads(
+            reclaim_path.read_text(encoding="utf-8-sig")
+        )
+    except Exception as exc:
+        raise RuntimeError(
+            "FoxESS idle remote reclaim audit nelze nacist."
+        ) from exc
+    if not isinstance(payload, dict):
+        raise RuntimeError(
+            "FoxESS idle remote reclaim audit ma neplatny format."
+        )
+    if (
+        payload.get("schema_version") != 1
+        or payload.get("owner") != "tng_iq_fanda"
+        or payload.get("profile_id") != PROFILE_ID
+    ):
+        raise RuntimeError(
+            "FoxESS idle remote reclaim audit neodpovida tomuto driveru."
+        )
+    events = payload.get("events")
+    if events is None:
+        events = []
+    if not isinstance(events, list):
+        raise RuntimeError(
+            "FoxESS idle remote reclaim audit ma neplatnou historii."
+        )
+    return {
+        "schema_version": 1,
+        "owner": "tng_iq_fanda",
+        "profile_id": PROFILE_ID,
+        "events": events,
+    }
+
+
+def _write_reclaim_audit(
+    reclaim_path: Path,
+    payload: dict[str, Any],
+) -> None:
+    reclaim_path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, temp_name = tempfile.mkstemp(
+        prefix="foxess-reclaim-",
+        suffix=".tmp",
+        dir=reclaim_path.parent,
+    )
+    temp_path = Path(temp_name)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            json.dump(
+                payload,
+                handle,
+                ensure_ascii=True,
+                sort_keys=True,
+                indent=2,
+            )
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp_path, reclaim_path)
+    except Exception:
+        temp_path.unlink(missing_ok=True)
+        raise
+
+
+def _ensure_reclaim_budget(
+    reclaim_path: Path,
+    *,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    audit = _read_reclaim_audit(reclaim_path)
+    checked_at = now or datetime.now(timezone.utc)
+    recent: list[dict[str, Any]] = []
+    for event in audit.get("events") or []:
+        if not isinstance(event, dict):
+            continue
+        stamped = _parse_utc(event.get("at"))
+        if stamped is None:
+            continue
+        age = (checked_at - stamped).total_seconds()
+        if age < 0:
+            continue
+        if age <= 3600:
+            recent.append(event)
+    if len(recent) >= IDLE_REMOTE_RECLAIM_MAX_PER_HOUR:
+        raise RuntimeError(
+            "FoxESS idle remote reclaim je docasne omezen "
+            "(prilis mnoho uvolneni za hodinu)."
+        )
+    if recent:
+        latest = max(
+            (_parse_utc(event.get("at")) for event in recent),
+            default=None,
+        )
+        if (
+            latest is not None
+            and (checked_at - latest).total_seconds()
+            < IDLE_REMOTE_RECLAIM_MIN_INTERVAL_SECONDS
+        ):
+            raise RuntimeError(
+                "FoxESS idle remote reclaim je docasne omezen "
+                "(minimalni interval mezi uvolnenimi)."
+            )
+    audit["events"] = recent[-IDLE_REMOTE_RECLAIM_HISTORY_LIMIT:]
+    return audit
+
+
+def _record_reclaim_event(
+    reclaim_path: Path,
+    *,
+    action: str,
+    work_mode: int,
+    remote_timeout: int,
+    audit: dict[str, Any],
+    now: datetime | None = None,
+) -> None:
+    checked_at = now or datetime.now(timezone.utc)
+    events = list(audit.get("events") or [])
+    events.append(
+        {
+            "at": checked_at.isoformat(),
+            "action": action,
+            "work_mode": int(work_mode),
+            "remote_timeout": int(remote_timeout),
+            "remote_enable_before": 1,
+            "remote_active_power_before": 0,
+        }
+    )
+    _write_reclaim_audit(
+        reclaim_path,
+        {
+            "schema_version": 1,
+            "owner": "tng_iq_fanda",
+            "profile_id": PROFILE_ID,
+            "last_reclaim_at": checked_at.isoformat(),
+            "events": events[-IDLE_REMOTE_RECLAIM_HISTORY_LIMIT:],
+        },
+    )
+
+
+def _reclaim_idle_unowned_remote(
+    *,
+    client: Any,
+    device_id: int,
+    marker_path: Path,
+    reclaim_path: Path,
+    action: str,
+) -> bool:
+    """Clear unowned 44000=1 only when power is already zero.
+
+    Returns True when a reclaim write was performed. Returns False when remote
+    enable is already inactive. Raises when foreign power is active, work mode
+    is unsafe, or the reclaim budget is exhausted.
+    """
+    if _read_marker(marker_path) is not None:
+        return False
+
+    remote_enable = _read_one(
+        client=client,
+        device_id=device_id,
+        address=REMOTE_ENABLE_REGISTER,
+    )
+    if remote_enable == 0:
+        return False
+    if remote_enable != 1:
+        raise RuntimeError(
+            "FoxESS remote_enable nema platnou hodnotu 0/1."
+        )
+
+    active_power = _read_s16(
+        client=client,
+        device_id=device_id,
+        address=REMOTE_ACTIVE_POWER_REGISTER,
+    )
+    if active_power != 0:
+        raise RuntimeError(
+            "FoxESS remote control je aktivni mimo TNG IQ FANDA; "
+            "driver jej neprevezme."
+        )
+
+    work_mode = _read_one(
+        client=client,
+        device_id=device_id,
+        address=WORK_MODE_REGISTER,
+    )
+    if work_mode not in {
+        WORK_MODE_SELF_USE,
+        WORK_MODE_FEED_IN_FIRST,
+        WORK_MODE_BACK_UP,
+    }:
+        raise RuntimeError(
+            "FoxESS remote control je aktivni mimo TNG IQ FANDA; "
+            "driver jej neprevezme."
+        )
+
+    remote_timeout = _read_one(
+        client=client,
+        device_id=device_id,
+        address=REMOTE_TIMEOUT_REGISTER,
+    )
+    audit = _ensure_reclaim_budget(reclaim_path)
+
+    _write_one(
+        client=client,
+        device_id=device_id,
+        address=REMOTE_ENABLE_REGISTER,
+        value=0,
+    )
+    enable_after = _read_one(
+        client=client,
+        device_id=device_id,
+        address=REMOTE_ENABLE_REGISTER,
+    )
+    if enable_after != 0:
+        raise RuntimeError(
+            "FoxESS idle remote reclaim 44000: "
+            f"ocekavano 0, nacteno {enable_after}."
+        )
+    power_after = _read_s16(
+        client=client,
+        device_id=device_id,
+        address=REMOTE_ACTIVE_POWER_REGISTER,
+    )
+    if power_after != 0:
+        raise RuntimeError(
+            "FoxESS idle remote reclaim: active power se zmenil behem uvolneni."
+        )
+
+    _record_reclaim_event(
+        reclaim_path,
+        action=action,
+        work_mode=work_mode,
+        remote_timeout=remote_timeout,
+        audit=audit,
+    )
+    return True
+
+
 def _validate_protocol(
     *,
     client: Any,
@@ -704,6 +979,7 @@ def apply_foxess_h3_action(
     allowed_discharge_power_w: int = 0,
     minimum_discharge_soc_percent: float = 20.0,
     marker_path: Path = OWNER_MARKER_PATH,
+    reclaim_path: Path = IDLE_REMOTE_RECLAIM_PATH,
 ) -> FoxessH3ControlResult:
     if int(device_id) != EXPECTED_DEVICE_ID:
         raise ValueError(
@@ -792,17 +1068,40 @@ def apply_foxess_h3_action(
 
     if action == "auto":
         if marker is None:
+            reclaimed = False
             if remote_enable != 0:
-                raise RuntimeError(
-                    "FoxESS AUTO neni potvrzeno: remote control je aktivni "
-                    "bez vlastnictvi TNG IQ FANDA; cizi rizeni nebude zmeneno."
-                )
+                try:
+                    reclaimed = _reclaim_idle_unowned_remote(
+                        client=client,
+                        device_id=device_id,
+                        marker_path=marker_path,
+                        reclaim_path=reclaim_path,
+                        action=action,
+                    )
+                except RuntimeError as exc:
+                    message = str(exc)
+                    if "mimo TNG IQ FANDA" in message:
+                        raise RuntimeError(
+                            "FoxESS AUTO neni potvrzeno: remote control je "
+                            "aktivni bez vlastnictvi TNG IQ FANDA; "
+                            "cizi rizeni nebude zmeneno."
+                        ) from exc
+                    raise
+                if not reclaimed and _read_one(
+                    client=client,
+                    device_id=device_id,
+                    address=REMOTE_ENABLE_REGISTER,
+                ) != 0:
+                    raise RuntimeError(
+                        "FoxESS AUTO neni potvrzeno: remote control je aktivni "
+                        "bez vlastnictvi TNG IQ FANDA; cizi rizeni nebude zmeneno."
+                    )
             return FoxessH3ControlResult(
                 action="auto",
                 requested_power_w=0,
                 applied_power_w=0,
                 verified=True,
-                write_performed=False,
+                write_performed=reclaimed,
             )
 
         writes = _restore_auto(
@@ -824,9 +1123,12 @@ def apply_foxess_h3_action(
         remote_enable == 1
         and marker is None
     ):
-        raise RuntimeError(
-            "FoxESS remote control je aktivni mimo TNG IQ FANDA; "
-            "driver jej neprevezme."
+        _reclaim_idle_unowned_remote(
+            client=client,
+            device_id=device_id,
+            marker_path=marker_path,
+            reclaim_path=reclaim_path,
+            action=action,
         )
 
     max_soc = _read_one(
