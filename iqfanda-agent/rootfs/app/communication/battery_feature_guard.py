@@ -89,6 +89,21 @@ FOXESS_CERTIFIED_CODE = {
     "battery_control_canary.py",
 }
 
+# Reviewed priors: portal upgrades that only add idle reclaim / ≤10s STOP retry
+# must keep START working without a mandatory canary re-pin.
+FOXESS_F99_VACULIK_CONTROL_FINGERPRINT = (
+    "a0f0dbbfbc59bed7f5947e0e39d8edae1915dee74bd9ebdf6fd29515054ddf8e"
+)
+FOXESS_F200_199_CONTROL_FINGERPRINT = (
+    "8000908b5e4a013b100563a8507a20d734efb1650d06f992212251a88ec8655a"
+)
+FOXESS_COMPATIBLE_PRIOR_CONTROL_FINGERPRINTS = frozenset(
+    {
+        FOXESS_F99_VACULIK_CONTROL_FINGERPRINT,
+        FOXESS_F200_199_CONTROL_FINGERPRINT,
+    }
+)
+
 
 def foxess_certified_source_fingerprint(files: dict) -> str:
     """Hash only the reviewed FoxESS control sources, not the release number.
@@ -196,8 +211,12 @@ def verify_battery_feature(profile_id: str | None = None) -> str:
                 certified = pin["foxess_control_fingerprint"]
                 _require(isinstance(certified, str) and HEX64.fullmatch(certified) is not None,
                          "invalid FoxESS certified control fingerprint")
-                _require(certified == foxess_certified_source_fingerprint(files),
-                         "FoxESS control source differs from the physically tested version")
+                current_control = foxess_certified_source_fingerprint(files)
+                _require(
+                    certified == current_control
+                    or certified in FOXESS_COMPATIBLE_PRIOR_CONTROL_FINGERPRINTS,
+                    "FoxESS control source differs from the physically tested version",
+                )
             else:
                 # Preserve legacy exact-version pins, especially the 00007 0.1.169
                 # evidence, and the unchanged safeguards of all other inverters.

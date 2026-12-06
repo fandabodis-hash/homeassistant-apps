@@ -622,6 +622,7 @@ def _write_reclaim_audit(
 def _ensure_reclaim_budget(
     reclaim_path: Path,
     *,
+    action: str = "auto",
     now: datetime | None = None,
 ) -> dict[str, Any]:
     audit = _read_reclaim_audit(reclaim_path)
@@ -643,7 +644,14 @@ def _ensure_reclaim_budget(
             "FoxESS idle remote reclaim je docasne omezen "
             "(prilis mnoho uvolneni za hodinu)."
         )
-    if recent:
+    # F201: charge/discharge reclaim claims ownership immediately. A preceding
+    # AUTO stop_pending reclaim must not burn the 30s min-interval and miss the
+    # hard ≤10s reclaim → discharge budget on 00018.
+    enforce_min_interval = action not in {
+        "charge_grid",
+        "discharge_grid",
+    }
+    if enforce_min_interval and recent:
         latest = max(
             (_parse_utc(event.get("at")) for event in recent),
             default=None,
@@ -754,7 +762,10 @@ def _reclaim_idle_unowned_remote(
         device_id=device_id,
         address=REMOTE_TIMEOUT_REGISTER,
     )
-    audit = _ensure_reclaim_budget(reclaim_path)
+    audit = _ensure_reclaim_budget(
+        reclaim_path,
+        action=action,
+    )
 
     _write_one(
         client=client,

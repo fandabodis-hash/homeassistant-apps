@@ -115,6 +115,22 @@ class FoxessOnly175Tests(unittest.TestCase):
             self.assertTrue(
                 any("F200" in str(r.get("reason", "")) for r in revisions)
             )
+        if version_tuple >= (0, 1, 200):
+            self.assertTrue(
+                any("F201" in str(r.get("reason", "")) for r in revisions)
+            )
+            guard_source = (
+                APP / "communication/battery_feature_guard.py"
+            ).read_text(encoding="utf-8")
+            runtime_source = (APP / "manual_battery_runtime.py").read_text(
+                encoding="utf-8"
+            )
+            self.assertIn(
+                "FOXESS_COMPATIBLE_PRIOR_CONTROL_FINGERPRINTS",
+                guard_source,
+            )
+            self.assertIn("FOXESS_RECLAIMABLE_STOP_RETRY_SECONDS", runtime_source)
+            self.assertIn("_should_force_stop_retry", runtime_source)
 
 
 if __name__ == "__main__":

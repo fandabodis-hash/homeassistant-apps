@@ -29,6 +29,17 @@ STATE_PATH = Path(os.getenv("IQF_MANUAL_BATTERY_RUNTIME_PATH", "/config/manual_b
 POLL_SECONDS = 10.0
 MAX_SESSION_SECONDS = 43200
 ACTIVE_STATES = {"preparing", "active", "stop_pending"}
+# F201: idle FoxESS unowned-remote STOP failures must not burn multi-minute
+# exponential backoff. Reclaim → discharge for 00018 has a hard ≤10s budget.
+FOXESS_RECLAIMABLE_STOP_RETRY_SECONDS = 0
+DEFAULT_STOP_RETRY_CAP_SECONDS = 300
+FOXESS_PROFILE_ID = "foxess_h3_10_0_e"
+FOXESS_RECLAIMABLE_STOP_MARKERS = (
+    "bez vlastnictvi TNG IQ FANDA",
+    "mimo TNG IQ FANDA",
+    "cizi rizeni nebude zmeneno",
+    "idle remote reclaim",
+)
 _LOCK = threading.RLock()
 
 
@@ -41,6 +52,43 @@ def _date(value: str) -> datetime:
     if result.tzinfo is None:
         raise ValueError("Battery deadline requires a timezone.")
     return result.astimezone(timezone.utc)
+
+
+def _foxess_reclaimable_stop_error(message: str | None) -> bool:
+    text = str(message or "")
+    return any(marker in text for marker in FOXESS_RECLAIMABLE_STOP_MARKERS)
+
+
+def _is_foxess_profile(state: dict) -> bool:
+    if state.get("profile_id") == FOXESS_PROFILE_ID:
+        return True
+    control = state.get("control_config")
+    if not isinstance(control, dict):
+        return False
+    runtimes = control.get("module_runtime_configurations")
+    if not isinstance(runtimes, list) or not runtimes:
+        return False
+    runtime = runtimes[0] if isinstance(runtimes[0], dict) else {}
+    manufacturer = str(runtime.get("manufacturer") or "").strip().lower()
+    model = str(runtime.get("model") or "").strip().lower()
+    return manufacturer == "foxess" and "h3-10.0-e" in model.replace(" ", "")
+
+
+def _stop_retry_delay_seconds(state: dict, attempts: int, exc: BaseException) -> int:
+    """Bound STOP retry delay; reclaimable FoxESS idle latch stays within ≤10s path."""
+    if _is_foxess_profile(state) and _foxess_reclaimable_stop_error(str(exc)):
+        return FOXESS_RECLAIMABLE_STOP_RETRY_SECONDS
+    return min(
+        DEFAULT_STOP_RETRY_CAP_SECONDS,
+        10 * 2 ** min(int(attempts), 5),
+    )
+
+
+def _should_force_stop_retry(state: dict, now: datetime) -> bool:
+    """True when stop_pending may retry even if next_stop_retry_at is in the future."""
+    if not _is_foxess_profile(state):
+        return False
+    return _foxess_reclaimable_stop_error(state.get("stop_error"))
 
 
 def _sync_directory(directory: Path) -> None:
@@ -241,8 +289,12 @@ class LocalBatteryRuntime:
             result = self._apply(state, auto=True)
         except Exception as exc:
             attempts = int(state.get("stop_attempts", 0)) + 1
-            state.update(stop_attempts=attempts, stop_error=str(exc),
-                         next_stop_retry_at=(self.clock() + timedelta(seconds=min(300, 10 * 2 ** min(attempts, 5)))).isoformat())
+            delay = _stop_retry_delay_seconds(state, attempts, exc)
+            state.update(
+                stop_attempts=attempts,
+                stop_error=str(exc),
+                next_stop_retry_at=(self.clock() + timedelta(seconds=delay)).isoformat(),
+            )
             try:
                 self._save(state)
             except OSError:
@@ -279,6 +331,12 @@ class LocalBatteryRuntime:
             state["reason"] = "process_restart"
             state["state"] = "stop_pending"
             state["next_stop_retry_at"] = None
+            # Drop historical attempt inflation so post-upgrade reclaim is not
+            # treated as a deep exponential-backoff failure storm.
+            if _is_foxess_profile(state) and _foxess_reclaimable_stop_error(
+                state.get("stop_error")
+            ):
+                state["stop_attempts"] = 0
             try:
                 self._stop(state, "process_restart")
             finally:
@@ -320,8 +378,16 @@ class LocalBatteryRuntime:
             state = self._load()
             if state.get("state") == "stop_pending":
                 retry_at = state.get("next_stop_retry_at")
-                if retry_at and _date(retry_at) > now and not (_manual(intent) and intent["action"] == "auto"):
-                    raise RuntimeError("Battery STOP is pending; automatic retries are in backoff.")
+                manual_auto = _manual(intent) and intent["action"] == "auto"
+                if (
+                    retry_at
+                    and _date(retry_at) > now
+                    and not manual_auto
+                    and not _should_force_stop_retry(state, now)
+                ):
+                    raise RuntimeError(
+                        "Battery STOP is pending; automatic retries are in backoff."
+                    )
                 self._stop(state, state.get("reason", "pending_stop"))
                 state = self._load()
             active = state.get("state") in {"preparing", "active"}
@@ -382,7 +448,11 @@ class LocalBatteryRuntime:
             now = self.clock()
             if state.get("state") == "stop_pending":
                 retry = state.get("next_stop_retry_at")
-                if not retry or _date(retry) <= now:
+                if (
+                    not retry
+                    or _date(retry) <= now
+                    or _should_force_stop_retry(state, now)
+                ):
                     self._stop(state, state.get("reason", "pending_stop"))
                 return self.status()
             if now < _date(state["updated_at"]) - timedelta(seconds=5):
