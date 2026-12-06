@@ -22,12 +22,15 @@ class RestartHA(HA):
     def get_zha_devices(self):
         if self.ha_error:raise self.HomeAssistantApiError('Core starting')
         ds=super().get_zha_devices()
-        if not self.ready:ds[1]['available']=False
+        if not self.ready:
+            for d in ds:
+                if d.get('ieee') in (m.ROOM_IEEE,m.KITCHEN_IEEE):
+                    d['available']=False
         return ds
     def get_entity_state(self,entity):
         if self.readback_error and entity==m.PUMP:raise self.HomeAssistantApiError('readback unavailable')
         s=super().get_entity_state(entity)
-        if entity==m.ROOM:
+        if entity in (m.ROOM,m.KITCHEN) and isinstance(s,dict) and s.get('state') not in (None,'unknown','unavailable'):
             s['last_reported']=(self.now-timedelta(seconds=self.room_age)).isoformat()
         return s
 

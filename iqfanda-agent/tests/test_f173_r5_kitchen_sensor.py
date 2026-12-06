@@ -5,27 +5,27 @@ from test_f171_midea_00019_thermostat import cloud
 from test_f173_r4_power_recovery import TestPowerRecovery, RestartHA
 import f171_midea_00019_thermostat as m
 
-KREG='d'*32
+from test_f171_midea_00019_thermostat import KREG
 BIND={'entity_id':m.KITCHEN,'device_id':m.KITCHEN_IEEE,'source_device_uuid':m.UUID,'capability':'temperature','transport':'zigbee'}
 
 class KitchenHA(RestartHA):
     def __init__(self):
         super().__init__()
         self.kitchen=20
+        self.hallway=20
         self.kitchen_ready=True
+        self.hallway_ready=True
         self.kitchen_model='SNZB-02P'
-    def get_zha_devices(self):
-        ds=super().get_zha_devices()
-        ds.append({'ieee':m.KITCHEN_IEEE,'device_reg_id':KREG,'available':self.kitchen_ready,'manufacturer':'eWeLink','model':self.kitchen_model})
-        return ds
-    def get_entity_registry_entries(self):
-        return super().get_entity_registry_entries()+[{'entity_id':m.KITCHEN,'device_id':KREG,'platform':'zha','disabled_by':None}]
     def get_entity_state(self,entity):
-        if entity!=m.KITCHEN:return super().get_entity_state(entity)
-        x=super().get_entity_state(m.ROOM)
-        x['entity_id']=entity
-        x['state']=str(self.kitchen) if self.kitchen_ready else 'unavailable'
-        return x
+        # Keep RestartHA room_age behaviour for both residential sensors.
+        if entity==m.PUMP:return super().get_entity_state(entity)
+        if entity==m.KITCHEN and not self.kitchen_ready:
+            return {'entity_id':entity,'state':'unavailable','attributes':{'device_class':'temperature','unit_of_measurement':'°C'},'last_reported':self.now.isoformat()}
+        if entity==m.ROOM and not self.hallway_ready:
+            return {'entity_id':entity,'state':'unavailable','attributes':{'device_class':'temperature','unit_of_measurement':'°C'},'last_reported':self.now.isoformat()}
+        val=self.kitchen if entity==m.KITCHEN else self.hallway if entity==m.ROOM else None
+        if val is None:return super().get_entity_state(entity)
+        return {'entity_id':entity,'state':str(val),'attributes':{'device_class':'temperature','unit_of_measurement':'°C'},'last_reported':(self.now-__import__('datetime').timedelta(seconds=self.room_age)).isoformat()}
 
 class TestKitchen(unittest.TestCase):
     def setUp(self):
@@ -108,12 +108,12 @@ class TestKitchen(unittest.TestCase):
         self.t.c['phase']='armed'
         self.assertTrue(self.poll()['physical_control_active'])
         from test_f173_r4_power_recovery import BOOT_B
-        self.t.boot=BOOT_B;self.t.h.on=False;self.t.h.kitchen_ready=False
+        self.t.boot=BOOT_B;self.t.h.on=False;self.t.h.kitchen_ready=False;self.t.h.hallway_ready=False
         for _ in range(3):
             s=self.poll()
             self.assertFalse(s['locked'])
             self.assertFalse(s['physical_control_active'])
-        self.t.h.kitchen_ready=True
+        self.t.h.kitchen_ready=True;self.t.h.hallway_ready=True
         for _ in range(2):
             self.assertEqual(self.poll()['status'],'recovering')
         s=self.poll()

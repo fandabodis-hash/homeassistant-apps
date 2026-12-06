@@ -106,7 +106,7 @@ class LocalBatteryFeatureGuardTests(unittest.TestCase):
         (self.root / "communication/foxess_ems_controller.py").write_text(
             "reviewed idle reclaim successor\n"
         )
-        (self.root / "VERSION").write_text("0.1.200\n")
+        (self.root / "VERSION").write_text("0.1.201\n")
         updated = self.refresh()
         self.assertEqual(
             guard.verify_battery_feature("foxess_h3_10_0_e"),

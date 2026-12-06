@@ -1,12 +1,12 @@
 {
-  "agent_version": "0.1.200",
+  "agent_version": "0.1.201",
   "build_inputs": {
     "Dockerfile": "663f98d078e3873a5ba253a9b1703dc3158f5b5840b974bb41b6a2737d91f1ef",
-    "config.yaml": "eba5b88d7b1b9e10c7b282912f3a5891526eb9b13e1ff9f4d0b0b0d78babb743"
+    "config.yaml": "8de5ee30db7939162cd14180044da9ba7a319e0123213f15ee35e29efaf73a59"
   },
   "feature": "local_manual_battery",
   "files": {
-    "VERSION": "1d887466cd503e630eb1b8bcc5a41ee453179762729d24fc158985f4cebac03d",
+    "VERSION": "6229297346d2be9d48f1fc980e25fa6de91fe68cf5e828fc47b3c1a8db2883f1",
     "battery_control_canary.py": "27d4538b8388bd8ca065c26f1cab4fc9e26d026e603a338c3f79a4b667f07a9d",
     "command_worker.py": "854110f9e5e57c127931a3ae20619c2feab7008cd23514304e2288f1663932ce",
     "communication/battery_control_safety.py": "c1637e26fb9b9a17e17c405b7e0e5f92c2d18dcb0165eaf4727793804c518284",
@@ -54,7 +54,7 @@
     "f114_tuv_local_r70.py": "85f2ffae104f03eaddf9328ad10d89910e0b99fecdb3b130dae629c0f2160ee4",
     "f114_tuv_priority_r70.py": "69e39f0d5f697e426eea4ca1b02a98ce9b5e06d53de401a919f752d52ef19cbd",
     "f114_tuv_settings_r69.py": "52d869f3823a35e8a52eb51aececa516cce05a7920c2c9fdd25b56cae3f445d0",
-    "f171_midea_00019_thermostat.py": "8df3d060091f8fc7a2f43ba735928475b82eba085d9bc38b0f2f754d6b4c6f49",
+    "f171_midea_00019_thermostat.py": "c4993ced8dd78195017edb023d82bf17de77954e256cf56e2e9c50ecc243ec00",
     "foxess_00018_owner_recovery.py": "ccdce2c0ba98ee80b8b447a8242797c86aba2064bcff843995866760e4c1cf9c",
     "foxess_zero_remote_release.py": "be53097b8d74433c0d51276b5d53c52fb3af515a4376b7d8c8aa76ee6705abac",
     "heartbeat.py": "46218f60a1a68b88036f4a51c80493cf4e335578688c885fa18e0e7252f9509d",
@@ -68,6 +68,6 @@
   "rootfs_files": {
     "etc/services.d/iqfanda/run": "14f3f2fbe262d2884bf40082a75876b25c300085995d69c4d3e67e4c670fe735"
   },
-  "runtime_fingerprint": "6e246b2a81ab46a7dc00851a3ec10e1f04894df06f3a2fb93c14bece93da5d54",
+  "runtime_fingerprint": "903859f76f35d9f1d29677d47ac0efe6044bd5d82d75f3b9de003ac26d1098b7",
   "schema_version": 1
 }
