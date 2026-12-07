@@ -23,6 +23,12 @@ from communication.battery_control_safety import BatteryControlSafetyStop
 from communication.inverter_control_adapter import execute_battery_control_from_cloud_config
 from communication.inverter_control_adapter import build_inverter_control_capability_state
 from device_config import load_cached_cloud_config
+from foxess_start_diagnostics import (
+    CODE_BLOCKED_SIGNATURE,
+    attach_register_snapshot,
+    build_foxess_file_diagnostics,
+    build_start_failure,
+)
 from spot_battery_intent import save_spot_battery_intent
 
 STATE_PATH = Path(os.getenv("IQF_MANUAL_BATTERY_RUNTIME_PATH", "/config/manual_battery_runtime.json"))
@@ -41,6 +47,9 @@ FOXESS_RECLAIMABLE_STOP_MARKERS = (
     "idle remote reclaim",
 )
 _LOCK = threading.RLock()
+_REGISTER_CACHE_LOCK = threading.Lock()
+_REGISTER_CACHE: dict[str, Any] = {"at_mono": 0.0, "value": None}
+_REGISTER_CACHE_TTL_SECONDS = 60.0
 
 
 def _now() -> datetime:
@@ -197,8 +206,47 @@ def _archive_previous_foxess_pin(*, pin_path: Path, expected_sha256: str) -> Pat
     return archive
 
 
+def _best_effort_foxess_registers(cloud_config: dict | None) -> dict[str, Any]:
+    """Rate-limited read-only 44000/44001/44002 snapshot for heartbeat triage."""
+    if not isinstance(cloud_config, dict):
+        raise RuntimeError("FoxESS diag registers require cloud config.")
+    with _REGISTER_CACHE_LOCK:
+        age = time.monotonic() - float(_REGISTER_CACHE.get("at_mono") or 0.0)
+        cached = _REGISTER_CACHE.get("value")
+        if cached is not None and age < _REGISTER_CACHE_TTL_SECONDS:
+            return dict(cached)
+    from communication.foxess_remote_control_probe import (
+        probe_foxess_remote_control_from_cloud_config,
+    )
+    probe = probe_foxess_remote_control_from_cloud_config(cloud_config=cloud_config)
+    registers = probe.get("registers") if isinstance(probe, dict) else None
+    if not isinstance(registers, dict):
+        raise RuntimeError("FoxESS diag probe returned no registers.")
+    slim = {
+        "remote_enable_44000": registers.get("remote_enable_44000"),
+        "remote_timeout_44001": registers.get("remote_timeout_44001"),
+        "remote_active_power_w_44002": registers.get("remote_active_power_w_44002"),
+    }
+    with _REGISTER_CACHE_LOCK:
+        _REGISTER_CACHE["at_mono"] = time.monotonic()
+        _REGISTER_CACHE["value"] = dict(slim)
+    return slim
+
+
 class LocalBatteryRuntime:
-    def __init__(self, *, path: Path = STATE_PATH, execute=None, config_loader=None, clock=None, feature_guard=None):
+    def __init__(
+        self,
+        *,
+        path: Path = STATE_PATH,
+        execute=None,
+        config_loader=None,
+        clock=None,
+        feature_guard=None,
+        marker_path: Path | None = None,
+        reclaim_path: Path | None = None,
+        pin_path: Path | None = None,
+        register_reader=None,
+    ):
         self.path = path
         self.execute = execute or execute_battery_control_from_cloud_config
         self.config_loader = config_loader or load_cached_cloud_config
@@ -206,6 +254,19 @@ class LocalBatteryRuntime:
         self.feature_guard = feature_guard
         self.recovered = False
         self.emergency_state = None
+        # F204 diagnostics only — paths are read-only telemetry inputs.
+        from foxess_start_diagnostics import (
+            IDLE_REMOTE_RECLAIM_PATH,
+            OWNER_MARKER_PATH,
+            PIN_PATH,
+        )
+        self.marker_path = marker_path or OWNER_MARKER_PATH
+        self.reclaim_path = reclaim_path or IDLE_REMOTE_RECLAIM_PATH
+        self.pin_path = pin_path or PIN_PATH
+        self.register_reader = register_reader
+        # Ephemeral START triage when no durable owner file exists yet.
+        self._ephemeral_start_error = None
+        self._ephemeral_rejection_reason = None
 
     def _load(self) -> dict:
         if self.emergency_state is not None:
@@ -234,6 +295,49 @@ class LocalBatteryRuntime:
             if os.path.exists(name):
                 os.unlink(name)
 
+    def _record_start_failure(self, state: dict, message: str | BaseException) -> None:
+        """Persist START triage fields only; never changes control decisions."""
+        failure = build_start_failure(str(message), now=self.clock())
+        state["last_start_error"] = failure
+        state["last_start_rejection_reason"] = failure["code"]
+        self._ephemeral_start_error = failure
+        self._ephemeral_rejection_reason = failure["code"]
+        durable = self.path.exists() or state.get("schema_version") == 1 or bool(
+            state.get("state") or state.get("signature") or state.get("control_config")
+        )
+        if not durable:
+            # Keep pre-owner refusals out of durable storage (unchanged 0.1.202 contract).
+            return
+        try:
+            self._save(state)
+        except OSError:
+            # Diagnostics must never block the original control exception path.
+            self.emergency_state = json.loads(json.dumps(state))
+
+    def _foxess_heartbeat_diagnostics(self, state: dict) -> dict[str, Any]:
+        files = build_foxess_file_diagnostics(
+            marker_path=self.marker_path,
+            reclaim_path=self.reclaim_path,
+            pin_path=self.pin_path,
+        )
+        reader = self.register_reader
+        if reader is None and (
+            state.get("profile_id") == FOXESS_PROFILE_ID
+            or _is_foxess_profile(state)
+        ):
+            control = state.get("control_config")
+            if not isinstance(control, dict):
+                try:
+                    loaded = self.config_loader()
+                    control = loaded if isinstance(loaded, dict) else None
+                except Exception:
+                    control = None
+
+            def reader() -> dict[str, Any]:
+                return _best_effort_foxess_registers(control)
+
+        return attach_register_snapshot(files, reader)
+
     def status(self) -> dict:
         with _LOCK:
             try:
@@ -243,9 +347,35 @@ class LocalBatteryRuntime:
             keys = ("state", "action", "manual", "command_id", "session_id", "started_at",
                     "updated_at", "expires_at", "reason", "error", "stop_error",
                     "stop_attempts", "next_stop_retry_at", "applied_power_w", "verified",
-                    "observed_soc_percent", "last_verified_at", "profile_id", "feature_fingerprint")
-            return {"schema_version": 1, "executor": "local_battery_runtime",
-                    **{key: state[key] for key in keys if key in state}}
+                    "observed_soc_percent", "last_verified_at", "profile_id", "feature_fingerprint",
+                    "last_start_error", "last_start_rejection_reason")
+            payload = {"schema_version": 1, "executor": "local_battery_runtime",
+                       **{key: state[key] for key in keys if key in state}}
+            if "last_start_error" not in payload and self._ephemeral_start_error is not None:
+                payload["last_start_error"] = self._ephemeral_start_error
+            if (
+                "last_start_rejection_reason" not in payload
+                and self._ephemeral_rejection_reason is not None
+            ):
+                payload["last_start_rejection_reason"] = self._ephemeral_rejection_reason
+            # F204: additive telemetry only.
+            if (
+                state.get("profile_id") == FOXESS_PROFILE_ID
+                or _is_foxess_profile(state)
+                or payload.get("last_start_error") is not None
+            ):
+                try:
+                    payload["foxess_start_diagnostics"] = self._foxess_heartbeat_diagnostics(state)
+                except Exception as exc:
+                    payload["foxess_start_diagnostics"] = {
+                        "status": "diag_failed",
+                        "error": str(exc)[:80],
+                    }
+            if state.get("blocked_signature") or state.get("blocked_manual_signatures"):
+                payload["blocked_signature_present"] = True
+                if not payload.get("last_start_rejection_reason"):
+                    payload["last_start_rejection_reason"] = CODE_BLOCKED_SIGNATURE
+            return payload
 
     def _apply(self, state: dict, *, auto: bool = False):
         intent = state["intent"]
@@ -357,11 +487,13 @@ class LocalBatteryRuntime:
             self._save(state)
         except BatteryControlSafetyStop as exc:
             state["observed_soc_percent"] = exc.observed_soc_percent
+            self._record_start_failure(state, exc)
             outcome = self._stop(state, exc.reason)
             outcome["phase"] = "local_battery_safety_stop"
             return outcome
         except Exception as exc:
             state["error"] = str(exc)
+            self._record_start_failure(state, exc)
             try:
                 self._stop(state, "control_apply_failed")
             except Exception:
@@ -385,9 +517,11 @@ class LocalBatteryRuntime:
                     and not manual_auto
                     and not _should_force_stop_retry(state, now)
                 ):
-                    raise RuntimeError(
+                    message = (
                         "Battery STOP is pending; automatic retries are in backoff."
                     )
+                    self._record_start_failure(state, message)
+                    raise RuntimeError(message)
                 self._stop(state, state.get("reason", "pending_stop"))
                 state = self._load()
             active = state.get("state") in {"preparing", "active"}
@@ -406,12 +540,24 @@ class LocalBatteryRuntime:
                 return self._stop(state, intent.get("reason") or "explicit_auto", clear_latch=_manual(intent))
             signature = _signature(intent)
             if _manual(intent) and state.get("manual_stop_barrier") and _date(intent["valid_until"]) <= _date(state["manual_stop_barrier"]):
-                raise RuntimeError("Manual command was issued before the last explicit STOP.")
+                message = "Manual command was issued before the last explicit STOP."
+                self._record_start_failure(state, message)
+                raise RuntimeError(message)
             if state.get("blocked_signature") == signature or signature in state.get("blocked_manual_signatures", []):
-                raise RuntimeError("This battery request already ended locally; explicit STOP/new session is required.")
+                message = (
+                    "This battery request already ended locally; "
+                    "explicit STOP/new session is required."
+                )
+                self._record_start_failure(state, message)
+                raise RuntimeError(message)
             capability = build_inverter_control_capability_state(control_config).get("capabilities", {}).get("battery_charge_control", {})
             if intent["action"] not in capability.get("supported_actions", []):
-                raise RuntimeError("Battery action is unsupported for this inverter profile: " + str(capability.get("unsupported_reason") or intent["action"]))
+                message = (
+                    "Battery action is unsupported for this inverter profile: "
+                    + str(capability.get("unsupported_reason") or intent["action"])
+                )
+                self._record_start_failure(state, message)
+                raise RuntimeError(message)
             same = active and state.get("signature") == signature and _route(state["control_config"]) == _route(control_config)
             if active and not same:
                 self._stop(state, "request_replaced")
@@ -424,6 +570,9 @@ class LocalBatteryRuntime:
             from communication.inverter_adapter import select_inverter_profile
             runtime = control_config["module_runtime_configurations"][0]
             profile = select_inverter_profile(manufacturer=runtime["manufacturer"], model=runtime["model"])
+            # Preserve prior START triage across a new preparing attempt.
+            prior_start_error = state.get("last_start_error")
+            prior_rejection = state.get("last_start_rejection_reason")
             state = {**state, "state": "preparing", "action": intent["action"],
                      "manual": _manual(intent), "intent": intent, "control_config": control_config,
                      "signature": signature, "blocked_signature": None, "command_id": command_id,
@@ -432,10 +581,18 @@ class LocalBatteryRuntime:
                      "reason": intent.get("reason"), "verified": False, "error": None,
                      "profile_id": profile["profile_id"],
                      "feature_fingerprint": state.get("feature_fingerprint") if same else None}
+            if prior_start_error is not None:
+                state["last_start_error"] = prior_start_error
+            if prior_rejection is not None:
+                state["last_start_rejection_reason"] = prior_rejection
             # Reject a corrupted/newly unapproved implementation before the first
             # hardware change. During an existing session, _activate will STOP it.
             if not same:
-                state["feature_fingerprint"] = self._verify_feature(state)
+                try:
+                    state["feature_fingerprint"] = self._verify_feature(state)
+                except Exception as exc:
+                    self._record_start_failure(state, exc)
+                    raise
             self._save(state)
             return self._activate(state)
 
