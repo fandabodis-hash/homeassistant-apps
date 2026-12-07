@@ -1,5 +1,11 @@
 # TNG IQ FANDA Agent – poznámky k vydání
 
+## 0.1.203 – F204, FoxESS START-failure heartbeat diagnostics (00018)
+
+- Čistě telemetrie: důvod posledního selhání START (`code` + krátký text + čas), rejection reason, read-only `44000/44001/44002`, owner marker, `last_owned_auto_at`, verze pinu — bez tajných hashů.
+- Žádná změna řízení: F200/F201/F203 reclaim a STOP chování beze změny.
+- Nasazení jen přes portál (git publish).
+
 ## 0.1.202 – F203, FoxESS multicycle idle-reclaim self-heal (00018)
 
 - Zachovává F200/F201 idle reclaim + ≤10s STOP retry; aktivní cizí výkon (`44002≠0`) stále odmítnut.

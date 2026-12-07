@@ -141,6 +141,19 @@ class FoxessOnly175Tests(unittest.TestCase):
                 self.assertIn("last_owned_auto_at", driver_source)
                 self.assertIn("_record_owned_auto_release", driver_source)
                 self.assertIn("FOXESS_F201_200_CONTROL_FINGERPRINT", guard_source)
+            if version_tuple >= (0, 1, 203):
+                self.assertTrue(
+                    any("F204" in str(r.get("reason", "")) for r in revisions)
+                )
+                self.assertIn("FOXESS_F203_202_CONTROL_FINGERPRINT", guard_source)
+                self.assertTrue(
+                    (APP / "foxess_start_diagnostics.py").is_file()
+                )
+                runtime_source = (APP / "manual_battery_runtime.py").read_text(
+                    encoding="utf-8"
+                )
+                self.assertIn("last_start_error", runtime_source)
+                self.assertIn("foxess_start_diagnostics", runtime_source)
 
 
 if __name__ == "__main__":
