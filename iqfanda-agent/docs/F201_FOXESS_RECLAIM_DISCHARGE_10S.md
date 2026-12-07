@@ -11,7 +11,7 @@ After portal upgrade / whenever idle reclaim is needed on `F800711-TNG-00018`, s
 ## Changes
 
 1. `manual_battery_runtime.py` — FoxESS reclaimable unowned-idle STOP errors use **0 s** retry delay; submit/tick force retry despite a stale future backoff. Process restart resets inflated `stop_attempts` for that latch.
-2. `foxess_ems_controller.py` — `charge_grid`/`discharge_grid` idle reclaim skips the 30 s min-interval (hourly cap unchanged). Idle-only; `44002≠0` still refused.
+2. `foxess_ems_controller.py` — `charge_grid`/`discharge_grid` idle reclaim skips the 30 s min-interval. Idle-only; `44002≠0` still refused. **Follow-up:** F200’s 12/hour ceiling still bricked multicycle discharge; fixed in **F203 / Agent 0.1.202**.
 3. `battery_feature_guard.py` — reviewed prior FoxESS control fingerprints (F99/Vaculík, F200/0.1.199) remain valid after this portal upgrade.
 
 ## Tests

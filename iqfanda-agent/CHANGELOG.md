@@ -1,5 +1,13 @@
 # TNG IQ FANDA Agent – poznámky k vydání
 
+## 0.1.202 – F203, FoxESS multicycle idle-reclaim self-heal (00018)
+
+- Zachovává F200/F201 idle reclaim + ≤10s STOP retry; aktivní cizí výkon (`44002≠0`) stále odmítnut.
+- Po ověřeném owned AUTO se ukládá `last_owned_auto_at`; další idle rebound (`44000=1`/`44002=0`) se uvolní bez F200 stropu 12/h, který po několika cyklech zabil vybíjení.
+- `discharge_grid`/`charge_grid` nepadají na cold AUTO hourly ceiling; cold AUTO strop zvýšen na 120/h.
+- Reviewované FoxESS control fingerprinty F99/F200/F201 zůstávají platné po portálovém upgrade.
+- Nasazení jen přes portál (git publish).
+
 ## 0.1.201 – F202, 00019 dual indoor heating sensors
 
 - Vytápění/Protizámrz for FANDA 00019: pump **ON** if kitchen **or** hallway is below target−0,3 °C; pump **OFF** from the kitchen sensor only (kitchen at/above target wins over hallway demand).
