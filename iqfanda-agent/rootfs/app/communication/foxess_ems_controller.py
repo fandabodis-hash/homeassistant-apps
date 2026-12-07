@@ -69,11 +69,12 @@ IDLE_REMOTE_RECLAIM_PATH = Path(
     )
 )
 # Post-AUTO firmware/supervisor rebound of 44000 with zero power must not
-# permanently deadlock START. Reclaim is rate-limited and never seizes
-# nonzero foreign setpoints.
+# permanently deadlock START. Reclaim never seizes nonzero foreign setpoints.
+# F200 used MAX_PER_HOUR=12 which bricked discharge after a few owned cycles.
+# Cold AUTO stays capped; charge/discharge and post-owned-AUTO sites self-heal.
 IDLE_REMOTE_RECLAIM_MIN_INTERVAL_SECONDS = 30
-IDLE_REMOTE_RECLAIM_MAX_PER_HOUR = 12
-IDLE_REMOTE_RECLAIM_HISTORY_LIMIT = 32
+IDLE_REMOTE_RECLAIM_MAX_PER_HOUR = 120
+IDLE_REMOTE_RECLAIM_HISTORY_LIMIT = 64
 
 
 @dataclass(frozen=True)
@@ -554,6 +555,7 @@ def _read_reclaim_audit(
             "owner": "tng_iq_fanda",
             "profile_id": PROFILE_ID,
             "events": [],
+            "last_owned_auto_at": None,
         }
     try:
         payload = json.loads(
@@ -582,12 +584,23 @@ def _read_reclaim_audit(
         raise RuntimeError(
             "FoxESS idle remote reclaim audit ma neplatnou historii."
         )
+    last_owned = payload.get("last_owned_auto_at")
+    if last_owned is not None and _parse_utc(last_owned) is None:
+        raise RuntimeError(
+            "FoxESS idle remote reclaim audit ma neplatny last_owned_auto_at."
+        )
     return {
         "schema_version": 1,
         "owner": "tng_iq_fanda",
         "profile_id": PROFILE_ID,
         "events": events,
+        "last_owned_auto_at": last_owned,
     }
+
+
+def _has_prior_owned_auto(audit: dict[str, Any]) -> bool:
+    """True after at least one verified owned AUTO on this install."""
+    return _parse_utc(audit.get("last_owned_auto_at")) is not None
 
 
 def _write_reclaim_audit(
@@ -639,7 +652,12 @@ def _ensure_reclaim_budget(
             continue
         if age <= 3600:
             recent.append(event)
-    if len(recent) >= IDLE_REMOTE_RECLAIM_MAX_PER_HOUR:
+    prior_owned = _has_prior_owned_auto(audit)
+    # F203: START actions and post-owned sites must self-heal every cycle.
+    # Cold AUTO alone keeps the hourly ceiling (raised from F200's 12) so a
+    # Spot-disabled AUTO storm on a never-owned latch cannot hammer Modbus.
+    enforce_hourly_cap = action == "auto" and not prior_owned
+    if enforce_hourly_cap and len(recent) >= IDLE_REMOTE_RECLAIM_MAX_PER_HOUR:
         raise RuntimeError(
             "FoxESS idle remote reclaim je docasne omezen "
             "(prilis mnoho uvolneni za hodinu)."
@@ -647,10 +665,9 @@ def _ensure_reclaim_budget(
     # F201: charge/discharge reclaim claims ownership immediately. A preceding
     # AUTO stop_pending reclaim must not burn the 30s min-interval and miss the
     # hard ≤10s reclaim → discharge budget on 00018.
-    enforce_min_interval = action not in {
-        "charge_grid",
-        "discharge_grid",
-    }
+    # F203: once TNG has owned AUTO here, AUTO reclaim also skips the interval
+    # so stop_pending after a post-cycle rebound clears on the next tick.
+    enforce_min_interval = action == "auto" and not prior_owned
     if enforce_min_interval and recent:
         latest = max(
             (_parse_utc(event.get("at")) for event in recent),
@@ -690,13 +707,36 @@ def _record_reclaim_event(
             "remote_active_power_before": 0,
         }
     )
+    payload = {
+        "schema_version": 1,
+        "owner": "tng_iq_fanda",
+        "profile_id": PROFILE_ID,
+        "last_reclaim_at": checked_at.isoformat(),
+        "events": events[-IDLE_REMOTE_RECLAIM_HISTORY_LIMIT:],
+    }
+    last_owned = audit.get("last_owned_auto_at")
+    if last_owned is not None:
+        payload["last_owned_auto_at"] = last_owned
+    _write_reclaim_audit(reclaim_path, payload)
+
+
+def _record_owned_auto_release(
+    reclaim_path: Path,
+    *,
+    now: datetime | None = None,
+) -> None:
+    """Persist that TNG completed owned AUTO so idle rebound can self-heal."""
+    checked_at = now or datetime.now(timezone.utc)
+    audit = _read_reclaim_audit(reclaim_path)
+    events = list(audit.get("events") or [])
     _write_reclaim_audit(
         reclaim_path,
         {
             "schema_version": 1,
             "owner": "tng_iq_fanda",
             "profile_id": PROFILE_ID,
-            "last_reclaim_at": checked_at.isoformat(),
+            "last_owned_auto_at": checked_at.isoformat(),
+            "last_reclaim_at": audit.get("last_reclaim_at"),
             "events": events[-IDLE_REMOTE_RECLAIM_HISTORY_LIMIT:],
         },
     )
@@ -886,6 +926,7 @@ def _restore_auto(
     device_id: int,
     marker_path: Path,
     marker: dict[str, Any],
+    reclaim_path: Path = IDLE_REMOTE_RECLAIM_PATH,
 ) -> bool:
     # Validate the saved settings before making even a neutralizing write.
     # Never guess replacement settings for an incomplete/corrupt owner file.
@@ -976,6 +1017,14 @@ def _restore_auto(
             )
 
     _remove_marker(marker_path)
+    # F203: marker removal must not erase the fact that TNG owned this session.
+    # Idle 44000 rebound after AUTO uses this durable latch for unlimited
+    # safe reclaim (still refuses 44002!=0). Audit persistence must never
+    # fail a verified hardware AUTO.
+    try:
+        _record_owned_auto_release(reclaim_path)
+    except Exception:
+        pass
 
     return writes
 
@@ -1120,6 +1169,7 @@ def apply_foxess_h3_action(
             device_id=device_id,
             marker_path=marker_path,
             marker=marker,
+            reclaim_path=reclaim_path,
         )
 
         return FoxessH3ControlResult(
@@ -1175,6 +1225,7 @@ def apply_foxess_h3_action(
                     device_id=device_id,
                     marker_path=marker_path,
                     marker=marker,
+                    reclaim_path=reclaim_path,
                 )
 
             raise BatteryControlSafetyStop(
@@ -1201,6 +1252,7 @@ def apply_foxess_h3_action(
                     device_id=device_id,
                     marker_path=marker_path,
                     marker=marker,
+                    reclaim_path=reclaim_path,
                 )
 
             raise BatteryControlSafetyStop(
@@ -1360,6 +1412,7 @@ def apply_foxess_h3_action(
                 device_id=device_id,
                 marker_path=marker_path,
                 marker=marker,
+                reclaim_path=reclaim_path,
             )
         except Exception:
             pass

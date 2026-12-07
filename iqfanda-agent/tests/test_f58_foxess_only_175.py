@@ -131,6 +131,16 @@ class FoxessOnly175Tests(unittest.TestCase):
             )
             self.assertIn("FOXESS_RECLAIMABLE_STOP_RETRY_SECONDS", runtime_source)
             self.assertIn("_should_force_stop_retry", runtime_source)
+            if version_tuple >= (0, 1, 202):
+                self.assertTrue(
+                    any("F203" in str(r.get("reason", "")) for r in revisions)
+                )
+                driver_source = (
+                    APP / "communication/foxess_ems_controller.py"
+                ).read_text(encoding="utf-8")
+                self.assertIn("last_owned_auto_at", driver_source)
+                self.assertIn("_record_owned_auto_release", driver_source)
+                self.assertIn("FOXESS_F201_200_CONTROL_FINGERPRINT", guard_source)
 
 
 if __name__ == "__main__":

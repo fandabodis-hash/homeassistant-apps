@@ -21,7 +21,7 @@ the driver may write **only** `44000=0`, verify enable and power, and append an 
 Guards:
 
 - Never reclaim when `44002 != 0` (active foreign/other setpoint remains refused).
-- Rate limit: minimum 30 s between reclaims, maximum 12 per rolling hour.
+- Rate limit (cold AUTO): minimum 30 s between reclaims; F203 raises the hourly ceiling and exempts post-owned / START paths (see `F203_FOXESS_MULTICYCLE_RECLAIM.md`). The original F200 maximum of 12/hour caused multicycle relapse on 00018.
 - AUTO and charge/discharge both use the same reclaim gate before ownership claim.
 - F99 one-shot recovery remains available as a separate service tool; product control no longer depends on consuming it.
 

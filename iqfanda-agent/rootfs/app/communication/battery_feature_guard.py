@@ -90,17 +90,22 @@ FOXESS_CERTIFIED_CODE = {
 }
 
 # Reviewed priors: portal upgrades that only add idle reclaim / ≤10s STOP retry
-# must keep START working without a mandatory canary re-pin.
+# / multicycle self-heal must keep START working without a mandatory canary re-pin.
 FOXESS_F99_VACULIK_CONTROL_FINGERPRINT = (
     "a0f0dbbfbc59bed7f5947e0e39d8edae1915dee74bd9ebdf6fd29515054ddf8e"
 )
 FOXESS_F200_199_CONTROL_FINGERPRINT = (
     "8000908b5e4a013b100563a8507a20d734efb1650d06f992212251a88ec8655a"
 )
+# F201/F202 control surface (Agent 0.1.200–0.1.201) before F203 multicycle heal.
+FOXESS_F201_200_CONTROL_FINGERPRINT = (
+    "b8ec64c4f6c14e321946c32c879c791a3d2035b8bc4429ac1f286801bc484b40"
+)
 FOXESS_COMPATIBLE_PRIOR_CONTROL_FINGERPRINTS = frozenset(
     {
         FOXESS_F99_VACULIK_CONTROL_FINGERPRINT,
         FOXESS_F200_199_CONTROL_FINGERPRINT,
+        FOXESS_F201_200_CONTROL_FINGERPRINT,
     }
 )
 

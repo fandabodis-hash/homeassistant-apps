@@ -196,6 +196,70 @@ class LocalRuntimeTests(unittest.TestCase):
         self.runtime.tick()
         self.assertEqual(len(self.inverter.calls), before)
 
+    def test_f203_multicycle_foxess_discharge_survives_stop_pending_rebound(self):
+        """≥5 discharge cycles with reclaimable stop_pending between them."""
+        self._foxess_config()
+        runtime = self.new_runtime()
+        foreign = RuntimeError(
+            "FoxESS AUTO neni potvrzeno: remote control je aktivni "
+            "bez vlastnictvi TNG IQ FANDA; cizi rizeni nebude zmeneno."
+        )
+        for cycle in range(5):
+            with self.subTest(cycle=cycle):
+                session = f"cycle-{cycle}"
+                result = runtime.submit(
+                    payload=self.payload(
+                        "discharge_grid",
+                        manual_session_id=session,
+                        manual_session_expires_at=(
+                            self.clock() + timedelta(seconds=600)
+                        ).isoformat(),
+                    ),
+                    command_id=session,
+                    cloud_config=self.config,
+                )
+                self.assertEqual(result["phase"], "local_battery_active")
+                self.assertEqual(runtime.status()["state"], "active")
+                runtime.submit(
+                    payload=self.payload("auto", manual_session_id=f"stop-{cycle}"),
+                    command_id=f"stop-{cycle}",
+                    cloud_config=self.config,
+                )
+                self.assertEqual(runtime.status()["state"], "stopped")
+                # Post-cycle idle rebound latches stop_pending once, then heals.
+                self.path.write_text(json.dumps({
+                    **json.loads(self.path.read_text(encoding="utf-8")),
+                    "state": "stop_pending",
+                    "verified": False,
+                    "stop_error": str(foreign),
+                    "stop_attempts": cycle + 1,
+                    "next_stop_retry_at": (
+                        self.clock() + timedelta(seconds=300)
+                    ).isoformat(),
+                    "reason": "idle_rebound",
+                }), encoding="utf-8")
+                self.inverter.stop_error = foreign
+                with self.assertRaisesRegex(RuntimeError, "STOP is unverified"):
+                    runtime.tick()
+                self.assertEqual(runtime.status()["state"], "stop_pending")
+                self.inverter.stop_error = None
+                runtime.tick()
+                self.assertEqual(runtime.status()["state"], "stopped")
+                self.clock.advance(1)
+        final = runtime.submit(
+            payload=self.payload(
+                "discharge_grid",
+                manual_session_id="final",
+                manual_session_expires_at=(
+                    self.clock() + timedelta(seconds=600)
+                ).isoformat(),
+            ),
+            command_id="final",
+            cloud_config=self.config,
+        )
+        self.assertEqual(final["phase"], "local_battery_active")
+        self.assertEqual(runtime.status()["state"], "active")
+
     def test_tick_renews_locally_without_a_cloud_request(self):
         self.submit()
         self.clock.advance(10)

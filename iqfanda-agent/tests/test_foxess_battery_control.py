@@ -415,6 +415,101 @@ class FoxessBatteryControlTests(unittest.TestCase):
             ["auto", "discharge_grid"],
         )
 
+    def test_f203_multicycle_discharge_survives_idle_rebound(self):
+        """≥5 owned cycles with post-AUTO rebound, idle, and restart still run."""
+        # Past the old F200 12/hour brick, including idle AUTO heal between cycles.
+        for cycle in range(15):
+            with self.subTest(cycle=cycle):
+                if cycle == 0:
+                    self.inverter.registers.update(
+                        {44000: 1, 44001: 20804, 44002: 0, 41000: 0}
+                    )
+                start = self.apply("discharge_grid")
+                self.assertTrue(start.verified)
+                self.assertEqual(self.inverter.registers[44000], 1)
+                self.assertEqual(self.inverter.registers[44002], 500)
+                self.assertTrue(self.marker.exists())
+                stop = self.apply("auto")
+                self.assertTrue(stop.verified)
+                self.assertFalse(self.marker.exists())
+                self.assertEqual(self.inverter.registers[44000], 0)
+                self.assertEqual(self.inverter.registers[44002], 0)
+                # Exact post-cycle latch: firmware re-asserts idle remote enable.
+                self.inverter.registers.update(
+                    {44000: 1, 44001: 20804, 44002: 0, 41000: 0}
+                )
+                # Idle AUTO rebound heal (stop_pending / Spot AUTO path).
+                idle = self.apply("auto")
+                self.assertTrue(idle.verified)
+                self.assertEqual(self.inverter.registers[44000], 0)
+                self.inverter.registers.update(
+                    {44000: 1, 44001: 20804, 44002: 0, 41000: 0}
+                )
+        audit = json.loads(self.reclaim.read_text(encoding="utf-8"))
+        self.assertIsNotNone(audit.get("last_owned_auto_at"))
+        self.assertGreaterEqual(len(audit["events"]), 15)
+        # Process-restart style: no marker, idle enable still set, START again.
+        self.assertFalse(self.marker.exists())
+        final = self.apply("discharge_grid")
+        self.assertTrue(final.verified)
+        self.assertEqual(self.inverter.registers[44002], 500)
+
+    def test_f203_owned_auto_skips_hourly_cap_after_twelve_reclaims(self):
+        """F200's 12/hour brick must not survive once TNG has owned AUTO."""
+        now = datetime.now(timezone.utc)
+        events = []
+        for index in range(12):
+            events.append({
+                "at": (now - timedelta(minutes=index + 1)).isoformat(),
+                "action": "auto",
+                "work_mode": 0,
+                "remote_timeout": 20804,
+                "remote_enable_before": 1,
+                "remote_active_power_before": 0,
+            })
+        self.reclaim.write_text(json.dumps({
+            "schema_version": 1,
+            "owner": "tng_iq_fanda",
+            "profile_id": "foxess_h3_10_0_e",
+            "last_owned_auto_at": (now - timedelta(minutes=1)).isoformat(),
+            "last_reclaim_at": (now - timedelta(minutes=1)).isoformat(),
+            "events": events,
+        }), encoding="utf-8")
+        self.inverter.registers.update({44000: 1, 44001: 20804, 44002: 0, 41000: 0})
+        recovered = self.apply("discharge_grid")
+        self.assertTrue(recovered.verified)
+        self.assertEqual(self.inverter.registers[44002], 500)
+        # Active foreign power remains refused even with prior ownership.
+        self.apply("auto")
+        self.inverter.registers.update({44000: 1, 44002: 600, 41000: 0})
+        with self.assertRaisesRegex(RuntimeError, "mimo TNG IQ FANDA"):
+            self.apply("discharge_grid")
+
+    def test_f203_discharge_skips_hourly_cap_without_owned_auto(self):
+        """Manual START must not die on the cold AUTO hourly ceiling."""
+        now = datetime.now(timezone.utc)
+        events = [{
+            "at": (now - timedelta(seconds=5)).isoformat(),
+            "action": "auto",
+            "work_mode": 0,
+            "remote_timeout": 20804,
+            "remote_enable_before": 1,
+            "remote_active_power_before": 0,
+        } for _ in range(12)]
+        self.reclaim.write_text(json.dumps({
+            "schema_version": 1,
+            "owner": "tng_iq_fanda",
+            "profile_id": "foxess_h3_10_0_e",
+            "last_reclaim_at": (now - timedelta(seconds=5)).isoformat(),
+            "events": events,
+        }), encoding="utf-8")
+        self.inverter.registers.update({44000: 1, 44002: 0, 41000: 0})
+        with self.assertRaisesRegex(RuntimeError, "docasne omezen"):
+            self.apply("auto")
+        recovered = self.apply("discharge_grid")
+        self.assertTrue(recovered.verified)
+        self.assertEqual(self.inverter.registers[44002], 500)
+
     def test_idle_reclaim_budget_recovers_after_interval(self):
         now = datetime.now(timezone.utc)
         self.reclaim.write_text(json.dumps({

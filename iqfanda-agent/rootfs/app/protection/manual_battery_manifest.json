@@ -1,19 +1,19 @@
 {
-  "agent_version": "0.1.201",
+  "agent_version": "0.1.202",
   "build_inputs": {
     "Dockerfile": "663f98d078e3873a5ba253a9b1703dc3158f5b5840b974bb41b6a2737d91f1ef",
-    "config.yaml": "8de5ee30db7939162cd14180044da9ba7a319e0123213f15ee35e29efaf73a59"
+    "config.yaml": "5897a7ee39886f5f6387d505bc220168bb5a474ea435d0949def43255d279f71"
   },
   "feature": "local_manual_battery",
   "files": {
-    "VERSION": "6229297346d2be9d48f1fc980e25fa6de91fe68cf5e828fc47b3c1a8db2883f1",
+    "VERSION": "a2540ea0a571f61370cfafb36e61ea29cb04fc0ea2c7d01e579a4376cb61aab2",
     "battery_control_canary.py": "27d4538b8388bd8ca065c26f1cab4fc9e26d026e603a338c3f79a4b667f07a9d",
     "command_worker.py": "854110f9e5e57c127931a3ae20619c2feab7008cd23514304e2288f1663932ce",
     "communication/battery_control_safety.py": "c1637e26fb9b9a17e17c405b7e0e5f92c2d18dcb0165eaf4727793804c518284",
-    "communication/battery_feature_guard.py": "3a3b1fc75aad68abdedf9b641ea2073dc688dbe74e798e7fb3d58d7478d70d23",
+    "communication/battery_feature_guard.py": "4b857a9d9c8213c12d095f97e237c2b5f17d4370f7df88ade4947d3455e8a077",
     "communication/deye_50_hybrid_hv.py": "038c647411355663bb10662f499a26bfc3680c276d7efbcd457ddce2791bc172",
     "communication/foxess_175_00007_commissioning.py": "d8e7c728ef2c15559f3accd199d4bc1dc10d4ba799fcb6cdcb3d068e48a167be",
-    "communication/foxess_ems_controller.py": "dad54c6238b104cc50030c17ef31f878cf7057bd4376ca9e263db6a8c862bf65",
+    "communication/foxess_ems_controller.py": "8938b20a467b9b9b9adca73264bcd04489ace5f0c0020cb3c180f777921b82ca",
     "communication/foxess_remote_control_probe.py": "618d3563c44cec35d96af997289c28431ad6e8bc4d0bad8664ec4a3f838a54ce",
     "communication/goodwe_ems_controller.py": "f6290bde65c4ad5a4260b8368dd53bc44f291d167ce7aded3bc0140ba85fd95d",
     "communication/goodwe_probe.py": "df24b073a3d2e320c8c39b7559b58e30c1c980fea554c0b530e6a5b3442af3ae",
@@ -68,6 +68,6 @@
   "rootfs_files": {
     "etc/services.d/iqfanda/run": "14f3f2fbe262d2884bf40082a75876b25c300085995d69c4d3e67e4c670fe735"
   },
-  "runtime_fingerprint": "903859f76f35d9f1d29677d47ac0efe6044bd5d82d75f3b9de003ac26d1098b7",
+  "runtime_fingerprint": "e446cd51ecb80ca97c4fa92e69670db5c37d6790bca1f0150a157275def1bedf",
   "schema_version": 1
 }
