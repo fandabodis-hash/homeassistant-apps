@@ -1,5 +1,11 @@
 # TNG IQ FANDA Agent – poznámky k vydání
 
+## 0.1.205 – F206, Midea 00019 F169 power through cumulative 0.1.204
+
+- Rozšíření `midea_00019_power.SUPPORTED_VERSIONS` o **0.1.199–0.1.205**. Agenty 0.1.201–0.1.204 už nenesou `LOCAL_IDENTITY_OR_FTDI_MISMATCH` jen kvůli verzi při F169 zone1 ON/OFF.
+- Žádná změna FC06 zápisu, ochranných teplotních/protimrazových bran, commission journalu ani cizích modelů.
+- Nasazení jen přes portál (git publish) na FANDA 00019; cloud musí připustit 0.1.205 (viz TNG-IQ-FANDA F206 companion).
+
 ## 0.1.204 – republish F204 (Vaculík install retry)
 
 - Funkčně **identické s 0.1.203** (F200–F204): START-failure heartbeat diagnostika + reclaim/STOP beze změny řízení.
