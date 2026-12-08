@@ -277,7 +277,7 @@ class StartDiagnosticsTests(unittest.TestCase):
         self.assertEqual((retry_at - self.clock()).total_seconds(), 0)
 
     def test_regression_control_call_sequences_match_0_1_202(self):
-        """Golden inverter action sequences: 0.1.202–0.1.204 share the F203 control path."""
+        """Golden inverter action sequences: 0.1.202–0.1.205 share the F203 control path."""
         # Happy path: exactly one discharge_grid write, no AUTO.
         self.submit()
         self.assertEqual([c["action"] for c in self.inverter.calls], ["discharge_grid"])
