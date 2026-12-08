@@ -1,12 +1,12 @@
 {
-  "agent_version": "0.1.203",
+  "agent_version": "0.1.204",
   "build_inputs": {
     "Dockerfile": "663f98d078e3873a5ba253a9b1703dc3158f5b5840b974bb41b6a2737d91f1ef",
-    "config.yaml": "724530452313a2e408e80209238069bd867c04a1eb54c3074f61e98676cc3462"
+    "config.yaml": "33ac4947f48174aad73cd58db3d9e61e1a2692c643f839e8a9908efcd69e6ea9"
   },
   "feature": "local_manual_battery",
   "files": {
-    "VERSION": "5b589a1f9671b81a0770dd3592a34332a4b34316b0e23b5e478ece41fc6ee2be",
+    "VERSION": "6f2e03e1b8c28f011c6ccd78ff41a5b20403b29cbcc1c9e3f85dadd5369cc3aa",
     "battery_control_canary.py": "27d4538b8388bd8ca065c26f1cab4fc9e26d026e603a338c3f79a4b667f07a9d",
     "command_worker.py": "854110f9e5e57c127931a3ae20619c2feab7008cd23514304e2288f1663932ce",
     "communication/battery_control_safety.py": "c1637e26fb9b9a17e17c405b7e0e5f92c2d18dcb0165eaf4727793804c518284",
@@ -69,6 +69,6 @@
   "rootfs_files": {
     "etc/services.d/iqfanda/run": "14f3f2fbe262d2884bf40082a75876b25c300085995d69c4d3e67e4c670fe735"
   },
-  "runtime_fingerprint": "1bdf45070b06415f4f511b2e21f1dcd1e924a622e9b3f8a5d545074c7ea3cf2e",
+  "runtime_fingerprint": "44050ede588d143f14e017b521feb61fc73a1dadb342d435daba301051dd1988",
   "schema_version": 1
 }
