@@ -1,5 +1,11 @@
 # TNG IQ FANDA Agent – poznámky k vydání
 
+## 0.1.204 – republish F204 (Vaculík install retry)
+
+- Funkčně **identické s 0.1.203** (F200–F204): START-failure heartbeat diagnostika + reclaim/STOP beze změny řízení.
+- Čistý version bump pro ruční/portálový update jednotky 00018 po selhání instalace 0.1.203 (`I/O error` / process code 1).
+- Nasazení jen přes portál (git publish).
+
 ## 0.1.203 – F204, FoxESS START-failure heartbeat diagnostics (00018)
 
 - Čistě telemetrie: důvod posledního selhání START (`code` + krátký text + čas), rejection reason, read-only `44000/44001/44002`, owner marker, `last_owned_auto_at`, verze pinu — bez tajných hashů.
