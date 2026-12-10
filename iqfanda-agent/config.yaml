@@ -1,5 +1,5 @@
 name: "TNG IQ FANDA Agent"
-version: "0.1.208"
+version: "0.1.209"
 # F137: manual-only for the fleet; auto-update MUST NOT cross 0.1.177.
 breaking_versions:
   - "0.1.177"
@@ -34,6 +34,7 @@ breaking_versions:
   - "0.1.206"
   - "0.1.207"
   - "0.1.208"
+  - "0.1.209"
 stage: "experimental"
 slug: "tng_iq_fanda_agent"
 description: "Lokální runtime a cloudová komunikace TNG IQ FANDA"
@@ -97,7 +98,7 @@ options:
   device_model: "IQ FANDA PI5"
   hardware_revision: "Raspberry Pi 5"
   device_hostname: "iqfanda"
-  software_version: "0.1.208"
+  software_version: "0.1.209"
   log_level: "INFO"
 
 schema:
