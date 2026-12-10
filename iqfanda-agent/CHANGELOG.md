@@ -1,10 +1,12 @@
 # TNG IQ FANDA Agent – poznámky k vydání
 
-## 0.1.206 – F47 R172, Lacina 00013 adaptive mixing cadence
+## 0.1.206 – F47 R172 + R87 local, Lacina 00013 mixing + pumps
 
 - Lokální směšování `f47_local_mixer_00013`: adaptivní impuls **1,5 / 2,5 / 4,0 s** dle |ΔT|, pauza **30 s**, deadband **0,5 °C**, max **3** impulsy na jedno OWON měření (≤12 s slepého chodu místo 60 s).
-- Zachovány všechny safety: UUID/IEEE/registry, vzájemné OFF, pump interlock, 43 °C limit, lock po přerušeném pulzu, lokální setpoint, cloud mimo smyčku.
-- Legacy config 3 s/15 s i 5 s/15 s zůstává accepted bez přepisu disku; runtime vždy použije nové konstanty.
+- **Nově:** lokální R87 smyčka `f47_local_pumps_00013` pro čerpadla krbu `_6` a podlahy `_5` (12 s cyklus, limity 55/45 uživatelské + floor hot 45 °C, hystereze termostatu). Běží z disku bez cloudu; po restartu offline zůstává armed.
+- Koordinace VPS: enable vyžaduje `handoff=vps_r87_stopped`; `command_worker` odmítá cloud `zigbee_switch_set` na `_5`/`_6` když lokální owner platí.
+- Zachovány všechny mixer safety: UUID/IEEE/registry, vzájemné OFF, pump interlock, 43 °C limit, lock po přerušeném pulzu, lokální setpoint.
+- Legacy mixer config 3 s/15 s i 5 s/15 s zůstává accepted bez přepisu disku; runtime vždy použije nové konstanty.
 - Nasazení jen přes portál (git publish) na FANDA **00013**; ostatní modely beze změny. **Nenasazovat automaticky.**
 
 ## 0.1.205 – F206, Midea 00019 F169 power through cumulative 0.1.204

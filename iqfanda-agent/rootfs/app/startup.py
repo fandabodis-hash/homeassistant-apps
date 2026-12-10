@@ -202,8 +202,14 @@ def spustit_telemetrii_modulu() -> None:
 
 
 def spustit_lokalni_smesovani_00013() -> None:
-    """3s ON/15s OFF local HA loop; no cloud decision or polling."""
+    """Adaptive local HA mixing loop; no cloud decision or polling."""
     from f47_local_mixer_00013 import run_forever
+    run_forever()
+
+
+def spustit_lokalni_cerpadla_00013() -> None:
+    """R87 fireplace/floor pumps local HA loop; no cloud decision or polling."""
+    from f47_local_pumps_00013 import run_forever
     run_forever()
 
 
@@ -468,6 +474,10 @@ def main() -> None:
         cil=spustit_lokalni_smesovani_00013,
         nazev="f47-00013-local-mixing",
     )
+    local_pumps_thread = vytvorit_vlakno(
+        cil=spustit_lokalni_cerpadla_00013,
+        nazev="f47-00013-local-pumps-r87",
+    )
 
     device_config_thread.start()
     heartbeat_thread.start()
@@ -478,6 +488,7 @@ def main() -> None:
     module_telemetry_thread.start()
     zha_bootstrap_thread.start()
     local_mixing_thread.start()
+    local_pumps_thread.start()
     if midea_thermostat_thread is not None:
         midea_thermostat_thread.start()
     if local_heating_thread is not None:
@@ -503,6 +514,7 @@ def main() -> None:
             "module-telemetry": module_telemetry_thread,
             "zha-bootstrap": zha_bootstrap_thread,
             "f47-00013-local-mixing": local_mixing_thread,
+            "f47-00013-local-pumps-r87": local_pumps_thread,
             **({"f114-00015-heating": local_heating_thread} if local_heating_thread is not None else {}),
             **({"f114-00015-aku-shadow": local_aku_shadow_thread} if local_aku_shadow_thread is not None else {}),
             **({"f171-00019-thermostat": midea_thermostat_thread} if midea_thermostat_thread is not None else {}),

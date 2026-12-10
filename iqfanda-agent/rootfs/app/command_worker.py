@@ -3585,6 +3585,71 @@ def execute_zigbee_servo_local_enable_v1(
     )
 
 
+# PHASE47_R87_00013_LOCAL_PUMPS_ARM
+def execute_zigbee_pumps_local_enable_v1(
+    *, identity: dict[str, Any], command_id: str,
+    command_payload: dict[str, Any],
+) -> None:
+    """One-time local R87 arm. Requires VPS R87 stopped handoff."""
+    from f47_local_pumps_00013 import enable, LocalSafetyStop
+    try:
+        result=enable(identity=identity,payload=command_payload)
+    except Exception as exc:
+        code=str(exc)
+        if not isinstance(exc,LocalSafetyStop) or len(code)>90 or any(
+            c not in "abcdefghijklmnopqrstuvwxyz0123456789_" for c in code
+        ):
+            code="local_pumps_preflight_failed"
+        submit_command_result(
+            identity=identity,command_id=command_id,status="failed",
+            result={"worker":"command_worker",
+                    "executor":"zigbee_pumps_local_enable_v1",
+                    "phase":"local_pumps_enable_rejected","reason":code,
+                    "actuation":False},
+            error_message="00013 local R87 enable blocked: "+code,
+        )
+        return
+    submit_command_result(
+        identity=identity,command_id=command_id,status="succeeded",
+        result={"worker":"command_worker",
+                "executor":"zigbee_pumps_local_enable_v1",
+                "phase":"local_r87_pumps_enabled","actuation":False,
+                "details":result},
+    )
+
+
+def execute_zigbee_pumps_local_program_v1(
+    *, identity: dict[str, Any], command_id: str,
+    command_payload: dict[str, Any],
+) -> None:
+    """Sync house/fireplace program to local disk only; no relay command."""
+    from f47_local_pumps_00013 import update_program, LocalSafetyStop
+    try:
+        result=update_program(identity=identity,payload=command_payload)
+    except Exception as exc:
+        code=str(exc)
+        if not isinstance(exc,LocalSafetyStop) or len(code)>90 or any(
+            c not in "abcdefghijklmnopqrstuvwxyz0123456789_" for c in code
+        ):
+            code="local_pumps_program_rejected"
+        submit_command_result(
+            identity=identity,command_id=command_id,status="failed",
+            result={"worker":"command_worker",
+                    "executor":"zigbee_pumps_local_program_v1",
+                    "phase":"local_pumps_program_rejected","reason":code,
+                    "actuation":False},
+            error_message="00013 local R87 program sync blocked: "+code,
+        )
+        return
+    submit_command_result(
+        identity=identity,command_id=command_id,status="succeeded",
+        result={"worker":"command_worker",
+                "executor":"zigbee_pumps_local_program_v1",
+                "phase":"local_r87_program_saved","actuation":False,
+                "details":result},
+    )
+
+
 # PHASE47_R150_00013_FEEDBACK_CLOSE_10S
 def execute_zigbee_servo_feedback_close_10_v1(
     *,
@@ -4033,6 +4098,25 @@ def execute_command(
         )
         return
 
+    # F47 R87 local: when Agent owns fireplace/floor pumps, refuse VPS/cloud
+    # zigbee_switch_set on _5/_6 so dual command paths cannot fight.
+    from f47_local_pumps_00013 import (
+        owns_outputs as local_pumps_own, FLOOR_PUMP as local_floor_pump,
+        FIRE_PUMP as local_fire_pump, UUID as local_pumps_uuid,
+    )
+    if (identity.get("device_uuid")==local_pumps_uuid
+        and local_pumps_own(identity)
+        and command_type=="zigbee_switch_set"
+        and command_payload.get("entity_id") in
+            (local_floor_pump, local_fire_pump)):
+        submit_command_result(
+            identity=identity,command_id=command_id,status="failed",
+            result={"worker":"command_worker","phase":"local_pumps_own_outputs",
+                    "actuation":False,"reason":"local_r87_ha_only_cloud_read_only"},
+            error_message="Cerpadla 00013 (_5/_6) ridi lokalni Agent R87. Cloud/VPS je pouze read-only.",
+        )
+        return
+
     # F52 Reset OS: generic, single-device, Supervisor Core restart only.
     if command_type == "reset_os":
         from reset_os import execute_reset_os
@@ -4094,6 +4178,20 @@ def execute_command(
 
     if command_type == "zigbee_servo_local_enable_v1":
         execute_zigbee_servo_local_enable_v1(
+            identity=identity,command_id=command_id,
+            command_payload=command_payload,
+        )
+        return
+
+    if command_type == "zigbee_pumps_local_enable_v1":
+        execute_zigbee_pumps_local_enable_v1(
+            identity=identity,command_id=command_id,
+            command_payload=command_payload,
+        )
+        return
+
+    if command_type == "zigbee_pumps_local_program_v1":
+        execute_zigbee_pumps_local_program_v1(
             identity=identity,command_id=command_id,
             command_payload=command_payload,
         )

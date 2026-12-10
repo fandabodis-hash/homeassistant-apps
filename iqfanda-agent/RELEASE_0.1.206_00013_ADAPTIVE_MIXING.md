@@ -1,19 +1,30 @@
-# TNG IQ FANDA Agent 0.1.206 – F47 R172, model 00013 adaptive mixing
+# TNG IQ FANDA Agent 0.1.206 – F47 R172 + local R87, model 00013
 
 ## Problem
-Customer report: underfloor mixing regulation on Lacina 00013 behaves poorly. Source review of `f47_local_mixer_00013.py` (cadence from Agent 0.1.164 / R171) showed fixed **5 s ON / 15 s OFF**, deadband **0.3 °C**, and up to **12 pulses on one OWON sample** (60 s of motor without fresh thermal feedback). Full stroke is ~120 s. That combination is too aggressive for mixing-loop lag.
+1. Underfloor mixing on Lacina 00013 behaved poorly (R171 cadence 5 s/15 s × 12 pulses).
+2. Fireplace/floor pumps (R87) ran only as VPS worker → internet outage risks fireplace overheat.
 
 ## Change (00013 only)
-- Adaptive ON: **1.5 s** near band, **2.5 s** mid, **4.0 s** when |ΔT| ≥ 3 °C.
-- Minimum OFF / settle: **30 s**.
-- Deadband: **0.5 °C**.
-- Max pulses per unchanged OWON report: **3** (≤ 12 s cumulative ON).
-- Legacy on-disk configs `3s/15s` and `5s/15s` remain armed; runtime applies new cadence without rewriting the file.
-- Safety unchanged: exact UUID/IEEE/registry, both relays OFF proof, pump must be ON, 43 °C soft high limit, interrupted-pulse lockout, local-only loop, setpoint CAS.
+### Mixing
+- Adaptive ON: **1.5 / 2.5 / 4.0 s**; settle **30 s**; deadband **0.5 °C**; max **3** pulses/OWON sample.
+- Legacy on-disk 3s/15s and 5s/15s remain armed; runtime applies new cadence.
+
+### Local R87 pumps
+- New Agent loop `f47_local_pumps_00013` (thread `f47-00013-local-pumps-r87`):
+  - `_6` fireplace: user `on_c`/`off_c` hysteresis (default 55/45).
+  - `_5` floor: `(house_demand OR fire_heat_dump) AND floor < 45 °C`.
+  - Missing floor sensor → no floor command; missing fire sensor → hold fireplace pump.
+  - Config/state on `/config/f47_00013_local_pumps_r87*.json`; 12 s cycle; no cloud in loop.
+- Arm via `zigbee_pumps_local_enable_v1` with mandatory `handoff=vps_r87_stopped`.
+- Program sync via `zigbee_pumps_local_program_v1` (disk only).
+- When armed, cloud/VPS `zigbee_switch_set` on `_5`/`_6` is refused (`local_pumps_own_outputs`).
 
 ## Tests
-- Updated unit suite for adaptive pulses / 30 s pause / 3-pulse budget / legacy configs.
-- First-order lag plant simulation (τ≈45 s, 120 s stroke, 40 s sensor period) shows lower motor-on time and lower or equal overshoot/reversals vs 5s/15s×12.
+- Mixer: 42 unit + plant sim (old vs new).
+- Pumps: 23 unit — 11 R87 parity scenarios, offline restart, outage-while-hot, return-internet program sync, replay vs pure decide().
 
 ## Rollout
-Publish via git; install **only** F800711-TNG-00013 through the TNGIQFANDA portal after guard checks (both relays OFF, no lockout, pump/sensor healthy). Do not auto-roll fleet. Model 00012 and unrelated runtimes unchanged.
+Publish via git; install **only** F800711-TNG-00013 through the TNGIQFANDA portal after:
+1. Stop VPS `tng-f47-r87-00013-pumps.service`.
+2. Arm local pumps (`handoff=vps_r87_stopped`) + mixer as needed.
+Do not auto-roll fleet. Model 00012 and unrelated runtimes unchanged.
