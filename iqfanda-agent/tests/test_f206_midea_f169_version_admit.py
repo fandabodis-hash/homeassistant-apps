@@ -83,7 +83,7 @@ class TestF206F169Admit(unittest.TestCase):
         )
 
     def test_supported_versions_include_cumulative_through_0205(self):
-        for version in ("0.1.198", "0.1.201", "0.1.204", "0.1.205", "0.1.206", "0.1.207"):
+        for version in ("0.1.198", "0.1.201", "0.1.204", "0.1.205", "0.1.206", "0.1.207", "0.1.208"):
             self.assertIn(version, m.SUPPORTED_VERSIONS)
         self.assertNotIn("0.1.999", m.SUPPORTED_VERSIONS)
         # Prior F169 runtimes remain.

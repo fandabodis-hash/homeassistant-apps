@@ -939,27 +939,35 @@ class MixingValve:
         while True:
             try:
                 identity = load_identity()
+                store = self.position_store()
+                cal = store.read_calibration()
+                # Stale/expired calibration must never leave the portal button stuck.
+                if cal.get("active") and not self.is_armed(identity):
+                    store.abort_calibration("not_armed_abort_calibration")
+                    self._status(
+                        "hold",
+                        reason="not_armed_abort_calibration",
+                        **store.telemetry(),
+                    )
+                    active = False
+                    sleep(2.0)
+                    continue
                 if not self.is_armed(identity):
                     active = False
                     sleep(2.0)
                     continue
-                state = self._load(self.paths.status)
-                if state.get("status") in ("locked", "pulse_active"):
-                    if state.get("status") == "pulse_active":
-                        errs: list = []
-                        self._off_both(switch, errs)
-                        self.position_store().abort_calibration(
-                            "previous_pulse_interrupted"
-                        )
+                if cal.get("active"):
+                    rem = store.remaining_calibration_s()
+                    phase = str(cal.get("phase") or "")
+                    if rem is not None and rem <= 0 and phase in ("requested", ""):
+                        store.abort_calibration("calibration_expired_not_started")
                         self._status(
-                            "locked",
-                            reason="previous_pulse_interrupted",
-                            off_commands_ok=not errs,
+                            "hold",
+                            reason="calibration_expired_not_started",
+                            **store.telemetry(),
                         )
-                    sleep(p.pause_seconds)
-                    continue
-                store = self.position_store()
-                if store.read_calibration().get("active"):
+                        sleep(p.pause_seconds)
+                        continue
                     try:
                         with self.lock:
                             detail = self._run_calibration_close(
@@ -977,6 +985,21 @@ class MixingValve:
                             "locked",
                             reason="calibrate_" + str(exc),
                             off_commands_ok=not errors,
+                        )
+                    sleep(p.pause_seconds)
+                    continue
+                state = self._load(self.paths.status)
+                if state.get("status") in ("locked", "pulse_active"):
+                    if state.get("status") == "pulse_active":
+                        errs: list = []
+                        self._off_both(switch, errs)
+                        self.position_store().abort_calibration(
+                            "previous_pulse_interrupted"
+                        )
+                        self._status(
+                            "locked",
+                            reason="previous_pulse_interrupted",
+                            off_commands_ok=not errs,
                         )
                     sleep(p.pause_seconds)
                     continue

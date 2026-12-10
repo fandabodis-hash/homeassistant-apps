@@ -39,6 +39,28 @@ class PositionStoreTests(unittest.TestCase):
         self.store.apply_pulse("open", 200.0)
         self.assertEqual(self.store.read()["position_percent"], 100.0)
 
+
+    def test_expired_requested_clears_active(self):
+        past = datetime.now(timezone.utc) - timedelta(seconds=5)
+        self.store._atomic(
+            self.store.paths.calibration,
+            {
+                "schema": 1,
+                "active": True,
+                "mode": "manual",
+                "phase": "requested",
+                "duration_s": 150.0,
+                "started_utc": (past - timedelta(seconds=150)).isoformat(),
+                "ends_utc": past.isoformat(),
+                "requested_utc": (past - timedelta(seconds=150)).isoformat(),
+            },
+        )
+        self.assertEqual(self.store.remaining_calibration_s(), 0.0)
+        self.store.abort_calibration("calibration_expired_not_started")
+        tele = self.store.telemetry()
+        self.assertFalse(tele["calibration_active"])
+        self.assertIsNone(tele["calibration_remaining_s"])
+
     def test_restart_persists_position(self):
         self.store.apply_pulse("open", 24.0)  # 20 % from uncalibrated mid→ wait
         # From None starts at 50 then +20 = 70
