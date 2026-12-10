@@ -1,8 +1,9 @@
-"""F47 R171 candidate: 00013 local-only 5 s pulse / 15 s OFF interval mixing.
+"""F47 R172: 00013 local mixing with adaptive pulse and longer settle.
 
-NO cloud call in the control loop. The one-time installer enable action is
-distinct from regulation. HA REST/WebSocket calls address the local HA core.
-Never rely on Zigbee/HA software OFF as an independent electrical cutout.
+Cadence targets underfloor mixing dynamics (120 s full stroke, slow thermal
+feedback). NO cloud call in the control loop. The one-time installer enable
+action is distinct from regulation. HA REST/WebSocket calls address the local
+HA core. Never rely on Zigbee/HA software OFF as an independent electrical cutout.
 """
 from __future__ import annotations
 
@@ -26,22 +27,35 @@ FLOOR = "sensor.owon_ths317_et_4"
 CONFIG_PATH = Path("/config/f47_00013_local_mixing_3s15s.json")
 STATUS_PATH = Path("/config/f47_00013_local_mixing_status.json")
 LAST_PULSE_PATH = Path("/config/f47_00013_local_mixing_last_pulse.json")
-PULSE_SECONDS = 5.0
-PAUSE_SECONDS = 15.0
+# Adaptive ON duration: near / mid / far error bands (seconds of motor).
+# Full mechanical stroke remains ~120 s (~0.83 %/s).
+PULSE_SECONDS_NEAR = 1.5
+PULSE_SECONDS_MID = 2.5
+PULSE_SECONDS_FAR = 4.0
+# Canonical values written into newly armed config / enable payload.
+PULSE_SECONDS = PULSE_SECONDS_MID
+PAUSE_SECONDS = 30.0
 TARGET_C = 30.0
-DEADBAND_C = 0.3
+DEADBAND_C = 0.5
 MAX_AGE_SECONDS = 300.0
-# Do not require a new OWON report after every 3 s movement. Limit travel
-# while using one valid sample to 4 x 3 s = 12 s (10% of 120 s stroke).
-# R170: allow timed movement without a fresh temperature report after
-# four strokes, but NEVER permit unbounded travel from stale feedback.
-# A single sample can authorize at most 60 s (half of the 120 s stroke).
-# This guard is deliberately conservative until physical position feedback
-# and an independently verified actuator calibration are available.
-MAX_PULSES_PER_READING = 12
+# Bound blind travel on one OWON sample. 3 x mid pulse ≈ 7.5 s (~6 % stroke),
+# far pulses still capped at 3 x 4 s = 12 s. Former R171 allowed 12 x 5 s = 60 s
+# without fresh thermal feedback — too aggressive for mixing lag.
+MAX_PULSES_PER_READING = 3
 MAX_SAMPLE_AGE_FOR_PULSE_SECONDS = 180.0
 MAX_FLOOR_C = 43.0
+STROKE_SECONDS = 120.0
+LEGACY_PULSE_PAUSE = ((3.0, 15.0), (5.0, 15.0), (PULSE_SECONDS, PAUSE_SECONDS))
 MODEL_LOCK = threading.Lock()
+
+
+def pulse_seconds_for_error(abs_delta_c: float) -> float:
+    """Map temperature error to a bounded motor ON time."""
+    if abs_delta_c >= 3.0:
+        return PULSE_SECONDS_FAR
+    if abs_delta_c >= 1.5:
+        return PULSE_SECONDS_MID
+    return PULSE_SECONDS_NEAR
 
 class LocalSafetyStop(RuntimeError):
     pass
@@ -92,10 +106,13 @@ def _valid_config(data:dict, identity:dict) -> bool:
         return False
     copy=dict(data)
     copy["target_c"]=TARGET_C
-    # Accept existing 00013 3-second config; runtime always applies the
-    # guarded 5-second pulse after an upgrade. No config write or re-arming.
-    if copy.get("pulse_seconds")==3.0 and copy.get("pause_seconds")==15.0:
+    # Accept existing 00013 3s/15s and 5s/15s configs; runtime always applies
+    # the adaptive pulse / 30 s settle after an upgrade. No config rewrite.
+    pulse=copy.get("pulse_seconds")
+    pause=copy.get("pause_seconds")
+    if (pulse, pause) in LEGACY_PULSE_PAUSE:
         copy["pulse_seconds"]=PULSE_SECONDS
+        copy["pause_seconds"]=PAUSE_SECONDS
     return copy == {
         "serial":SERIAL,"device_uuid":UUID,"enabled":True,
         "target_c":TARGET_C,"pulse_seconds":PULSE_SECONDS,
@@ -193,23 +210,27 @@ def _off_both(switch,errors:list) -> None:
         except Exception as exc:
             errors.append(type(exc).__name__)
 
-def _pulse(read,switch,entity,wait=time.sleep,monotonic=time.monotonic) -> None:
+def _pulse(read,switch,entity,seconds,wait=time.sleep,monotonic=time.monotonic) -> None:
     require(entity in (OPEN,CLOSE),"wrong_direction")
+    require(type(seconds) in (float,int) and math.isfinite(seconds),"pulse_seconds_invalid")
+    require(PULSE_SECONDS_NEAR<=float(seconds)<=PULSE_SECONDS_FAR,"pulse_seconds_out_of_band")
     require(_off_verified(read),"pre_pulse_not_both_off")
     stopped=threading.Event()
     watchdog_used=threading.Event()
     off_errors=[]
+    on_seconds=float(seconds)
     def watchdog():
-        if not stopped.wait(PULSE_SECONDS + 1.5):
+        if not stopped.wait(on_seconds + 1.5):
             watchdog_used.set()
             _off_both(switch,off_errors)
     guard=threading.Thread(target=watchdog,name="00013-local-servo-off-guard",daemon=True)
-    _status("pulse_active",direction="open" if entity==OPEN else "close")
+    _status("pulse_active",direction="open" if entity==OPEN else "close",
+            seconds=on_seconds)
     guard.start()
     problem=None
     try:
         switch(entity_id=entity,desired_on=True)
-        wait(PULSE_SECONDS)
+        wait(on_seconds)
     except BaseException as exc:
         problem=exc
     finally:
@@ -242,14 +263,14 @@ def _cycle_unlocked(*,identity:dict,read,registry,devices,switch,wait=time.sleep
     delta=temp-target
     if abs(delta)<=DEADBAND_C:
         return {"action":"hold_in_band","temperature_c":temp,"sensor_age_seconds":age}
-    # Use the latest actually reported OWON sample on the 3s/15s cadence.
-    # Limit movement when HA/Zigbee temperature updates are slow. Never
-    # repeatedly advance blindly for the full servo stroke on old data.
+    # Use the latest OWON sample. Limit blind travel when reports are slow.
+    # Never repeatedly advance for a large fraction of the 120 s stroke on old data.
     if age>MAX_SAMPLE_AGE_FOR_PULSE_SECONDS:
         return {"action":"hold_sensor_too_old_for_pulse",
                 "temperature_c":temp,"sensor_age_seconds":age,
                 "max_pulse_sample_age_s":MAX_SAMPLE_AGE_FOR_PULSE_SECONDS}
     direction="close" if delta>0 else "open"
+    on_seconds=pulse_seconds_for_error(abs(delta))
     last=_load(LAST_PULSE_PATH)
     if LAST_PULSE_PATH.exists():
         previous=last.get("last_report_epoch")
@@ -275,14 +296,14 @@ def _cycle_unlocked(*,identity:dict,read,registry,devices,switch,wait=time.sleep
                 "completed_pulses_on_sample":count,
                 "max_pulses_per_report":MAX_PULSES_PER_READING}
     entity=CLOSE if delta>0 else OPEN
-    _pulse(read,switch,entity,wait=wait)
+    _pulse(read,switch,entity,on_seconds,wait=wait)
     new_count=count+1
     _atomic(LAST_PULSE_PATH,{"last_report_epoch":reported_epoch,
             "direction":direction,"pulse_count":new_count,
-            "last_target_c":target})
+            "last_target_c":target,"last_pulse_seconds":on_seconds})
     return {"action":direction,
             "temperature_c":temp,"sensor_age_seconds":age,
-            "seconds":PULSE_SECONDS,
+            "seconds":on_seconds,
             "completed_pulses_on_sample":new_count,
             "max_pulses_per_report":MAX_PULSES_PER_READING}
 
@@ -352,7 +373,7 @@ def run_forever(*,read=None,registry=None,devices=None,switch=None,
                     _off_both(switch,errs)
                     _status("locked",reason="previous_pulse_interrupted",
                             off_commands_ok=not errs)
-                sleep(15.0)
+                sleep(PAUSE_SECONDS)
                 continue
             if not active:
                 _status("local_running")
@@ -383,7 +404,7 @@ def run_forever(*,read=None,registry=None,devices=None,switch=None,
                 _off_both(switch,errors)
                 _status("locked",reason="unclassified_"+type(exc).__name__,
                         off_commands_ok=not errors)
-            # 15 s OFF minimum after every 5 s actuation; on HOLD same pacing.
+            # 30 s OFF minimum after every adaptive actuation; on HOLD same pacing.
             sleep(PAUSE_SECONDS)
         except Exception:
             logging.exception("F47 00013 LOCAL MIXING supervisor failure; no blind motion")
