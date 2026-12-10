@@ -3554,6 +3554,42 @@ def execute_zigbee_servo_local_setpoint_v1(
     )
 
 
+# LOCAL CLOSE calibration queue (~150 s → 0 %); motor runs in mixer loop.
+def execute_zigbee_servo_local_calibrate_v1(
+    *, identity: dict[str, Any], command_id: str,
+    command_payload: dict[str, Any],
+) -> None:
+    """Queue Agent-local CLOSE calibration. Loop executes the motor."""
+    from f47_local_mixer_00013 import request_calibration, LocalSafetyStop
+    try:
+        detail = request_calibration(identity=identity, payload=command_payload)
+    except LocalSafetyStop as exc:
+        submit_command_result(
+            identity=identity, command_id=command_id, status="failed",
+            result={"worker": "command_worker",
+                    "executor": "zigbee_servo_local_calibrate_v1",
+                    "reason": str(exc), "actuation": False},
+            error_message="local calibrate refused: " + str(exc),
+        )
+        return
+    except Exception as exc:
+        submit_command_result(
+            identity=identity, command_id=command_id, status="failed",
+            result={"worker": "command_worker",
+                    "executor": "zigbee_servo_local_calibrate_v1",
+                    "reason": type(exc).__name__, "actuation": False},
+            error_message="local calibrate error: " + type(exc).__name__,
+        )
+        return
+    submit_command_result(
+        identity=identity, command_id=command_id, status="succeeded",
+        result={"worker": "command_worker",
+                "executor": "zigbee_servo_local_calibrate_v1",
+                "details": detail, "actuation": False,
+                "note": "queued_for_local_loop"},
+    )
+
+
 # PHASE47_R161_00013_ONE_TIME_LOCAL_CONTROL_ARM
 def execute_zigbee_servo_local_enable_v1(
     *, identity: dict[str, Any], command_id: str,
@@ -4178,6 +4214,13 @@ def execute_command(
 
     if command_type == "zigbee_servo_local_enable_v1":
         execute_zigbee_servo_local_enable_v1(
+            identity=identity,command_id=command_id,
+            command_payload=command_payload,
+        )
+        return
+
+    if command_type == "zigbee_servo_local_calibrate_v1":
+        execute_zigbee_servo_local_calibrate_v1(
             identity=identity,command_id=command_id,
             command_payload=command_payload,
         )

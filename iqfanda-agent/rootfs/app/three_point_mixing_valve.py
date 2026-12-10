@@ -19,6 +19,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Mapping, Optional, Sequence, Tuple
 
+from mixing_valve_position import PositionPaths, ValvePositionStore
+
 
 KIND = "three_point_mixing_valve"
 CONTROL_LOCUS = "agent_local_only"
@@ -30,6 +32,8 @@ class MixingValvePaths:
     config: Path
     status: Path
     last_pulse: Path
+    position: Path
+    calibration: Path
 
 
 @dataclass(frozen=True)
@@ -59,10 +63,15 @@ class MixingValveProfile:
     max_sample_age_for_pulse_seconds: float = 180.0
     max_supply_c: float = 43.0
     stroke_seconds: float = 120.0
+    calibration_seconds: float = 150.0
+    auto_calibrate_interval_s: float = 7 * 24 * 3600
+    auto_calibrate_min_hold_s: float = 600.0
+    auto_calibrate_near_closed_pct: float = 25.0
     target_min_c: float = 15.0
     target_max_c: float = 42.0
     enable_mode: str = "local_ha_only_v1"
     setpoint_mode: str = "local_setpoint_only"
+    calibrate_mode: str = "local_calibrate_close_v1"
     config_source: str = "local_agent_ha_only_v1"
     legacy_pulse_pause: Tuple[Tuple[float, float], ...] = (
         (3.0, 15.0),
@@ -91,6 +100,21 @@ class MixingValve:
     profile: MixingValveProfile
     paths: MixingValvePaths
     lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def position_store(self) -> ValvePositionStore:
+        p = self.profile
+        return ValvePositionStore(
+            PositionPaths(
+                position=self.paths.position, calibration=self.paths.calibration
+            ),
+            stroke_seconds=p.stroke_seconds,
+            calibration_seconds=p.calibration_seconds,
+            auto_interval_s=p.auto_calibrate_interval_s,
+            auto_min_hold_s=p.auto_calibrate_min_hold_s,
+            auto_near_closed_pct=p.auto_calibrate_near_closed_pct,
+            atomic_writer=self._atomic,
+            loader=self._load,
+        )
 
     def pulse_seconds_for_error(self, abs_delta_c: float) -> float:
         if abs_delta_c >= 3.0:
@@ -177,19 +201,19 @@ class MixingValve:
             if self._valid_config(config, {"device_uuid": p.device_uuid})
             else p.default_target_c
         )
-        self._atomic(
-            self.paths.status,
-            {
-                "mode": "local_ha_only",
-                "status": kind,
-                "kind": KIND,
-                "updated_utc": datetime.now(timezone.utc).isoformat(),
-                "pulse_seconds": p.pulse_seconds,
-                "pause_seconds": p.pause_seconds,
-                "target_c": target,
-                **data,
-            },
-        )
+        pos = self.position_store().telemetry()
+        payload = {
+            "mode": "local_ha_only",
+            "status": kind,
+            "kind": KIND,
+            "updated_utc": datetime.now(timezone.utc).isoformat(),
+            "pulse_seconds": p.pulse_seconds,
+            "pause_seconds": p.pause_seconds,
+            "target_c": target,
+            **pos,
+            **data,
+        }
+        self._atomic(self.paths.status, payload)
 
     def _ha(self):
         from zigbee_manager import (
@@ -394,6 +418,8 @@ class MixingValve:
         self.require(proven, "off_readback_unproven")
         self.require(not off_errors, "off_command_failed")
         self.require(not watchdog_used.is_set(), "off_watchdog_required")
+        direction = "open" if entity == p.open_entity else "close"
+        self.position_store().apply_pulse(direction, on_seconds)
 
     def _cycle_unlocked(
         self, *, identity: dict, read, registry, devices, switch, wait=time.sleep
@@ -403,19 +429,25 @@ class MixingValve:
         self._confirm_hardware(registry, devices)
         self.require(self._off_verified(read), "relays_not_both_off")
         temp, age, reported_epoch = self._supply(read)
+        store = self.position_store()
         if self._relay(read, p.pump_entity) != "on":
+            store.note_hold_in_band(False)
             return {
                 "action": "hold_pump_off",
                 "temperature_c": temp,
                 "sensor_age_seconds": age,
+                **store.telemetry(),
             }
         delta = temp - target
         if abs(delta) <= p.deadband_c:
+            store.note_hold_in_band(True)
             return {
                 "action": "hold_in_band",
                 "temperature_c": temp,
                 "sensor_age_seconds": age,
+                **store.telemetry(),
             }
+        store.note_hold_in_band(False)
         if age > p.max_sample_age_for_pulse_seconds:
             return {
                 "action": "hold_sensor_too_old_for_pulse",
@@ -482,6 +514,7 @@ class MixingValve:
             "seconds": on_seconds,
             "completed_pulses_on_sample": new_count,
             "max_pulses_per_report": p.max_pulses_per_reading,
+            **self.position_store().telemetry(),
         }
 
     def cycle(
@@ -549,6 +582,116 @@ class MixingValve:
                 "motor_commands_sent": 0,
             }
 
+    def request_calibration(self, *, identity: dict, payload: dict) -> dict:
+        """Queue Agent-local CLOSE calibration (transport only; loop executes)."""
+        p = self.profile
+        self.require(identity.get("device_uuid") == p.device_uuid, "wrong_device")
+        self.require(
+            isinstance(payload, dict)
+            and payload.get("serial") == p.serial
+            and payload.get("mode") == p.calibrate_mode,
+            "calibrate_payload_invalid",
+        )
+        self.require(self.is_armed(identity), "not_armed")
+        mode = str(payload.get("trigger") or "manual")
+        if mode not in ("manual", "auto"):
+            mode = "manual"
+        with self.lock:
+            store = self.position_store()
+            cal = store.request_calibration(mode=mode)
+            self._status(
+                "calibrate_requested",
+                calibration_mode=mode,
+                calibration_seconds=p.calibration_seconds,
+            )
+            return {
+                "action": "calibration_queued",
+                "mode": mode,
+                "duration_s": cal.get("duration_s"),
+                "runtime": "local_ha_only",
+                "kind": KIND,
+                "actuation": False,
+            }
+
+    def _run_calibration_close(
+        self, *, read, registry, devices, switch, wait=time.sleep, monotonic=time.monotonic
+    ) -> dict:
+        """CLOSE for calibration_seconds (stroke+margin), snap 0 %. Endstops safe."""
+        p = self.profile
+        store = self.position_store()
+        cal = store.read_calibration()
+        self.require(cal.get("active"), "calibration_not_active")
+        self._confirm_hardware(registry, devices)
+        # Safety: refuse calibration when floor already at/over software limit.
+        temp, age, _ = self._supply(read)
+        self.require(temp < p.max_supply_c, "floor_overheat_or_invalid")
+        remaining = store.remaining_calibration_s()
+        if remaining is None:
+            remaining = p.calibration_seconds
+        if remaining <= 0:
+            errs: list = []
+            self._off_both(switch, errs)
+            self.require(self._off_verified(read), "off_readback_unproven")
+            pos = store.finish_calibration()
+            return {"action": "calibrated_close", **store.telemetry(), "position": pos}
+        self.require(self._off_verified(read), "pre_calibrate_not_both_off")
+        store.mark_calibration_running()
+        self._status(
+            "calibrating",
+            direction="close",
+            seconds=remaining,
+            floor_c=temp,
+            sensor_age_seconds=age,
+        )
+        stopped = threading.Event()
+        watchdog_used = threading.Event()
+        off_errors: list = []
+
+        def watchdog():
+            if not stopped.wait(remaining + 2.0):
+                watchdog_used.set()
+                self._off_both(switch, off_errors)
+
+        guard = threading.Thread(
+            target=watchdog, name=p.thread_name + "-calibrate", daemon=True
+        )
+        guard.start()
+        problem = None
+        try:
+            switch(entity_id=p.close_entity, desired_on=True)
+            wait(remaining)
+        except BaseException as exc:
+            problem = exc
+        finally:
+            self._off_both(switch, off_errors)
+            deadline = monotonic() + 6
+            proven = False
+            while monotonic() < deadline:
+                try:
+                    if self._off_verified(read):
+                        proven = True
+                        break
+                except Exception:
+                    pass
+                time.sleep(0.2)
+            if proven:
+                stopped.set()
+            guard.join(timeout=2.0)
+        if problem is not None:
+            store.abort_calibration("pulse_on_or_wait_failed")
+            raise LocalSafetyStop("pulse_on_or_wait_failed")
+        if not proven or off_errors or watchdog_used.is_set():
+            store.abort_calibration("off_unproven_during_calibrate")
+            raise LocalSafetyStop("off_readback_unproven")
+        pos = store.finish_calibration()
+        self._status("calibrated", **store.telemetry())
+        return {
+            "action": "calibrated_close",
+            "seconds": remaining,
+            **store.telemetry(),
+            "position_percent": pos.get("position_percent"),
+        }
+
     def run_forever(
         self,
         *,
@@ -581,10 +724,35 @@ class MixingValve:
                     if state.get("status") == "pulse_active":
                         errs: list = []
                         self._off_both(switch, errs)
+                        self.position_store().abort_calibration(
+                            "previous_pulse_interrupted"
+                        )
                         self._status(
                             "locked",
                             reason="previous_pulse_interrupted",
                             off_commands_ok=not errs,
+                        )
+                    sleep(p.pause_seconds)
+                    continue
+                store = self.position_store()
+                if store.read_calibration().get("active"):
+                    try:
+                        with self.lock:
+                            detail = self._run_calibration_close(
+                                read=read,
+                                registry=registry,
+                                devices=devices,
+                                switch=switch,
+                                wait=pulse_wait,
+                            )
+                        self._status("local_running", **detail)
+                    except LocalSafetyStop as exc:
+                        errors = []
+                        self._off_both(switch, errors)
+                        self._status(
+                            "locked",
+                            reason="calibrate_" + str(exc),
+                            off_commands_ok=not errors,
                         )
                     sleep(p.pause_seconds)
                     continue
@@ -600,6 +768,13 @@ class MixingValve:
                         switch=switch,
                         wait=pulse_wait,
                     )
+                    if store.should_auto_calibrate(
+                        action=detail.get("action"),
+                        floor_c=detail.get("temperature_c"),
+                        max_floor_c=p.max_supply_c,
+                    ):
+                        store.request_calibration(mode="auto")
+                        detail = {**detail, **store.telemetry(), "auto_calibrate": True}
                     self._status("local_running", **detail)
                 except LocalSafetyStop as exc:
                     reason = str(exc)
@@ -699,6 +874,8 @@ PATHS_00013 = MixingValvePaths(
     config=Path("/config/f47_00013_local_mixing_3s15s.json"),
     status=Path("/config/f47_00013_local_mixing_status.json"),
     last_pulse=Path("/config/f47_00013_local_mixing_last_pulse.json"),
+    position=Path("/config/f47_00013_local_mixing_position.json"),
+    calibration=Path("/config/f47_00013_local_mixing_calibration.json"),
 )
 
 

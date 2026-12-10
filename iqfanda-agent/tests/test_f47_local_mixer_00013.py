@@ -45,9 +45,13 @@ class LocalMixerTests(unittest.TestCase):
         self.config=patch.object(m,"CONFIG_PATH",Path(self.tmp.name)/"cfg.json")
         self.status=patch.object(m,"STATUS_PATH",Path(self.tmp.name)/"state.json")
         self.pulse=patch.object(m,"LAST_PULSE_PATH",Path(self.tmp.name)/"last.json")
+        self.position=patch.object(m,"POSITION_PATH",Path(self.tmp.name)/"pos.json")
+        self.calibration=patch.object(m,"CALIBRATION_PATH",Path(self.tmp.name)/"cal.json")
         self.config.start();self.status.start();self.pulse.start()
+        self.position.start();self.calibration.start()
         self.addCleanup(self.config.stop);self.addCleanup(self.status.stop)
         self.addCleanup(self.pulse.stop)
+        self.addCleanup(self.position.stop);self.addCleanup(self.calibration.stop)
     def activate(self,rig=None):
         rig=rig or Rig()
         m.enable(identity={"device_uuid":m.UUID},
@@ -473,9 +477,13 @@ class OfflineLocalMixerTests(unittest.TestCase):
         self.config=patch.object(m,"CONFIG_PATH",Path(self.tmp.name)/"cfg.json")
         self.status=patch.object(m,"STATUS_PATH",Path(self.tmp.name)/"state.json")
         self.pulse=patch.object(m,"LAST_PULSE_PATH",Path(self.tmp.name)/"last.json")
+        self.position=patch.object(m,"POSITION_PATH",Path(self.tmp.name)/"pos.json")
+        self.calibration=patch.object(m,"CALIBRATION_PATH",Path(self.tmp.name)/"cal.json")
         self.config.start();self.status.start();self.pulse.start()
+        self.position.start();self.calibration.start()
         self.addCleanup(self.config.stop);self.addCleanup(self.status.stop)
         self.addCleanup(self.pulse.stop)
+        self.addCleanup(self.position.stop);self.addCleanup(self.calibration.stop)
 
     def test_source_has_no_cloud_imports(self):
         import ast

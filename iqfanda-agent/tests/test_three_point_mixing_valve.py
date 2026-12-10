@@ -80,6 +80,8 @@ def _valve(profile, tmp: str) -> tp.MixingValve:
             config=base / "cfg.json",
             status=base / "status.json",
             last_pulse=base / "last.json",
+            position=base / "pos.json",
+            calibration=base / "cal.json",
         ),
     )
 
@@ -222,12 +224,22 @@ class Migration00013ParityTests(unittest.TestCase):
         self.pulse = patch.object(
             m00013, "LAST_PULSE_PATH", Path(self.tmp.name) / "last.json"
         )
+        self.position = patch.object(
+            m00013, "POSITION_PATH", Path(self.tmp.name) / "pos.json"
+        )
+        self.calibration = patch.object(
+            m00013, "CALIBRATION_PATH", Path(self.tmp.name) / "cal.json"
+        )
         self.config.start()
         self.status.start()
         self.pulse.start()
+        self.position.start()
+        self.calibration.start()
         self.addCleanup(self.config.stop)
         self.addCleanup(self.status.stop)
         self.addCleanup(self.pulse.stop)
+        self.addCleanup(self.position.stop)
+        self.addCleanup(self.calibration.stop)
 
     def test_facade_uses_same_entities_as_profile(self):
         p = tp.PROFILE_00013
@@ -260,6 +272,8 @@ class Migration00013ParityTests(unittest.TestCase):
                 config=m00013.CONFIG_PATH,
                 status=m00013.STATUS_PATH,
                 last_pulse=m00013.LAST_PULSE_PATH,
+                position=m00013.POSITION_PATH,
+                calibration=m00013.CALIBRATION_PATH,
             ),
         )
         # Fresh pulse ledger for facade cycle.
@@ -353,7 +367,7 @@ class RealisticReplaySimulation(unittest.TestCase):
         )
         generic = tp.MixingValve(
             tp.PROFILE_00013,
-            tp.MixingValvePaths(Path("a"), Path("b"), Path("c")),
+            tp.MixingValvePaths(Path("a"), Path("b"), Path("c"), Path("d"), Path("e")),
         )
         via_kind = self.simulate(
             generic.pulse_seconds_for_error,

@@ -34,6 +34,8 @@ FLOOR = PROFILE_00013.supply_sensor
 CONFIG_PATH = Path("/config/f47_00013_local_mixing_3s15s.json")
 STATUS_PATH = Path("/config/f47_00013_local_mixing_status.json")
 LAST_PULSE_PATH = Path("/config/f47_00013_local_mixing_last_pulse.json")
+POSITION_PATH = Path("/config/f47_00013_local_mixing_position.json")
+CALIBRATION_PATH = Path("/config/f47_00013_local_mixing_calibration.json")
 PULSE_SECONDS_NEAR = PROFILE_00013.pulse_seconds_near
 PULSE_SECONDS_MID = PROFILE_00013.pulse_seconds_mid
 PULSE_SECONDS_FAR = PROFILE_00013.pulse_seconds_far
@@ -46,6 +48,7 @@ MAX_PULSES_PER_READING = PROFILE_00013.max_pulses_per_reading
 MAX_SAMPLE_AGE_FOR_PULSE_SECONDS = PROFILE_00013.max_sample_age_for_pulse_seconds
 MAX_FLOOR_C = PROFILE_00013.max_supply_c
 STROKE_SECONDS = PROFILE_00013.stroke_seconds
+CALIBRATION_SECONDS = PROFILE_00013.calibration_seconds
 LEGACY_PULSE_PAUSE = (
     (3.0, 15.0),
     (5.0, 15.0),
@@ -77,6 +80,7 @@ def _profile() -> MixingValveProfile:
         max_sample_age_for_pulse_seconds=MAX_SAMPLE_AGE_FOR_PULSE_SECONDS,
         max_supply_c=MAX_FLOOR_C,
         stroke_seconds=STROKE_SECONDS,
+        calibration_seconds=CALIBRATION_SECONDS,
         legacy_pulse_pause=LEGACY_PULSE_PAUSE,
         thread_name="00013-local-servo-off-guard",
     )
@@ -86,7 +90,11 @@ def _valve() -> MixingValve:
     return MixingValve(
         profile=_profile(),
         paths=MixingValvePaths(
-            config=CONFIG_PATH, status=STATUS_PATH, last_pulse=LAST_PULSE_PATH
+            config=CONFIG_PATH,
+            status=STATUS_PATH,
+            last_pulse=LAST_PULSE_PATH,
+            position=POSITION_PATH,
+            calibration=CALIBRATION_PATH,
         ),
         lock=MODEL_LOCK,
     )
@@ -208,6 +216,10 @@ def cycle(*, identity: dict, read, registry, devices, switch, wait=None) -> dict
 
 def set_local_target(*, identity: dict, payload: dict, read=None) -> dict:
     return _valve().set_local_target(identity=identity, payload=payload, read=read)
+
+
+def request_calibration(*, identity: dict, payload: dict) -> dict:
+    return _valve().request_calibration(identity=identity, payload=payload)
 
 
 def run_forever(
