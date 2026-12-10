@@ -344,6 +344,25 @@ class MixingValve:
             raise LocalSafetyStop("outdoor_unavailable_or_curve_incomplete")
         return float(target)
 
+    def _regulation_state(self, kind: str, **data) -> str:
+        """Stable UI/heartbeat label for Speciální + dashboard consumers."""
+        if kind in ("calibrating",) or data.get("calibration_active"):
+            return "calibrating"
+        if kind == "locked":
+            return "locked"
+        action = str(data.get("action") or "")
+        if action == "open" or data.get("motion") == "opening":
+            return "opening"
+        if action == "close" or data.get("motion") == "closing":
+            return "closing"
+        if action.startswith("hold") or kind in ("hold", "calibrated", "armed"):
+            if action in ("hold_in_band",):
+                return "holding_target"
+            return "holding"
+        if kind in ("local_running", "pulse_active"):
+            return "regulating"
+        return "idle"
+
     def _status(self, kind: str, **data) -> None:
         p = self.profile
         config = self._load(self.paths.config)
@@ -351,6 +370,9 @@ class MixingValve:
         target = float(config["target_c"]) if armed else p.default_target_c
         mode = (config.get("temperature_mode") if armed else None) or "constant"
         pos = self.position_store().telemetry()
+        merged = {**pos, **data}
+        if "regulation_state" not in merged:
+            merged["regulation_state"] = self._regulation_state(kind, **merged)
         payload = {
             "mode": "local_ha_only",
             "status": kind,
@@ -360,8 +382,8 @@ class MixingValve:
             "pause_seconds": p.pause_seconds,
             "target_c": target,
             "temperature_mode": mode,
-            **pos,
-            **data,
+            "regulation_enabled": bool(armed and kind != "locked"),
+            **merged,
         }
         self._atomic(self.paths.status, payload)
 
@@ -908,11 +930,19 @@ class MixingValve:
             store.abort_calibration("off_unproven_during_calibrate")
             raise LocalSafetyStop("off_readback_unproven")
         pos = store.finish_calibration()
-        self._status("calibrated", **store.telemetry())
+        tele = store.telemetry()
+        self._status(
+            "calibrated",
+            reason="calibration_complete_resume_regulation",
+            regulation_state="holding",
+            **tele,
+        )
         return {
             "action": "calibrated_close",
             "seconds": remaining,
-            **store.telemetry(),
+            "regulation_state": "holding",
+            "reason": "calibration_complete_resume_regulation",
+            **tele,
             "position_percent": pos.get("position_percent"),
         }
 
@@ -977,7 +1007,15 @@ class MixingValve:
                                 switch=switch,
                                 wait=pulse_wait,
                             )
-                        self._status("local_running", **detail)
+                        # Calibration snaps 0 %; immediately advertise resume so
+                        # Speciální never stays on "Kalibrace" / no-device.
+                        resume = {
+                            **detail,
+                            "reason": "post_calibrate_regulate",
+                            "regulation_state": "regulating",
+                        }
+                        self._status("local_running", **resume)
+                        active = True
                     except LocalSafetyStop as exc:
                         errors = []
                         self._off_both(switch, errors)
@@ -986,25 +1024,61 @@ class MixingValve:
                             reason="calibrate_" + str(exc),
                             off_commands_ok=not errors,
                         )
+                        active = False
                     sleep(p.pause_seconds)
                     continue
                 state = self._load(self.paths.status)
-                if state.get("status") in ("locked", "pulse_active"):
-                    if state.get("status") == "pulse_active":
-                        errs: list = []
-                        self._off_both(switch, errs)
-                        self.position_store().abort_calibration(
-                            "previous_pulse_interrupted"
-                        )
-                        self._status(
-                            "locked",
-                            reason="previous_pulse_interrupted",
-                            off_commands_ok=not errs,
-                        )
+                if state.get("status") == "pulse_active":
+                    errs: list = []
+                    self._off_both(switch, errs)
+                    self.position_store().abort_calibration(
+                        "previous_pulse_interrupted"
+                    )
+                    self._status(
+                        "locked",
+                        reason="previous_pulse_interrupted",
+                        off_commands_ok=not errs,
+                    )
+                    active = False
                     sleep(p.pause_seconds)
                     continue
+                if state.get("status") == "locked":
+                    # Recoverable lock: once both OFF proven, resume local loop.
+                    # Permanent lock left Speciální on Kalibrace with no regulation.
+                    reason = str(state.get("reason") or "")
+                    recoverable = reason.startswith(
+                        ("calibrate_", "previous_pulse", "unclassified_", "relay_off")
+                    ) or reason in (
+                        "off_readback_unproven",
+                        "pulse_on_or_wait_failed",
+                        "previous_pulse_interrupted",
+                    )
+                    if recoverable:
+                        try:
+                            self.require(
+                                self._off_verified(read),
+                                "locked_recovery_off_unproven",
+                            )
+                            self._status(
+                                "local_running",
+                                reason="locked_recovered_" + reason,
+                                regulation_state="regulating",
+                                **store.telemetry(),
+                            )
+                            active = True
+                        except Exception:
+                            sleep(p.pause_seconds)
+                            continue
+                    else:
+                        sleep(p.pause_seconds)
+                        continue
                 if not active:
-                    self._status("local_running")
+                    self._status(
+                        "local_running",
+                        reason="regulation_loop_active",
+                        regulation_state="regulating",
+                        **store.telemetry(),
+                    )
                     active = True
                 try:
                     detail = self.cycle(
@@ -1022,6 +1096,14 @@ class MixingValve:
                     ):
                         store.request_calibration(mode="auto")
                         detail = {**detail, **store.telemetry(), "auto_calibrate": True}
+                    # Annotate regulation_state from the cycle action for UI.
+                    if "regulation_state" not in detail:
+                        detail = {
+                            **detail,
+                            "regulation_state": self._regulation_state(
+                                "local_running", **detail
+                            ),
+                        }
                     self._status("local_running", **detail)
                 except LocalSafetyStop as exc:
                     reason = str(exc)

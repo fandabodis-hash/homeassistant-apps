@@ -308,6 +308,151 @@ class MixerPositionIntegrationTests(unittest.TestCase):
         self.assertIn((m.CLOSE, True), rig.writes)
         self.assertEqual(rig.states[m.OPEN], "off")
         self.assertEqual(rig.states[m.CLOSE], "off")
+        self.assertEqual(detail.get("reason"), "calibration_complete_resume_regulation")
+
+    def test_post_calibrate_loop_opens_toward_target(self):
+        """After CLOSE calibrate → 0 %, cold floor must OPEN (not stay Kalibrace)."""
+        rig = self.activate(temp=34.0)
+        started = datetime.now(timezone.utc)
+        store = pos.ValvePositionStore(
+            PositionPaths(m.POSITION_PATH, m.CALIBRATION_PATH),
+            stroke_seconds=120,
+            calibration_seconds=1.0,
+        )
+        store._atomic(
+            m.CALIBRATION_PATH,
+            {
+                "schema": 1,
+                "active": True,
+                "mode": "manual",
+                "phase": "requested",
+                "duration_s": 1.0,
+                "started_utc": started.isoformat(),
+                "ends_utc": (started + timedelta(seconds=1)).isoformat(),
+                "requested_utc": started.isoformat(),
+            },
+        )
+        m.set_local_target(
+            identity={"device_uuid": m.UUID},
+            payload={
+                "serial": m.SERIAL,
+                "mode": "local_setpoint_only",
+                "old_target_c": 30.0,
+                "target_c": 38.0,
+            },
+            read=rig.read,
+        )
+        steps = {"n": 0}
+
+        def sleep(seconds):
+            steps["n"] += 1
+            # After calibrate iteration + one regulate pulse, stop.
+            if steps["n"] >= 2:
+                raise KeyboardInterrupt
+            # Advance OWON so open is allowed after cal close pulse stamp.
+            rig.temp = 28.0
+            rig.reported_at = datetime.now(timezone.utc)
+
+        with self.assertRaises(KeyboardInterrupt):
+            m.run_forever(
+                read=rig.read,
+                registry=rig.registry,
+                devices=rig.devices,
+                switch=rig.switch,
+                sleep=sleep,
+                pulse_wait=rig.sleep,
+                load_identity=lambda: {"device_uuid": m.UUID},
+            )
+        state = m._load(m.STATUS_PATH)
+        self.assertEqual(state["status"], "local_running")
+        self.assertNotEqual(state.get("regulation_state"), "calibrating")
+        self.assertFalse(state.get("calibration_active"))
+        self.assertIn((m.OPEN, True), rig.writes)
+        self.assertGreater(float(state.get("position_percent") or 0), 0.0)
+
+    def test_locked_calibrate_recovers_and_regulates(self):
+        rig = self.activate(temp=28.0)
+        m.set_local_target(
+            identity={"device_uuid": m.UUID},
+            payload={
+                "serial": m.SERIAL,
+                "mode": "local_setpoint_only",
+                "old_target_c": 30.0,
+                "target_c": 38.0,
+            },
+            read=rig.read,
+        )
+        m._status("locked", reason="calibrate_off_readback_unproven")
+        steps = {"n": 0}
+
+        def sleep(seconds):
+            steps["n"] += 1
+            if steps["n"] >= 2:
+                raise KeyboardInterrupt
+            rig.reported_at = datetime.now(timezone.utc)
+
+        with self.assertRaises(KeyboardInterrupt):
+            m.run_forever(
+                read=rig.read,
+                registry=rig.registry,
+                devices=rig.devices,
+                switch=rig.switch,
+                sleep=sleep,
+                pulse_wait=rig.sleep,
+                load_identity=lambda: {"device_uuid": m.UUID},
+            )
+        state = m._load(m.STATUS_PATH)
+        self.assertEqual(state["status"], "local_running")
+        self.assertNotEqual(state.get("regulation_state"), "locked")
+        self.assertIn((m.OPEN, True), rig.writes)
+
+    def test_thermal_inertia_replay_holds_near_target(self):
+        """First-order floor lag: open below target, close above; no wild overshoot."""
+        rig = self.activate(temp=29.0)
+        store = pos.ValvePositionStore(
+            PositionPaths(m.POSITION_PATH, m.CALIBRATION_PATH), stroke_seconds=120
+        )
+        store.snap_closed()
+        m.set_local_target(
+            identity={"device_uuid": m.UUID},
+            payload={
+                "serial": m.SERIAL,
+                "mode": "local_setpoint_only",
+                "old_target_c": 30.0,
+                "target_c": 36.0,
+            },
+            read=rig.read,
+        )
+        temp = 29.0
+        valve = 0.0
+        stroke = 120.0
+        tau = 90.0
+        t_hot, t_ret = 50.0, 27.0
+        target = 36.0
+        temps = []
+        for step in range(80):
+            rig.temp = temp
+            rig.reported_at = datetime.now(timezone.utc) - timedelta(seconds=2)
+            # Clear pulse budget each step (new OWON stamp).
+            event = m.cycle(**rig.kwargs())
+            action = event["action"]
+            if action == "open":
+                dt = float(event["seconds"])
+                valve = min(100.0, valve + (dt / stroke) * 100.0)
+            elif action == "close":
+                dt = float(event["seconds"])
+                valve = max(0.0, valve - (dt / stroke) * 100.0)
+            # Mixing + lag: supply approaches blend of hot/return by valve %.
+            blend = t_ret + (t_hot - t_ret) * (valve / 100.0)
+            # Discrete first-order update over pause window.
+            alpha = 1.0 - pow(2.718281828, -m.PAUSE_SECONDS / tau)
+            temp = temp + alpha * (blend - temp)
+            temps.append(temp)
+            if abs(temp - target) <= m.DEADBAND_C and action == "hold_in_band":
+                break
+        self.assertLess(max(temps) - target, 4.0, "overshoot too large")
+        self.assertGreater(valve, 0.0)
+        self.assertLess(abs(temps[-1] - target), 2.5)
 
 
 if __name__ == "__main__":
