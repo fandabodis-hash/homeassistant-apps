@@ -8,7 +8,7 @@
   "files": {
     "VERSION": "fe307511e66777b4953f0088215729265b410817a52558d6f2d78ff881daea99",
     "battery_control_canary.py": "27d4538b8388bd8ca065c26f1cab4fc9e26d026e603a338c3f79a4b667f07a9d",
-    "command_worker.py": "854110f9e5e57c127931a3ae20619c2feab7008cd23514304e2288f1663932ce",
+    "command_worker.py": "cafda458f1c860fc2353e20a22a04ea253814440d7c01ba7cb84a9fac04b3647",
     "communication/battery_control_safety.py": "c1637e26fb9b9a17e17c405b7e0e5f92c2d18dcb0165eaf4727793804c518284",
     "communication/battery_feature_guard.py": "6a50a7bcbece37cdb41232bbec412cd12991a5e0d3478cb50337c9d742732482",
     "communication/deye_50_hybrid_hv.py": "038c647411355663bb10662f499a26bfc3680c276d7efbcd457ddce2791bc172",
@@ -62,13 +62,13 @@
     "heating_circuit_controller.py": "a4f7b8876e1f22b90b6b95250a45421f55ed191f3fc229b43c26b4a7bb9e79a8",
     "manual_battery_runtime.py": "ed131f2b066d830c4c1b833c785f4fb271269b403c56fffda87984250cb39c3f",
     "spot_battery_intent.py": "9614747ec7a5e246c9bff2c18527c741f75c2453251baeaacea813bdc0fdcc02",
-    "startup.py": "c540f75687a59a0fee6b0b45970c2e7f3d6c30925fe80989314b10e943d1d588",
+    "startup.py": "579870e14d20f61e661e3611bb4fc480d0053d43cded7e7c7a2519695f88cb00",
     "telemetrie_modulu.py": "6800259f2d3b3b87909b5cae5b9f89c2e4a7b6ce966e9dfe98a8a5efad836b66",
     "zigbee_manager.py": "d17515949521f743d5438eb1c52bdae7cd413e2d0325fd75cfe1edd312ddad12"
   },
   "rootfs_files": {
     "etc/services.d/iqfanda/run": "14f3f2fbe262d2884bf40082a75876b25c300085995d69c4d3e67e4c670fe735"
   },
-  "runtime_fingerprint": "21f177ccfbe75d3eade2ef8bc47a911a9417cb6fd39ded4fae1f964da6fb1667",
+  "runtime_fingerprint": "8840485f1102b60607421e806c86157eb0be94e1e2fecd9846af8a73e83d2e94",
   "schema_version": 1
 }
