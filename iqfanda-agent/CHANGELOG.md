@@ -7,6 +7,7 @@
 - Koordinace VPS: enable vyžaduje `handoff=vps_r87_stopped`; `command_worker` odmítá cloud `zigbee_switch_set` na `_5`/`_6` když lokální owner platí.
 - Zachovány všechny mixer safety: UUID/IEEE/registry, vzájemné OFF, pump interlock, 43 °C limit, lock po přerušeném pulzu, lokální setpoint.
 - Legacy mixer config 3 s/15 s i 5 s/15 s zůstává accepted bez přepisu disku; runtime vždy použije nové konstanty.
+- Additive (stejná verze): generický Agent modul `three_point_mixing_valve` (kind pro gen1+gen2); `f47_local_mixer_00013` je facade nad `PROFILE_00013` bez změny entity/cadence/safety.
 - Nasazení jen přes portál (git publish) na FANDA **00013**; ostatní modely beze změny. **Nenasazovat automaticky.**
 
 ## 0.1.205 – F206, Midea 00019 F169 power through cumulative 0.1.204

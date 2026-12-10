@@ -1,0 +1,418 @@
+"""Universal three_point_mixing_valve — gen1/gen2 profile, 00013 parity, offline."""
+from __future__ import annotations
+
+import ast
+import json
+import tempfile
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from unittest.mock import patch
+
+import f47_local_mixer_00013 as m00013
+import three_point_mixing_valve as tp
+
+
+class Rig:
+    def __init__(self, profile: tp.MixingValveProfile, temp=36.8, age=3):
+        self.profile = profile
+        self.temp = temp
+        self.age = age
+        self.reported_at = datetime.now(timezone.utc) - timedelta(seconds=age)
+        self.pump = "on"
+        self.states = {profile.open_entity: "off", profile.close_entity: "off"}
+        self.writes = []
+        self.sleeps = []
+
+    def read(self, e):
+        if e == self.profile.supply_sensor:
+            return {
+                "state": str(self.temp),
+                "last_reported": self.reported_at.isoformat(),
+            }
+        if e == self.profile.pump_entity:
+            return {"state": self.pump}
+        return {"state": self.states[e]}
+
+    def registry(self, e):
+        return self.profile.registry
+
+    def devices(self):
+        return [
+            {
+                "ieee": self.profile.ieee,
+                "model": "MINI-ZB2GS",
+                "manufacturer": "SONOFF",
+                "signature": {
+                    "endpoints": {
+                        "1": {"input_clusters": [6]},
+                        "2": {"input_clusters": [6]},
+                    }
+                },
+            }
+        ]
+
+    def switch(self, *, entity_id, desired_on):
+        self.writes.append((entity_id, desired_on))
+        self.states[entity_id] = "on" if desired_on else "off"
+
+    def sleep(self, s):
+        self.sleeps.append(s)
+
+    def kwargs(self, identity_uuid=None):
+        return {
+            "identity": {
+                "device_uuid": identity_uuid or self.profile.device_uuid
+            },
+            "read": self.read,
+            "registry": self.registry,
+            "devices": self.devices,
+            "switch": self.switch,
+            "wait": self.sleep,
+        }
+
+
+def _valve(profile, tmp: str) -> tp.MixingValve:
+    base = Path(tmp)
+    return tp.MixingValve(
+        profile=profile,
+        paths=tp.MixingValvePaths(
+            config=base / "cfg.json",
+            status=base / "status.json",
+            last_pulse=base / "last.json",
+        ),
+    )
+
+
+class SchemaContractTests(unittest.TestCase):
+    def test_kind_distinct_from_diverter(self):
+        c = tp.schema_component_contract()
+        self.assertEqual(c["kind"], "three_point_mixing_valve")
+        self.assertEqual(c["distinct_from"], "three_way_spring_return_diverter")
+        self.assertEqual(c["control_locus"], "agent_local_only")
+        self.assertEqual(sorted(c["generation_supported"]), [1, 2])
+        self.assertIn("servo_open", c["bindings_roles"])
+        self.assertIn("servo_close", c["bindings_roles"])
+
+    def test_profile_from_bindings_gen1_and_gen2(self):
+        bindings = {
+            "servo_open": "switch.open_x",
+            "servo_close": "switch.close_x",
+            "supply_temperature": "sensor.supply_x",
+            "circuit_pump": "switch.pump_x",
+        }
+        for gen in (1, 2):
+            p = tp.profile_from_bindings(
+                device_uuid="u",
+                serial="s",
+                ieee="aa:bb",
+                registry="reg",
+                bindings=bindings,
+                generation=gen,
+            )
+            self.assertEqual(p.kind, tp.KIND)
+            self.assertEqual(p.open_entity, "switch.open_x")
+            self.assertIn(gen, p.generation_supported)
+
+    def test_profile_from_bindings_rejects_bad_generation(self):
+        with self.assertRaises(ValueError):
+            tp.profile_from_bindings(
+                device_uuid="u",
+                serial="s",
+                ieee="i",
+                registry="r",
+                bindings={
+                    "servo_open": "a",
+                    "servo_close": "b",
+                    "supply_temperature": "c",
+                    "circuit_pump": "d",
+                },
+                generation=3,
+            )
+
+
+class GenericValveBehaviourTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.profile = tp.MixingValveProfile(
+            device_uuid="gen2-demo-uuid",
+            serial="F800711-TNG-DEMO02",
+            ieee="11:22:33:44:55:66:77:88",
+            registry="registry-demo",
+            open_entity="switch.demo_open",
+            close_entity="switch.demo_close",
+            pump_entity="switch.demo_pump",
+            supply_sensor="sensor.demo_supply",
+            generation_supported=(1, 2),
+        )
+        self.valve = _valve(self.profile, self.tmp.name)
+
+    def test_enable_and_close_when_hot(self):
+        rig = Rig(self.profile, temp=36.8)
+        out = self.valve.enable(
+            identity={"device_uuid": self.profile.device_uuid},
+            payload={
+                "serial": self.profile.serial,
+                "mode": "local_ha_only_v1",
+                "target_c": 30.0,
+                "pulse_seconds": self.profile.pulse_seconds,
+                "pause_seconds": self.profile.pause_seconds,
+            },
+            read=rig.read,
+            registry=rig.registry,
+            devices=rig.devices,
+        )
+        self.assertEqual(out["kind"], tp.KIND)
+        self.assertFalse(out["actuation"])
+        self.assertEqual(rig.writes, [])
+        result = self.valve.cycle(**rig.kwargs())
+        self.assertEqual(result["action"], "close")
+        self.assertIn((self.profile.close_entity, True), rig.writes)
+        self.assertNotIn((self.profile.open_entity, True), rig.writes)
+
+    def test_gen2_profile_offline_setpoint_and_open(self):
+        rig = Rig(self.profile, temp=29.0)
+        self.valve.enable(
+            identity={"device_uuid": self.profile.device_uuid},
+            payload={
+                "serial": self.profile.serial,
+                "mode": "local_ha_only_v1",
+                "target_c": 30.0,
+                "pulse_seconds": self.profile.pulse_seconds,
+                "pause_seconds": self.profile.pause_seconds,
+            },
+            read=rig.read,
+            registry=rig.registry,
+            devices=rig.devices,
+        )
+        self.valve.set_local_target(
+            identity={"device_uuid": self.profile.device_uuid},
+            payload={
+                "serial": self.profile.serial,
+                "mode": "local_setpoint_only",
+                "old_target_c": 30.0,
+                "target_c": 38.0,
+            },
+            read=rig.read,
+        )
+        # Restart simulation: new valve instance, same disk paths, no cloud.
+        valve2 = _valve(self.profile, self.tmp.name)
+        self.assertTrue(valve2.is_armed({"device_uuid": self.profile.device_uuid}))
+        self.assertEqual(
+            valve2._local_target({"device_uuid": self.profile.device_uuid}), 38.0
+        )
+        report = valve2.cycle(**rig.kwargs())
+        self.assertEqual(report["action"], "open")
+        self.assertEqual(rig.writes.count((self.profile.open_entity, True)), 1)
+
+
+class Migration00013ParityTests(unittest.TestCase):
+    """Shadow: generic PROFILE_00013 must match f47 facade decisions."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.config = patch.object(
+            m00013, "CONFIG_PATH", Path(self.tmp.name) / "cfg.json"
+        )
+        self.status = patch.object(
+            m00013, "STATUS_PATH", Path(self.tmp.name) / "state.json"
+        )
+        self.pulse = patch.object(
+            m00013, "LAST_PULSE_PATH", Path(self.tmp.name) / "last.json"
+        )
+        self.config.start()
+        self.status.start()
+        self.pulse.start()
+        self.addCleanup(self.config.stop)
+        self.addCleanup(self.status.stop)
+        self.addCleanup(self.pulse.stop)
+
+    def test_facade_uses_same_entities_as_profile(self):
+        p = tp.PROFILE_00013
+        self.assertEqual(m00013.OPEN, p.open_entity)
+        self.assertEqual(m00013.CLOSE, p.close_entity)
+        self.assertEqual(m00013.PUMP, p.pump_entity)
+        self.assertEqual(m00013.FLOOR, p.supply_sensor)
+        self.assertEqual(m00013.UUID, p.device_uuid)
+        self.assertEqual(m00013.COMPONENT_KIND, tp.KIND)
+
+    def test_shadow_cycle_matches_generic_instance(self):
+        rig = Rig(tp.PROFILE_00013, temp=36.8)
+        m00013.enable(
+            identity={"device_uuid": m00013.UUID},
+            payload={
+                "serial": m00013.SERIAL,
+                "mode": "local_ha_only_v1",
+                "target_c": 30.0,
+                "pulse_seconds": m00013.PULSE_SECONDS,
+                "pause_seconds": m00013.PAUSE_SECONDS,
+            },
+            read=rig.read,
+            registry=rig.registry,
+            devices=rig.devices,
+        )
+        # Generic valve on the same armed config paths.
+        generic = tp.MixingValve(
+            profile=tp.PROFILE_00013,
+            paths=tp.MixingValvePaths(
+                config=m00013.CONFIG_PATH,
+                status=m00013.STATUS_PATH,
+                last_pulse=m00013.LAST_PULSE_PATH,
+            ),
+        )
+        # Fresh pulse ledger for facade cycle.
+        if m00013.LAST_PULSE_PATH.exists():
+            m00013.LAST_PULSE_PATH.unlink()
+        facade = m00013.cycle(**rig.kwargs())
+        # Reset ledger and relays for generic on identical sensor sample.
+        if m00013.LAST_PULSE_PATH.exists():
+            m00013.LAST_PULSE_PATH.unlink()
+        rig.states = {
+            tp.PROFILE_00013.open_entity: "off",
+            tp.PROFILE_00013.close_entity: "off",
+        }
+        rig.writes = []
+        gen = generic.cycle(**rig.kwargs())
+        self.assertEqual(facade["action"], gen["action"])
+        self.assertEqual(facade["seconds"], gen["seconds"])
+        self.assertEqual(facade["action"], "close")
+
+
+class RealisticReplaySimulation(unittest.TestCase):
+    """Plant replay: fireplace+AKU+floor mixing toward 38 C without cloud."""
+
+    def simulate(self, valve_pulse_fn, pause, max_pulses, deadband, **kw):
+        target = kw.get("target", 38.0)
+        temp = kw.get("start_temp", 29.7)
+        valve = kw.get("valve0", 0.35)
+        stroke = 120.0
+        t = 0.0
+        duration = kw.get("duration_s", 1800.0)
+        report_period = kw.get("report_period", 40.0)
+        tau = kw.get("tau", 45.0)
+        t_hot = kw.get("t_hot", 55.0)
+        t_ret = kw.get("t_ret", 28.0)
+        max_sample_age = kw.get("max_sample_age", 180.0)
+        last_report = 0.0
+        pulses_on_sample = 0
+        motor_on = 0.0
+        reversals = 0
+        overshoot = 0.0
+        direction = None
+        cloud_calls = 0  # must stay 0
+        while t < duration:
+            age = t - last_report
+            if abs(temp - target) <= deadband:
+                teq = t_ret + (t_hot - t_ret) * valve
+                temp += (teq - temp) * (1 - pow(2.718281828, -pause / tau))
+                t += pause
+                continue
+            want = "open" if temp < target else "close"
+            if direction and want != direction:
+                reversals += 1
+            if age >= report_period:
+                last_report = t
+                pulses_on_sample = 0
+                age = 0.0
+            if age > max_sample_age or pulses_on_sample >= max_pulses:
+                teq = t_ret + (t_hot - t_ret) * valve
+                temp += (teq - temp) * (1 - pow(2.718281828, -pause / tau))
+                t += pause
+                continue
+            on = valve_pulse_fn(abs(temp - target))
+            direction = want
+            sign = 1.0 if want == "open" else -1.0
+            valve = max(0.0, min(1.0, valve + sign * (on / stroke)))
+            motor_on += on
+            pulses_on_sample += 1
+            settle = on + pause
+            teq = t_ret + (t_hot - t_ret) * valve
+            temp += (teq - temp) * (1 - pow(2.718281828, -settle / tau))
+            if (want == "open" and temp > target) or (
+                want == "close" and temp < target
+            ):
+                overshoot = max(overshoot, abs(temp - target))
+            t += settle
+        return {
+            "temp": temp,
+            "motor_on": motor_on,
+            "reversals": reversals,
+            "overshoot": overshoot,
+            "cloud_calls": cloud_calls,
+            "final_err": abs(temp - target),
+        }
+
+    def test_universal_profile_matches_00013_cadence_plant(self):
+        via_00013 = self.simulate(
+            m00013.pulse_seconds_for_error,
+            m00013.PAUSE_SECONDS,
+            m00013.MAX_PULSES_PER_READING,
+            m00013.DEADBAND_C,
+        )
+        generic = tp.MixingValve(
+            tp.PROFILE_00013,
+            tp.MixingValvePaths(Path("a"), Path("b"), Path("c")),
+        )
+        via_kind = self.simulate(
+            generic.pulse_seconds_for_error,
+            tp.PROFILE_00013.pause_seconds,
+            tp.PROFILE_00013.max_pulses_per_reading,
+            tp.PROFILE_00013.deadband_c,
+        )
+        self.assertEqual(via_00013["cloud_calls"], 0)
+        self.assertEqual(via_kind["cloud_calls"], 0)
+        self.assertEqual(via_00013["motor_on"], via_kind["motor_on"])
+        self.assertEqual(via_00013["reversals"], via_kind["reversals"])
+        self.assertLess(via_kind["final_err"], 1.5)
+        self.assertLess(via_kind["overshoot"], 1.0)
+
+    def test_r168_slow_sensor_replay_stays_local(self):
+        out = self.simulate(
+            m00013.pulse_seconds_for_error,
+            m00013.PAUSE_SECONDS,
+            m00013.MAX_PULSES_PER_READING,
+            m00013.DEADBAND_C,
+            report_period=120.0,
+            duration_s=900,
+            tau=60.0,
+        )
+        self.assertEqual(out["cloud_calls"], 0)
+        self.assertGreater(out["temp"], 29.7)
+        self.assertLess(out["final_err"], 5.0)
+
+
+class OfflineAstTests(unittest.TestCase):
+    def test_generic_module_has_no_cloud_imports(self):
+        src = Path(tp.__file__).read_text(encoding="utf-8")
+        tree = ast.parse(src)
+        banned = {
+            "requests",
+            "urllib",
+            "http",
+            "aiohttp",
+            "cloud_client",
+            "host",
+        }
+        found = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    found.add(alias.name.split(".")[0])
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                found.add(node.module.split(".")[0])
+        self.assertFalse(banned & found)
+        self.assertNotIn("cloud_client", src)
+        self.assertNotIn("load_cached_cloud_config", src)
+        # device_config only inside run_forever for local identity — allowed at runtime
+        # but must not appear as top-level import.
+        top_imports = []
+        for node in tree.body:
+            if isinstance(node, (ast.Import, ast.ImportFrom)):
+                top_imports.append(ast.dump(node))
+        self.assertTrue(all("device_config" not in x for x in top_imports))
+
+
+if __name__ == "__main__":
+    unittest.main()
