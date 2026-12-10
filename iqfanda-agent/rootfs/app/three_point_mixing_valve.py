@@ -25,6 +25,60 @@ from mixing_valve_position import PositionPaths, ValvePositionStore
 KIND = "three_point_mixing_valve"
 CONTROL_LOCUS = "agent_local_only"
 ACTUATION_MODE = "open_close_relays"
+CURVE_POINTS = tuple(range(-20, 21, 5))
+TEMP_MODES = ("constant", "equithermal")
+OUTDOOR_CACHE_MAX_AGE_S = 35 * 60
+# Cloud bridge may carry metadata beyond the 4 core setpoint keys.
+CLOUD_SETPOINT_OPTIONAL = {
+    "control_locus",
+    "cloud_target_supply_c",
+    "temperature_mode",
+    "curve",
+    "constant_target_c",
+    "outdoor_c",
+    "outdoor_utc",
+}
+
+
+def _finite_temp(value, lo, hi):
+    try:
+        n = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(n) or not lo <= n <= hi:
+        return None
+    return n
+
+
+def interpolate_curve(curve: Mapping, outdoor_c: float) -> float | None:
+    """Linear interpolate floor target from outdoor °C on fixed -20..+20 / 5 °C knots."""
+    if not isinstance(curve, Mapping):
+        return None
+    x = min(20.0, max(-20.0, float(outdoor_c)))
+    lows = [t for t in CURVE_POINTS if t <= x]
+    highs = [t for t in CURVE_POINTS if t >= x]
+    if not lows or not highs:
+        return None
+    low = max(lows)
+    high = min(highs)
+    y0 = _finite_temp(curve.get(str(low)), 5, 50)
+    y1 = _finite_temp(curve.get(str(high)), 5, 50)
+    if y0 is None or y1 is None:
+        return None
+    if low == high:
+        return float(y0)
+    return round(y0 + (y1 - y0) * (x - low) / (high - low), 1)
+
+
+def valid_curve(curve) -> bool:
+    if not isinstance(curve, Mapping):
+        return False
+    if set(str(p) for p in CURVE_POINTS) != set(curve.keys()):
+        return False
+    for point in CURVE_POINTS:
+        if _finite_temp(curve.get(str(point)), 20, 45) is None:
+            return False
+    return True
 
 
 @dataclass(frozen=True)
@@ -51,6 +105,11 @@ class MixingValveProfile:
     close_entity: str = ""
     pump_entity: str = ""
     supply_sensor: str = ""
+    outdoor_entities: Tuple[str, ...] = (
+        "weather.home",
+        "weather.forecast_home",
+        "sensor.outdoor_temperature",
+    )
     source_component_id: str = "buffer"
     pulse_seconds_near: float = 1.5
     pulse_seconds_mid: float = 2.5
@@ -175,6 +234,16 @@ class MixingValve:
         copy = dict(data)
         # kind is optional for legacy 00013 configs written before this module.
         copy.pop("kind", None)
+        mode = copy.pop("temperature_mode", "constant")
+        curve = copy.pop("curve", None)
+        copy.pop("outdoor_cache_c", None)
+        copy.pop("outdoor_cache_utc", None)
+        if mode not in TEMP_MODES:
+            return False
+        if mode == "equithermal" and not valid_curve(curve):
+            return False
+        if mode == "constant" and curve is not None and not valid_curve(curve):
+            return False
         copy["target_c"] = p.default_target_c
         pulse = copy.get("pulse_seconds")
         pause = copy.get("pause_seconds")
@@ -188,19 +257,99 @@ class MixingValve:
     def is_armed(self, identity: dict) -> bool:
         return self._valid_config(self._load(self.paths.config), identity)
 
-    def _local_target(self, identity: dict) -> float:
+    def _read_outdoor_entity(self, read, entity_id: str):
+        try:
+            obj = read(entity_id)
+        except Exception:
+            return None
+        if not isinstance(obj, dict):
+            return None
+        if str(entity_id).startswith("weather."):
+            attrs = obj.get("attributes") if isinstance(obj.get("attributes"), dict) else {}
+            raw = attrs.get("temperature")
+        else:
+            raw = obj.get("state")
+        value = _finite_temp(raw, -60, 60)
+        if value is None:
+            return None
+        stamp_raw = obj.get("last_reported") or obj.get("last_updated")
+        age = None
+        if stamp_raw:
+            try:
+                stamp = datetime.fromisoformat(str(stamp_raw).replace("Z", "+00:00"))
+                if stamp.tzinfo is not None:
+                    age = (datetime.now(timezone.utc) - stamp).total_seconds()
+            except (TypeError, ValueError, OverflowError):
+                age = None
+        if age is not None and (age < -30 or age > OUTDOOR_CACHE_MAX_AGE_S):
+            return None
+        return value
+
+    def _outdoor(self, config: dict, read) -> tuple[float | None, str | None]:
+        if read is not None:
+            for entity in self.profile.outdoor_entities:
+                value = self._read_outdoor_entity(read, entity)
+                if value is not None:
+                    return value, "ha_entity:" + entity
+        cache = _finite_temp(config.get("outdoor_cache_c"), -60, 60)
+        stamp_raw = config.get("outdoor_cache_utc")
+        if cache is None or not isinstance(stamp_raw, str):
+            return None, "outdoor_unavailable"
+        try:
+            stamp = datetime.fromisoformat(stamp_raw.replace("Z", "+00:00"))
+            age = (datetime.now(timezone.utc) - stamp).total_seconds()
+        except (TypeError, ValueError, OverflowError):
+            return None, "outdoor_cache_invalid"
+        if stamp.tzinfo is None or age < -30 or age > OUTDOOR_CACHE_MAX_AGE_S:
+            return None, "outdoor_cache_stale"
+        return cache, "cloud_cache"
+
+    def _effective_target(
+        self, identity: dict, read=None
+    ) -> tuple[float | None, dict]:
+        """Resolve constant or equithermal target; None → cycle must hold."""
+        p = self.profile
         config = self._load(self.paths.config)
         self.require(self._valid_config(config, identity), "not_armed")
-        return float(config["target_c"])
+        mode = config.get("temperature_mode") or "constant"
+        constant = float(config["target_c"])
+        meta = {
+            "temperature_mode": mode,
+            "constant_target_c": constant,
+            "outdoor_c": None,
+            "outdoor_source": None,
+            "target_source": "constant",
+        }
+        if mode != "equithermal":
+            return constant, meta
+        outdoor, source = self._outdoor(config, read)
+        meta["outdoor_c"] = outdoor
+        meta["outdoor_source"] = source
+        if outdoor is None:
+            return None, meta
+        raw = interpolate_curve(config.get("curve") or {}, outdoor)
+        if raw is None:
+            meta["target_source"] = "curve_incomplete"
+            return None, meta
+        clamped = max(p.target_min_c, min(p.target_max_c, float(raw)))
+        # Soft agent band used by cloud bridge (20–42).
+        clamped = max(20.0, min(42.0, clamped))
+        meta["target_source"] = "equithermal_curve"
+        meta["curve_raw_c"] = raw
+        return round(clamped, 1), meta
+
+    def _local_target(self, identity: dict, read=None) -> float:
+        target, meta = self._effective_target(identity, read=read)
+        if target is None:
+            raise LocalSafetyStop("outdoor_unavailable_or_curve_incomplete")
+        return float(target)
 
     def _status(self, kind: str, **data) -> None:
         p = self.profile
         config = self._load(self.paths.config)
-        target = (
-            float(config["target_c"])
-            if self._valid_config(config, {"device_uuid": p.device_uuid})
-            else p.default_target_c
-        )
+        armed = self._valid_config(config, {"device_uuid": p.device_uuid})
+        target = float(config["target_c"]) if armed else p.default_target_c
+        mode = (config.get("temperature_mode") if armed else None) or "constant"
         pos = self.position_store().telemetry()
         payload = {
             "mode": "local_ha_only",
@@ -210,6 +359,7 @@ class MixingValve:
             "pulse_seconds": p.pulse_seconds,
             "pause_seconds": p.pause_seconds,
             "target_c": target,
+            "temperature_mode": mode,
             **pos,
             **data,
         }
@@ -425,7 +575,20 @@ class MixingValve:
         self, *, identity: dict, read, registry, devices, switch, wait=time.sleep
     ) -> dict:
         p = self.profile
-        target = self._local_target(identity)
+        target, target_meta = self._effective_target(identity, read=read)
+        if target is None:
+            store = self.position_store()
+            store.note_hold_in_band(False)
+            self._status(
+                "hold",
+                reason="outdoor_unavailable_or_curve_incomplete",
+                **{k: v for k, v in target_meta.items() if v is not None},
+            )
+            return {
+                "action": "hold_outdoor_unavailable",
+                **target_meta,
+                **store.telemetry(),
+            }
         self._confirm_hardware(registry, devices)
         self.require(self._off_verified(read), "relays_not_both_off")
         temp, age, reported_epoch = self._supply(read)
@@ -436,6 +599,8 @@ class MixingValve:
                 "action": "hold_pump_off",
                 "temperature_c": temp,
                 "sensor_age_seconds": age,
+                "target_c": target,
+                **target_meta,
                 **store.telemetry(),
             }
         delta = temp - target
@@ -445,6 +610,8 @@ class MixingValve:
                 "action": "hold_in_band",
                 "temperature_c": temp,
                 "sensor_age_seconds": age,
+                "target_c": target,
+                **target_meta,
                 **store.telemetry(),
             }
         store.note_hold_in_band(False)
@@ -453,7 +620,9 @@ class MixingValve:
                 "action": "hold_sensor_too_old_for_pulse",
                 "temperature_c": temp,
                 "sensor_age_seconds": age,
+                "target_c": target,
                 "max_pulse_sample_age_s": p.max_sample_age_for_pulse_seconds,
+                **target_meta,
             }
         direction = "close" if delta > 0 else "open"
         on_seconds = self.pulse_seconds_for_error(abs(delta))
@@ -514,6 +683,8 @@ class MixingValve:
             "seconds": on_seconds,
             "completed_pulses_on_sample": new_count,
             "max_pulses_per_report": p.max_pulses_per_reading,
+            "target_c": target,
+            **target_meta,
             **self.position_store().telemetry(),
         }
 
@@ -531,51 +702,104 @@ class MixingValve:
             )
 
     def set_local_target(self, *, identity: dict, payload: dict, read=None) -> dict:
-        """One-off configuration transport. NO relay command, NO cloud control loop."""
+        """One-off configuration transport. NO relay command, NO cloud control loop.
+
+        Accepts either:
+        - legacy CAS: {serial, old_target_c, target_c, mode}
+        - cloud bridge: {serial, target_c, mode, source=cloud_floor_mixing_v1, …}
+          optional temperature_mode/curve/outdoor cache; ignores known metadata keys
+          (uses current disk target as old; still requires armed + both OFF)
+        """
         p = self.profile
         self.require(identity.get("device_uuid") == p.device_uuid, "wrong_device")
-        self.require(
-            isinstance(payload, dict)
-            and set(payload) == {"serial", "old_target_c", "target_c", "mode"},
-            "target_payload_invalid",
+        self.require(isinstance(payload, dict), "target_payload_invalid")
+        keys = set(payload)
+        cloud_bridge = (
+            {"serial", "target_c", "mode", "source"} <= keys
+            and keys <= ({"serial", "target_c", "mode", "source"} | CLOUD_SETPOINT_OPTIONAL)
+            and payload.get("source") == "cloud_floor_mixing_v1"
         )
+        legacy = keys == {"serial", "old_target_c", "target_c", "mode"}
+        self.require(cloud_bridge or legacy, "target_payload_invalid")
         self.require(
             payload["serial"] == p.serial and payload["mode"] == p.setpoint_mode,
             "target_scope_invalid",
         )
         self.require(self._valid_target(payload["target_c"]), "target_value_invalid")
-        self.require(self._valid_target(payload["old_target_c"]), "previous_target_invalid")
+        temp_mode = payload.get("temperature_mode", "constant")
+        if temp_mode is None:
+            temp_mode = "constant"
+        self.require(temp_mode in TEMP_MODES, "temperature_mode_invalid")
+        curve = payload.get("curve")
+        if temp_mode == "equithermal":
+            self.require(valid_curve(curve), "curve_invalid")
+        elif curve is not None:
+            self.require(valid_curve(curve), "curve_invalid")
+        outdoor_cache = _finite_temp(payload.get("outdoor_c"), -60, 60)
+        outdoor_utc = payload.get("outdoor_utc")
+        if outdoor_cache is not None:
+            self.require(isinstance(outdoor_utc, str) and outdoor_utc.strip(), "outdoor_utc_required")
         if read is None:
             read, *_ = self._ha()
         with self.lock:
             config = self._load(self.paths.config)
             self.require(self._valid_config(config, identity), "not_armed")
             current = float(config["target_c"])
-            self.require(
-                current == float(payload["old_target_c"]), "target_revision_mismatch"
-            )
+            if legacy:
+                self.require(
+                    self._valid_target(payload["old_target_c"]), "previous_target_invalid"
+                )
+                self.require(
+                    current == float(payload["old_target_c"]), "target_revision_mismatch"
+                )
             self.require(self._off_verified(read), "setpoint_relays_not_both_off")
-            if current != float(payload["target_c"]):
-                config["target_c"] = float(payload["target_c"])
+            new_target = float(payload["target_c"])
+            changed = (
+                current != new_target
+                or config.get("temperature_mode", "constant") != temp_mode
+                or (curve is not None and config.get("curve") != curve)
+                or outdoor_cache is not None
+            )
+            if changed:
+                config["target_c"] = new_target
+                config["temperature_mode"] = temp_mode
+                if curve is not None:
+                    config["curve"] = {str(k): int(curve[str(k)]) for k in CURVE_POINTS}
+                elif temp_mode == "constant":
+                    config.pop("curve", None)
+                if outdoor_cache is not None:
+                    config["outdoor_cache_c"] = float(outdoor_cache)
+                    config["outdoor_cache_utc"] = str(outdoor_utc)
                 # Preserve legacy shape: add kind only if already present / new installs.
                 if "kind" not in config:
                     config["kind"] = KIND
+                self.require(self._valid_config(config, identity), "setpoint_config_invalid")
                 self._atomic(self.paths.config, config)
+            effective, meta = self._effective_target(identity, read=read)
             previous = self._load(self.paths.status)
+            status_extra = {
+                "target_c": effective if effective is not None else new_target,
+                "temperature_mode": temp_mode,
+                "updated_utc": datetime.now(timezone.utc).isoformat(),
+            }
+            if meta.get("outdoor_c") is not None:
+                status_extra["outdoor_c"] = meta["outdoor_c"]
             if previous.get("status") == "locked":
-                previous.update(
-                    {
-                        "target_c": float(payload["target_c"]),
-                        "updated_utc": datetime.now(timezone.utc).isoformat(),
-                    }
-                )
+                previous.update(status_extra)
                 self._atomic(self.paths.status, previous)
             else:
-                self._status("hold", reason="local_setpoint_updated_wait_owon")
+                self._status(
+                    "hold",
+                    reason="local_setpoint_updated_wait_owon",
+                    **{k: v for k, v in status_extra.items() if k != "updated_utc"},
+                )
             return {
                 "action": "local_setpoint_saved",
-                "target_c": float(payload["target_c"]),
+                "target_c": new_target,
+                "effective_target_c": effective,
                 "old_target_c": current,
+                "temperature_mode": temp_mode,
+                "source": "cloud_floor_mixing_v1" if cloud_bridge else "local_cas",
                 "actuation": False,
                 "runtime": "local_ha_only",
                 "kind": KIND,

@@ -217,6 +217,25 @@ class LocalMixerTests(unittest.TestCase):
         self.assertNotIn((m.CLOSE,True),rig.writes)
         self.assertEqual(m._load(m.CONFIG_PATH)["target_c"],38)
         self.assertEqual(m._load(m.STATUS_PATH)["target_c"],38)
+    def test_cloud_bridge_setpoint_without_old_target(self):
+        """Portal Speciální Save uses source=cloud_floor_mixing_v1 (no CAS old)."""
+        rig=self.activate(Rig(temp=29.9))
+        out=m.set_local_target(
+            identity={"device_uuid":m.UUID},
+            payload={
+                "serial":m.SERIAL,
+                "mode":"local_setpoint_only",
+                "target_c":38.0,
+                "source":"cloud_floor_mixing_v1",
+            },
+            read=rig.read,
+        )
+        self.assertEqual(out["action"],"local_setpoint_saved")
+        self.assertEqual(out["source"],"cloud_floor_mixing_v1")
+        self.assertEqual(out["old_target_c"],30.0)
+        self.assertFalse(out["actuation"])
+        self.assertEqual(rig.writes,[])
+        self.assertEqual(m.cycle(**rig.kwargs())["action"],"open")
     def test_portal_value_cannot_change_target_without_config_command(self):
         rig=self.activate(Rig(temp=29.9))
         self.assertEqual(m._local_target({"device_uuid":m.UUID}),30)

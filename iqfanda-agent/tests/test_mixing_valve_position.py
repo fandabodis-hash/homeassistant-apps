@@ -70,11 +70,16 @@ class PositionStoreTests(unittest.TestCase):
             calibration_seconds=150.0,
         )
         self.assertTrue(store2.read_calibration()["active"])
-        store2.finish_calibration()
+        store2.mark_calibration_running()
+        finished = store2.finish_calibration()
         data = store2.read()
         self.assertEqual(data["position_percent"], 0.0)
         self.assertTrue(data["calibrated"])
+        self.assertEqual(finished.get("last_calibrate_duration_s"), 150.0)
+        self.assertEqual(data.get("stroke_seconds"), 120.0)
         self.assertFalse(store2.read_calibration().get("active"))
+        tel = store2.telemetry()
+        self.assertEqual(tel.get("last_calibrate_duration_s"), 150.0)
 
     def test_auto_calibrate_gate(self):
         self.store.snap_closed()

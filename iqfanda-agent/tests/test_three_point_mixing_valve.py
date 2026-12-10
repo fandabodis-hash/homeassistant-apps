@@ -209,6 +209,120 @@ class GenericValveBehaviourTests(unittest.TestCase):
         self.assertEqual(rig.writes.count((self.profile.open_entity, True)), 1)
 
 
+
+
+class EquithermalCurveTests(unittest.TestCase):
+    """CONSTANT vs EQUITHERMAL local target from outdoor + curve (safe clamp)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.profile = tp.PROFILE_00013
+        self.valve = _valve(self.profile, self.tmp.name)
+        self.curve = {str(p): v for p, v in (
+            (-20, 40), (-15, 38), (-10, 36), (-5, 34), (0, 32),
+            (5, 30), (10, 28), (15, 26), (20, 24),
+        )}
+
+    def _arm(self, outdoor=None):
+        rig = Rig(self.profile, temp=36.8)
+        if outdoor is not None:
+            base_read = rig.read
+            def read(e):
+                if e == "weather.home":
+                    return {
+                        "state": "cloudy",
+                        "attributes": {"temperature": outdoor},
+                        "last_updated": datetime.now(timezone.utc).isoformat(),
+                    }
+                return base_read(e)
+            rig.read = read
+        self.valve.enable(
+            identity={"device_uuid": self.profile.device_uuid},
+            payload={
+                "serial": self.profile.serial,
+                "mode": "local_ha_only_v1",
+                "target_c": 30.0,
+                "pulse_seconds": self.profile.pulse_seconds,
+                "pause_seconds": self.profile.pause_seconds,
+            },
+            read=rig.read,
+            registry=rig.registry,
+            devices=rig.devices,
+        )
+        return rig
+
+    def test_interpolate_midpoint(self):
+        self.assertEqual(tp.interpolate_curve(self.curve, -2.5), 33.0)
+        self.assertEqual(tp.interpolate_curve(self.curve, 0), 32.0)
+        self.assertEqual(tp.interpolate_curve(self.curve, -25), 40.0)  # clamp outdoor knot
+
+    def test_equithermal_cloud_bridge_and_cycle_open(self):
+        rig = self._arm(outdoor=-10)
+        out = self.valve.set_local_target(
+            identity={"device_uuid": self.profile.device_uuid},
+            payload={
+                "serial": self.profile.serial,
+                "mode": "local_setpoint_only",
+                "target_c": 30.0,
+                "source": "cloud_floor_mixing_v1",
+                "temperature_mode": "equithermal",
+                "curve": self.curve,
+                "control_locus": "agent_local_only",
+                "cloud_target_supply_c": 30,
+                "outdoor_c": -10.0,
+                "outdoor_utc": datetime.now(timezone.utc).isoformat(),
+            },
+            read=rig.read,
+        )
+        self.assertEqual(out["temperature_mode"], "equithermal")
+        self.assertEqual(out["effective_target_c"], 36.0)
+        self.assertFalse(out["actuation"])
+        # Supply 29 < equithermal 36 → open
+        rig.temp = 29.0
+        report = self.valve.cycle(**rig.kwargs())
+        self.assertEqual(report["action"], "open")
+        self.assertEqual(report["target_c"], 36.0)
+        self.assertEqual(report["temperature_mode"], "equithermal")
+        self.assertIn((self.profile.open_entity, True), rig.writes)
+
+    def test_equithermal_holds_without_outdoor(self):
+        rig = self._arm(outdoor=None)
+        self.valve.set_local_target(
+            identity={"device_uuid": self.profile.device_uuid},
+            payload={
+                "serial": self.profile.serial,
+                "mode": "local_setpoint_only",
+                "target_c": 30.0,
+                "source": "cloud_floor_mixing_v1",
+                "temperature_mode": "equithermal",
+                "curve": self.curve,
+            },
+            read=rig.read,
+        )
+        report = self.valve.cycle(**rig.kwargs())
+        self.assertEqual(report["action"], "hold_outdoor_unavailable")
+        self.assertEqual(rig.writes, [])
+
+    def test_equithermal_clamps_to_agent_band(self):
+        # Curve point would request 45; agent clamps to 42.
+        hot = {str(p): 45 for p in tp.CURVE_POINTS}
+        rig = self._arm(outdoor=-20)
+        out = self.valve.set_local_target(
+            identity={"device_uuid": self.profile.device_uuid},
+            payload={
+                "serial": self.profile.serial,
+                "mode": "local_setpoint_only",
+                "target_c": 35.0,
+                "source": "cloud_floor_mixing_v1",
+                "temperature_mode": "equithermal",
+                "curve": hot,
+            },
+            read=rig.read,
+        )
+        self.assertEqual(out["effective_target_c"], 42.0)
+
+
 class Migration00013ParityTests(unittest.TestCase):
     """Shadow: generic PROFILE_00013 must match f47 facade decisions."""
 
