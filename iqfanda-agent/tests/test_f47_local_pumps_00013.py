@@ -1,0 +1,435 @@
+"""F47 R87 local: 1:1 decision parity + offline ownership tests for 00013 pumps."""
+from __future__ import annotations
+
+import ast
+import tempfile
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from unittest.mock import patch
+from zoneinfo import ZoneInfo
+
+import f47_local_pumps_00013 as p
+
+PRAGUE = ZoneInfo("Europe/Prague")
+
+
+def week_all_comfort():
+    return [["comfort"] * 24 for _ in range(7)]
+
+
+def house_cfg(**kw):
+    base = {
+        "configured": True,
+        "mode": "constant",
+        "constant_target_c": 21.0,
+        "comfort_target_c": 21.0,
+        "setback_target_c": 18.0,
+        "hysteresis_c": 0.2,
+        "weekly_schedule": week_all_comfort(),
+    }
+    base.update(kw)
+    return base
+
+
+def fire_cfg(on_c=55.0, off_c=45.0):
+    return {"on_c": on_c, "off_c": off_c}
+
+
+class Rig:
+    def __init__(self, room=20.0, fire=40.0, floor=30.0, age=3):
+        self.age = age
+        self.reported = datetime.now(timezone.utc) - timedelta(seconds=age)
+        self.values = {
+            p.ROOM_SENSOR: room,
+            p.FIRE_SENSOR: fire,
+            p.FLOOR_SENSOR: floor,
+        }
+        self.states = {p.FLOOR_PUMP: "off", p.FIRE_PUMP: "off"}
+        self.writes = []
+
+    def read(self, e):
+        if e in self.values:
+            return {
+                "state": str(self.values[e]),
+                "last_reported": self.reported.isoformat(),
+            }
+        return {"state": self.states[e]}
+
+    def registry(self, e):
+        return p.REGISTRY
+
+    def devices(self):
+        return [{
+            "ieee": p.IEEE,
+            "model": "MINI-ZB2GS",
+            "manufacturer": "SONOFF",
+            "signature": {
+                "endpoints": {
+                    "1": {"input_clusters": [6]},
+                    "2": {"input_clusters": [6]},
+                }
+            },
+        }]
+
+    def switch(self, *, entity_id, desired_on):
+        self.writes.append((entity_id, desired_on))
+        self.states[entity_id] = "on" if desired_on else "off"
+
+
+class R87DecisionParity(unittest.TestCase):
+    """11 documented-style scenarios matching VPS R87 wants[] contract."""
+
+    def decide(self, **kw):
+        defaults = dict(
+            room_c=20.0, room_ok=True, fire_c=40.0, fire_ok=True,
+            floor_c=30.0, floor_ok=True, house=house_cfg(),
+            fireplace=fire_cfg(), heating_allowed=True,
+            floor_hot_limit_c=45.0, previous_house_demand=None,
+            previous_fire_on=None,
+        )
+        defaults.update(kw)
+        return p.decide_r87(**defaults)
+
+    def test_01_cold_room_demands_floor_only(self):
+        d = self.decide(room_c=18.0, fire_c=30.0)
+        self.assertTrue(d["house_demand"])
+        self.assertFalse(d["fire_demand"])
+        self.assertTrue(d["floor_pump"])
+        self.assertFalse(d["fire_pump"])
+
+    def test_02_warm_room_idle(self):
+        d = self.decide(room_c=22.0, fire_c=30.0)
+        self.assertFalse(d["house_demand"])
+        self.assertFalse(d["floor_pump"])
+        self.assertFalse(d["fire_pump"])
+
+    def test_03_house_hysteresis_holds_previous_on(self):
+        d = self.decide(room_c=20.9, previous_house_demand=True)  # target 21, band
+        self.assertTrue(d["house_demand"])
+        self.assertEqual(d["house_reason"], "house_hysteresis_hold")
+
+    def test_04_house_hysteresis_holds_previous_off(self):
+        d = self.decide(room_c=20.9, previous_house_demand=False)
+        self.assertFalse(d["house_demand"])
+
+    def test_05_fireplace_on_at_threshold_dumps_to_floor(self):
+        d = self.decide(room_c=22.0, fire_c=55.0)
+        self.assertTrue(d["fire_pump"])
+        self.assertTrue(d["fire_demand"])
+        self.assertTrue(d["floor_pump"])  # OR heat dump even if house satisfied
+
+    def test_06_fireplace_off_at_off_threshold(self):
+        d = self.decide(room_c=22.0, fire_c=45.0, previous_fire_on=True)
+        self.assertFalse(d["fire_pump"])
+        self.assertFalse(d["fire_demand"])
+        self.assertFalse(d["floor_pump"])
+
+    def test_07_fireplace_hysteresis_hold_between(self):
+        d = self.decide(room_c=22.0, fire_c=50.0, previous_fire_on=True)
+        self.assertTrue(d["fire_pump"])
+        self.assertEqual(d["fire_reason"], "fire_hysteresis_hold")
+        self.assertTrue(d["floor_pump"])
+
+    def test_08_floor_hot_blocks_even_with_fire_dump(self):
+        d = self.decide(room_c=18.0, fire_c=60.0, floor_c=45.0)
+        self.assertTrue(d["floor_hot_limit"])
+        self.assertFalse(d["floor_pump"])
+        self.assertTrue(d["fire_pump"])  # fireplace still protected
+
+    def test_09_missing_floor_sensor_no_floor_command(self):
+        d = self.decide(floor_c=None, floor_ok=False, room_c=18.0, fire_c=60.0)
+        self.assertIsNone(d["floor_pump"])
+        self.assertTrue(d["fire_pump"])
+
+    def test_10_missing_fire_sensor_holds_fire_pump(self):
+        d = self.decide(fire_c=None, fire_ok=False, room_c=18.0)
+        self.assertIsNone(d["fire_pump"])
+        self.assertIsNone(d["fire_demand"])
+        self.assertTrue(d["floor_pump"])  # house demand alone
+
+    def test_11_r95_snapshot_no_demand(self):
+        # Live R95: room 18.9 / target 17 / hyst 0.2 → house_demand false
+        d = self.decide(
+            room_c=18.9, fire_c=19.8, floor_c=30.0,
+            house=house_cfg(constant_target_c=17.0),
+            previous_house_demand=False, previous_fire_on=False,
+        )
+        self.assertFalse(d["house_demand"])
+        self.assertFalse(d["fire_demand"])
+        self.assertFalse(d["floor_pump"])
+        self.assertFalse(d["fire_pump"])
+        self.assertFalse(d["floor_hot_limit"])
+        self.assertTrue(d["heating_allowed"])
+
+    def test_heating_allowed_false_blocks_floor(self):
+        d = self.decide(room_c=18.0, fire_c=60.0, heating_allowed=False)
+        self.assertFalse(d["floor_pump"])
+        self.assertTrue(d["fire_pump"])
+
+
+class LocalPumpsRuntime(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        root = Path(self.tmp.name)
+        self.patches = [
+            patch.object(p, "CONFIG_PATH", root / "cfg.json"),
+            patch.object(p, "STATUS_PATH", root / "status.json"),
+            patch.object(p, "STATE_PATH", root / "state.json"),
+        ]
+        for item in self.patches:
+            item.start()
+            self.addCleanup(item.stop)
+
+    def payload(self, **kw):
+        body = {
+            "serial": p.SERIAL,
+            "mode": "local_r87_ha_only_v1",
+            "handoff": "vps_r87_stopped",
+            "heating_allowed": True,
+            "house": house_cfg(),
+            "fireplace": fire_cfg(),
+        }
+        body.update(kw)
+        return body
+
+    def arm(self, rig=None):
+        rig = rig or Rig()
+        return p.enable(
+            identity={"device_uuid": p.UUID},
+            payload=self.payload(),
+            read=rig.read, registry=rig.registry, devices=rig.devices,
+        ), rig
+
+    def test_enable_requires_vps_stopped_handoff(self):
+        rig = Rig()
+        with self.assertRaises(p.LocalSafetyStop) as caught:
+            p.enable(
+                identity={"device_uuid": p.UUID},
+                payload=self.payload(handoff="still_running"),
+                read=rig.read, registry=rig.registry, devices=rig.devices,
+            )
+        self.assertEqual(str(caught.exception), "vps_r87_still_active")
+        self.assertFalse(p.CONFIG_PATH.exists())
+
+    def test_enable_is_read_only(self):
+        result, rig = self.arm()
+        self.assertEqual(result["actuation"], False)
+        self.assertEqual(rig.writes, [])
+        self.assertTrue(p.is_armed({"device_uuid": p.UUID}))
+        self.assertTrue(p.owns_outputs({"device_uuid": p.UUID}))
+
+    def test_cycle_turns_on_fire_and_floor_for_hot_fireplace(self):
+        _, rig = self.arm(Rig(room=22.0, fire=56.0, floor=30.0))
+        report = p.cycle(
+            identity={"device_uuid": p.UUID},
+            read=rig.read, registry=rig.registry, devices=rig.devices,
+            switch=rig.switch,
+        )
+        self.assertIn((p.FIRE_PUMP, True), rig.writes)
+        self.assertIn((p.FLOOR_PUMP, True), rig.writes)
+        self.assertTrue(report["decision"]["fire_pump"])
+        self.assertTrue(report["decision"]["floor_pump"])
+
+    def test_floor_hot_turns_floor_off_keeps_fire(self):
+        _, rig = self.arm(Rig(room=18.0, fire=60.0, floor=46.0))
+        rig.states[p.FLOOR_PUMP] = "on"
+        rig.states[p.FIRE_PUMP] = "off"
+        report = p.cycle(
+            identity={"device_uuid": p.UUID},
+            read=rig.read, registry=rig.registry, devices=rig.devices,
+            switch=rig.switch,
+        )
+        self.assertIn((p.FLOOR_PUMP, False), rig.writes)
+        self.assertIn((p.FIRE_PUMP, True), rig.writes)
+        self.assertFalse(report["decision"]["floor_pump"])
+
+    def test_program_sync_updates_thresholds_on_disk(self):
+        self.arm()
+        p.update_program(
+            identity={"device_uuid": p.UUID},
+            payload={
+                "serial": p.SERIAL,
+                "mode": "local_r87_program_sync",
+                "heating_allowed": True,
+                "house": house_cfg(constant_target_c=19.0),
+                "fireplace": fire_cfg(on_c=58.0, off_c=48.0),
+            },
+        )
+        cfg = p._load(p.CONFIG_PATH)
+        self.assertEqual(cfg["fireplace"]["on_c"], 58.0)
+        self.assertEqual(cfg["house"]["constant_target_c"], 19.0)
+
+
+class OfflineAndOwnership(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        root = Path(self.tmp.name)
+        for path_name, attr in (
+            (root / "cfg.json", "CONFIG_PATH"),
+            (root / "status.json", "STATUS_PATH"),
+            (root / "state.json", "STATE_PATH"),
+        ):
+            patcher = patch.object(p, attr, path_name)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def arm(self, rig):
+        p.enable(
+            identity={"device_uuid": p.UUID},
+            payload={
+                "serial": p.SERIAL,
+                "mode": "local_r87_ha_only_v1",
+                "handoff": "vps_r87_stopped",
+                "heating_allowed": True,
+                "house": house_cfg(constant_target_c=21.0),
+                "fireplace": fire_cfg(55.0, 45.0),
+            },
+            read=rig.read, registry=rig.registry, devices=rig.devices,
+        )
+
+    def test_source_has_no_cloud_imports(self):
+        src = Path(p.__file__).read_text(encoding="utf-8")
+        tree = ast.parse(src)
+        found = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    found.add(alias.name.split(".")[0])
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                found.add(node.module.split(".")[0])
+                found.add(node.module)
+        banned = {
+            "requests", "urllib", "http.client", "aiohttp",
+            "cloud_client", "host.cloud_client",
+        }
+        self.assertFalse(banned & found)
+        self.assertNotIn("cloud_client", src)
+        self.assertNotIn("load_cached_cloud_config", src)
+
+    def test_restart_offline_uses_disk_state(self):
+        rig = Rig(room=18.0, fire=56.0, floor=28.0)
+        self.arm(rig)
+        # Simulate Agent restart: only disk remains; cycle without cloud.
+        self.assertTrue(p.is_armed({"device_uuid": p.UUID}))
+        report = p.cycle(
+            identity={"device_uuid": p.UUID},
+            read=rig.read, registry=rig.registry, devices=rig.devices,
+            switch=rig.switch,
+        )
+        self.assertTrue(report["decision"]["fire_pump"])
+        self.assertTrue(report["decision"]["floor_pump"])
+
+    def test_internet_outage_while_fireplace_hot_keeps_protecting(self):
+        rig = Rig(room=22.0, fire=58.0, floor=32.0)
+        self.arm(rig)
+        # Rising fire during "offline" — local loop must keep dumping heat.
+        for temp in (58.0, 62.0, 70.0):
+            rig.values[p.FIRE_SENSOR] = temp
+            rig.writes.clear()
+            report = p.cycle(
+                identity={"device_uuid": p.UUID},
+                read=rig.read, registry=rig.registry, devices=rig.devices,
+                switch=rig.switch,
+            )
+            self.assertTrue(report["decision"]["fire_pump"])
+            self.assertTrue(report["decision"]["floor_pump"])
+
+    def test_return_internet_program_sync_no_dual_actuation(self):
+        rig = Rig(room=22.0, fire=40.0, floor=30.0)
+        self.arm(rig)
+        # Internet returns: only program sync (disk), no relay from sync.
+        before = list(rig.writes)
+        p.update_program(
+            identity={"device_uuid": p.UUID},
+            payload={
+                "serial": p.SERIAL,
+                "mode": "local_r87_program_sync",
+                "heating_allowed": True,
+                "house": house_cfg(constant_target_c=20.0),
+                "fireplace": fire_cfg(54.0, 44.0),
+            },
+        )
+        self.assertEqual(rig.writes, before)
+        self.assertTrue(p.owns_outputs({"device_uuid": p.UUID}))
+
+    def test_vps_commands_refused_marker_in_status(self):
+        self.arm(Rig())
+        status = p._load(p.STATUS_PATH)
+        self.assertTrue(status.get("cloud_commands_refused"))
+        self.assertEqual(status.get("owner"), "local_agent_r87")
+
+
+class OfflineReplayFireplaceBurn(unittest.TestCase):
+    """Replay: fireplace heats → dump → cool; compare local vs VPS decide()."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        root = Path(self.tmp.name)
+        for path_name, attr in (
+            (root / "cfg.json", "CONFIG_PATH"),
+            (root / "status.json", "STATUS_PATH"),
+            (root / "state.json", "STATE_PATH"),
+        ):
+            patcher = patch.object(p, attr, path_name)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_replay_matches_pure_vps_decisions(self):
+        rig = Rig(room=22.0, fire=40.0, floor=28.0)
+        p.enable(
+            identity={"device_uuid": p.UUID},
+            payload={
+                "serial": p.SERIAL,
+                "mode": "local_r87_ha_only_v1",
+                "handoff": "vps_r87_stopped",
+                "heating_allowed": True,
+                "house": house_cfg(constant_target_c=21.0),
+                "fireplace": fire_cfg(55.0, 45.0),
+            },
+            read=rig.read, registry=rig.registry, devices=rig.devices,
+        )
+        timeline = [
+            # t, fire, floor, room
+            (0, 40.0, 28.0, 22.0),
+            (1, 50.0, 29.0, 22.0),  # hysteresis unknown → hold fire
+            (2, 55.0, 30.0, 22.0),  # ON fire + floor dump
+            (3, 60.0, 34.0, 22.0),
+            (4, 58.0, 45.0, 22.0),  # floor hot → floor OFF, fire stays
+            (5, 50.0, 40.0, 22.0),  # fire hold ON, floor dump resumes
+            (6, 45.0, 36.0, 22.0),  # fire OFF
+            (7, 44.0, 34.0, 22.0),
+        ]
+        prev_house = None
+        prev_fire = None
+        for _, fire, floor, room in timeline:
+            rig.values[p.FIRE_SENSOR] = fire
+            rig.values[p.FLOOR_SENSOR] = floor
+            rig.values[p.ROOM_SENSOR] = room
+            expected = p.decide_r87(
+                room_c=room, room_ok=True, fire_c=fire, fire_ok=True,
+                floor_c=floor, floor_ok=True, house=house_cfg(),
+                fireplace=fire_cfg(), heating_allowed=True,
+                floor_hot_limit_c=45.0, previous_house_demand=prev_house,
+                previous_fire_on=prev_fire,
+            )
+            report = p.cycle(
+                identity={"device_uuid": p.UUID},
+                read=rig.read, registry=rig.registry, devices=rig.devices,
+                switch=rig.switch,
+            )
+            got = report["decision"]
+            self.assertEqual(got["fire_pump"], expected["fire_pump"])
+            self.assertEqual(got["floor_pump"], expected["floor_pump"])
+            self.assertEqual(got["house_demand"], expected["house_demand"])
+            self.assertEqual(got["fire_demand"], expected["fire_demand"])
+            prev_house = got["house_demand"]
+            # Physical relay becomes the previous fire state for next step.
+            prev_fire = report["fire_relay"] == "on"
+
+
+if __name__ == "__main__":
+    unittest.main()

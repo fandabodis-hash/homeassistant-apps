@@ -1,4 +1,4 @@
-"""F47 R161: exact-model HA-only three-point mixing mock tests."""
+"""F47 R172: exact-model HA-only mixing — adaptive pulse / 30 s settle."""
 import json
 import tempfile
 import unittest
@@ -52,7 +52,8 @@ class LocalMixerTests(unittest.TestCase):
         rig=rig or Rig()
         m.enable(identity={"device_uuid":m.UUID},
             payload={"serial":m.SERIAL,"mode":"local_ha_only_v1",
-                "target_c":30.0,"pulse_seconds":5.0,"pause_seconds":15.0},
+                "target_c":30.0,"pulse_seconds":m.PULSE_SECONDS,
+                "pause_seconds":m.PAUSE_SECONDS},
             read=rig.read,registry=rig.registry,devices=rig.devices)
         return rig
     def test_enable_is_read_only_and_exact(self):
@@ -61,22 +62,33 @@ class LocalMixerTests(unittest.TestCase):
         self.assertTrue(m.is_armed({"device_uuid":m.UUID}))
         self.assertFalse(m.is_armed({"device_uuid":"00012"}))
         cfg=json.loads(m.CONFIG_PATH.read_text())
-        self.assertEqual(cfg["pulse_seconds"],5)
-        self.assertEqual(cfg["pause_seconds"],15)
+        self.assertEqual(cfg["pulse_seconds"],m.PULSE_SECONDS)
+        self.assertEqual(cfg["pause_seconds"],m.PAUSE_SECONDS)
     def test_existing_3_second_config_works_after_upgrade(self):
         rig=self.activate(Rig(temp=30.4))
         cfg=m._load(m.CONFIG_PATH)
         cfg["pulse_seconds"]=3.0
+        cfg["pause_seconds"]=15.0
         cfg["target_c"]=38.0
         m._atomic(m.CONFIG_PATH,cfg)
         self.assertTrue(m.is_armed({"device_uuid":m.UUID}))
-        self.assertFalse(m.is_armed({"device_uuid":"00012"}))
         result=m.cycle(**rig.kwargs())
         self.assertEqual(result["action"],"open")
-        self.assertEqual(result["seconds"],5.0)
-        self.assertIn(5.0,rig.sleeps)
+        self.assertEqual(result["seconds"],m.PULSE_SECONDS_FAR)
+        self.assertIn(m.PULSE_SECONDS_FAR,rig.sleeps)
         self.assertEqual(m._load(m.CONFIG_PATH)["pulse_seconds"],3.0)
         self.assertEqual(m._load(m.CONFIG_PATH)["target_c"],38.0)
+    def test_existing_5_second_config_works_after_upgrade(self):
+        rig=self.activate(Rig(temp=36.8))
+        cfg=m._load(m.CONFIG_PATH)
+        cfg["pulse_seconds"]=5.0
+        cfg["pause_seconds"]=15.0
+        m._atomic(m.CONFIG_PATH,cfg)
+        self.assertTrue(m.is_armed({"device_uuid":m.UUID}))
+        result=m.cycle(**rig.kwargs())
+        self.assertEqual(result["action"],"close")
+        self.assertEqual(result["seconds"],m.PULSE_SECONDS_FAR)
+        self.assertEqual(m._load(m.CONFIG_PATH)["pulse_seconds"],5.0)
     def test_reject_other_legacy_pulse_config(self):
         rig=self.activate()
         cfg=m._load(m.CONFIG_PATH)
@@ -89,44 +101,56 @@ class LocalMixerTests(unittest.TestCase):
         with self.assertRaises(m.LocalSafetyStop):
             m.enable(identity={"device_uuid":"00012"},
                 payload={"serial":m.SERIAL,"mode":"local_ha_only_v1",
-                    "target_c":30.0,"pulse_seconds":5.0,"pause_seconds":15.0},
+                    "target_c":30.0,"pulse_seconds":m.PULSE_SECONDS,
+                    "pause_seconds":m.PAUSE_SECONDS},
                 read=rig.read,registry=rig.registry,devices=rig.devices)
         self.assertEqual(rig.writes,[])
-    def test_close_five_seconds_and_verify_off(self):
+    def test_adaptive_pulse_near_mid_far(self):
+        self.assertEqual(m.pulse_seconds_for_error(0.6),m.PULSE_SECONDS_NEAR)
+        self.assertEqual(m.pulse_seconds_for_error(1.5),m.PULSE_SECONDS_MID)
+        self.assertEqual(m.pulse_seconds_for_error(2.9),m.PULSE_SECONDS_MID)
+        self.assertEqual(m.pulse_seconds_for_error(3.0),m.PULSE_SECONDS_FAR)
+    def test_close_far_error_uses_far_pulse(self):
         rig=self.activate()
         result=m.cycle(**rig.kwargs())
         self.assertEqual(result["action"],"close")
-        self.assertEqual(result["seconds"],5)
-        self.assertIn(5.0,rig.sleeps)
+        self.assertEqual(result["seconds"],m.PULSE_SECONDS_FAR)
+        self.assertIn(m.PULSE_SECONDS_FAR,rig.sleeps)
         self.assertIn((m.CLOSE,True),rig.writes)
         self.assertIn((m.OPEN,False),rig.writes)
         self.assertIn((m.CLOSE,False),rig.writes)
         self.assertNotIn((m.OPEN,True),rig.writes)
         self.assertEqual(rig.states[m.CLOSE],"off")
         self.assertEqual(rig.states[m.OPEN],"off")
-    def test_twelve_pulses_each_five_seconds_before_sample_budget(self):
+    def test_near_band_uses_short_pulse(self):
+        rig=self.activate(Rig(temp=30.7))
+        result=m.cycle(**rig.kwargs())
+        self.assertEqual(result["action"],"close")
+        self.assertEqual(result["seconds"],m.PULSE_SECONDS_NEAR)
+        self.assertIn(m.PULSE_SECONDS_NEAR,rig.sleeps)
+    def test_three_pulses_then_sample_budget(self):
         rig=self.activate()
-        for count in range(1,13):
+        for count in range(1,4):
             event=m.cycle(**rig.kwargs())
             self.assertEqual(event["action"],"close")
             self.assertEqual(event["completed_pulses_on_sample"],count)
             self.assertEqual(rig.states[m.OPEN],"off")
             self.assertEqual(rig.states[m.CLOSE],"off")
-        self.assertEqual(rig.sleeps.count(5.0),12)
-        self.assertEqual(rig.writes.count((m.CLOSE,True)),12)
+        self.assertEqual(rig.sleeps.count(m.PULSE_SECONDS_FAR),3)
+        self.assertEqual(rig.writes.count((m.CLOSE,True)),3)
         hold=m.cycle(**rig.kwargs())
         self.assertEqual(hold["action"],"hold_sample_motion_budget")
-        self.assertEqual(hold["completed_pulses_on_sample"],12)
-        self.assertEqual(rig.writes.count((m.CLOSE,True)),12)
+        self.assertEqual(hold["completed_pulses_on_sample"],3)
+        self.assertEqual(rig.writes.count((m.CLOSE,True)),3)
     def test_new_owon_report_renews_movement_budget(self):
         rig=self.activate()
-        for _ in range(12):m.cycle(**rig.kwargs())
+        for _ in range(3):m.cycle(**rig.kwargs())
         self.assertEqual(m.cycle(**rig.kwargs())["action"],"hold_sample_motion_budget")
         rig.reported_at=datetime.now(timezone.utc)
         result=m.cycle(**rig.kwargs())
         self.assertEqual(result["action"],"close")
         self.assertEqual(result["completed_pulses_on_sample"],1)
-        self.assertEqual(rig.writes.count((m.CLOSE,True)),13)
+        self.assertEqual(rig.writes.count((m.CLOSE,True)),4)
     def test_sensor_age_over_180_holds_and_does_not_actuate(self):
         rig=self.activate(Rig(temp=35.0,age=200))
         report=m.cycle(**rig.kwargs())
@@ -172,8 +196,9 @@ class LocalMixerTests(unittest.TestCase):
                 load_identity=lambda:{"device_uuid":m.UUID})
         self.assertEqual(m._load(m.STATUS_PATH)["status"],"hold")
         self.assertNotIn((m.CLOSE,True),rig.writes)
-        self.assertEqual(seen,[15.0])
+        self.assertEqual(seen,[m.PAUSE_SECONDS])
     def test_dynamic_target_38_opens_at_29_9(self):
+        # 29.9 vs 30.0 is inside 0.5 C deadband; 38 C target must open.
         rig=self.activate(Rig(temp=29.9))
         self.assertEqual(m.cycle(**rig.kwargs())["action"],"hold_in_band")
         target=m.set_local_target(identity={"device_uuid":m.UUID},
@@ -241,9 +266,15 @@ class LocalMixerTests(unittest.TestCase):
         self.assertIn((m.OPEN,True),rig.writes)
         self.assertNotIn((m.CLOSE,True),rig.writes)
     def test_near_target_no_actuation(self):
-        rig=self.activate(Rig(temp=30.1))
-        self.assertEqual(m.cycle(**rig.kwargs())["action"],"hold_in_band")
-        self.assertEqual(rig.writes,[])
+        # Deadband widened to 0.5 C: 30.1 and 30.4 stay in band.
+        for temp in (30.1, 30.4):
+            rig=Rig(temp=temp)
+            # Re-arm each case with a clean config path.
+            if m.CONFIG_PATH.exists():
+                m.CONFIG_PATH.unlink()
+            self.activate(rig)
+            self.assertEqual(m.cycle(**rig.kwargs())["action"],"hold_in_band")
+            self.assertEqual(rig.writes,[])
     def test_stale_owon_blocks_actuation(self):
         rig=self.activate(Rig(temp=34,age=1))
         rig.reported_at=datetime.now(timezone.utc)-timedelta(seconds=600)
@@ -284,7 +315,7 @@ class LocalMixerTests(unittest.TestCase):
         with self.assertRaisesRegex(m.LocalSafetyStop,"off_command_failed"):
             m.cycle(**args)
         self.assertNotIn((m.OPEN,True),rig.writes)
-    def test_runtime_repeats_five_second_pulses_with_fifteen_second_pause(self):
+    def test_runtime_repeats_adaptive_pulses_with_thirty_second_pause(self):
         rig=self.activate(Rig(temp=36.8,age=2))
         pauses=[]
         def wait(seconds):
@@ -296,13 +327,13 @@ class LocalMixerTests(unittest.TestCase):
                 devices=rig.devices,switch=rig.switch,sleep=wait,
                 pulse_wait=rig.sleep,
                 load_identity=lambda:{"device_uuid":m.UUID})
-        self.assertEqual(pauses,[15.0,15.0,15.0])
-        self.assertEqual(rig.sleeps.count(5.0),3)
+        self.assertEqual(pauses,[m.PAUSE_SECONDS,m.PAUSE_SECONDS,m.PAUSE_SECONDS])
+        self.assertEqual(rig.sleeps.count(m.PULSE_SECONDS_FAR),3)
         self.assertEqual(rig.writes.count((m.CLOSE,True)),3)
         self.assertNotIn((m.OPEN,True),rig.writes)
         self.assertEqual(rig.states[m.OPEN],"off")
         self.assertEqual(rig.states[m.CLOSE],"off")
-    def test_startup_uses_only_local_ha_and_15s_pause(self):
+    def test_startup_uses_only_local_ha_and_30s_pause(self):
         rig=self.activate()
         sleeps=[]
         def wait(seconds):
@@ -312,7 +343,7 @@ class LocalMixerTests(unittest.TestCase):
             m.run_forever(read=rig.read,registry=rig.registry,
                 devices=rig.devices,switch=rig.switch,
                 sleep=wait,load_identity=lambda:{"device_uuid":m.UUID})
-        self.assertEqual(sleeps,[15.0])
+        self.assertEqual(sleeps,[m.PAUSE_SECONDS])
         self.assertIn((m.CLOSE,True),rig.writes)
     def test_unfinished_pulse_does_not_resume(self):
         rig=self.activate()
@@ -326,7 +357,206 @@ class LocalMixerTests(unittest.TestCase):
                 devices=rig.devices,switch=rig.switch,
                 sleep=wait,load_identity=lambda:{"device_uuid":m.UUID})
         self.assertEqual(m._load(m.STATUS_PATH)["status"],"locked")
-        self.assertEqual(sleeps,[15.0])
+        self.assertEqual(sleeps,[m.PAUSE_SECONDS])
         self.assertNotIn((m.CLOSE,True),rig.writes)
+
+class MixingPlantSimulation(unittest.TestCase):
+    """First-order lag plant + 120 s stroke — compare old vs new cadence.
+
+    Tuned to R168 facts: target 38 C, start ~29.7 C, OWON can be slow
+    (report_period up to minutes), full servo stroke 120 s.
+    """
+
+    def simulate(self,*,pulse_fn,pause,max_pulses,deadband,duration_s=1800,
+                 report_period=40.0,tau=45.0,start_temp=29.7,valve0=0.35,
+                 t_hot=55.0,t_ret=28.0,max_sample_age=180.0):
+        target=38.0
+        temp=start_temp
+        valve=valve0
+        stroke=120.0
+        t=0.0
+        last_report=0.0
+        pulses_on_sample=0
+        direction=None
+        motor_on=0.0
+        reversals=0
+        overshoot=0.0
+        peak_temp=temp
+        hold_budget_events=0
+        while t<duration_s:
+            age=t-last_report
+            if abs(temp-target)<=deadband:
+                t+=pause
+                teq=t_ret+(t_hot-t_ret)*valve
+                temp += (teq-temp)*(1-pow(2.718281828,-pause/tau))
+                peak_temp=max(peak_temp,temp)
+                continue
+            want="open" if temp<target else "close"
+            if direction and want!=direction:
+                reversals+=1
+            if age>=report_period:
+                last_report=t
+                pulses_on_sample=0
+                age=0.0
+            if age>max_sample_age:
+                teq=t_ret+(t_hot-t_ret)*valve
+                temp += (teq-temp)*(1-pow(2.718281828,-pause/tau))
+                t+=pause
+                peak_temp=max(peak_temp,temp)
+                continue
+            if pulses_on_sample>=max_pulses:
+                hold_budget_events+=1
+                teq=t_ret+(t_hot-t_ret)*valve
+                temp += (teq-temp)*(1-pow(2.718281828,-pause/tau))
+                t+=pause
+                peak_temp=max(peak_temp,temp)
+                continue
+            on=pulse_fn(abs(temp-target))
+            direction=want
+            sign=1.0 if want=="open" else -1.0
+            valve=max(0.0,min(1.0,valve+sign*(on/stroke)))
+            motor_on+=on
+            pulses_on_sample+=1
+            settle=on+pause
+            teq=t_ret+(t_hot-t_ret)*valve
+            temp += (teq-temp)*(1-pow(2.718281828,-settle/tau))
+            peak_temp=max(peak_temp,temp)
+            if (want=="open" and temp>target) or (want=="close" and temp<target):
+                overshoot=max(overshoot,abs(temp-target))
+            t+=settle
+        return {"final_err":abs(temp-target),"motor_on":motor_on,
+                "reversals":reversals,"overshoot":overshoot,"temp":temp,
+                "valve":valve,"peak_temp":peak_temp,
+                "hold_budget_events":hold_budget_events}
+
+    def _old(self,**kw):
+        return self.simulate(pulse_fn=lambda d:5.0,pause=15.0,max_pulses=12,
+                             deadband=0.3,**kw)
+
+    def _new(self,**kw):
+        return self.simulate(pulse_fn=m.pulse_seconds_for_error,
+                             pause=m.PAUSE_SECONDS,
+                             max_pulses=m.MAX_PULSES_PER_READING,
+                             deadband=m.DEADBAND_C,**kw)
+
+    def test_new_cadence_reduces_blind_travel_and_overshoot(self):
+        old=self._old()
+        new=self._new()
+        self.assertLess(new["final_err"],1.5)
+        self.assertLess(old["final_err"],3.0)
+        self.assertLess(new["motor_on"],old["motor_on"])
+        self.assertLessEqual(new["reversals"],old["reversals"])
+        self.assertLessEqual(new["overshoot"],old["overshoot"]+0.05)
+
+    def test_r168_slow_owon_replay_old_vs_new(self):
+        # R168: 8 min window, floor stuck ~29.7 C vs 38 C, OWON rarely updates.
+        old=self._old(report_period=120.0,duration_s=900,tau=60.0)
+        new=self._new(report_period=120.0,duration_s=900,tau=60.0)
+        self.assertLess(new["motor_on"],old["motor_on"])
+        self.assertLess(new["overshoot"],old["overshoot"]+0.05)
+        # New policy still makes progress toward 38 C.
+        self.assertLess(new["final_err"],5.0)
+        self.assertGreater(new["temp"],29.7)
+
+    def test_fast_sensor_still_avoids_hunting(self):
+        old=self._old(report_period=10.0,duration_s=1200,tau=35.0)
+        new=self._new(report_period=10.0,duration_s=1200,tau=35.0)
+        self.assertLess(new["reversals"],old["reversals"])
+        self.assertLess(new["motor_on"],old["motor_on"])
+
+class OfflineLocalMixerTests(unittest.TestCase):
+    """Prove mixing loop stays local HA-only across restart / no internet."""
+
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.config=patch.object(m,"CONFIG_PATH",Path(self.tmp.name)/"cfg.json")
+        self.status=patch.object(m,"STATUS_PATH",Path(self.tmp.name)/"state.json")
+        self.pulse=patch.object(m,"LAST_PULSE_PATH",Path(self.tmp.name)/"last.json")
+        self.config.start();self.status.start();self.pulse.start()
+        self.addCleanup(self.config.stop);self.addCleanup(self.status.stop)
+        self.addCleanup(self.pulse.stop)
+
+    def test_source_has_no_cloud_imports(self):
+        import ast
+        src=Path(m.__file__).read_text(encoding="utf-8")
+        tree=ast.parse(src)
+        banned={"requests","urllib","http.client","aiohttp","host.cloud_client",
+                "cloud_client","device_config.load_cached_cloud_config"}
+        found=set()
+        for node in ast.walk(tree):
+            if isinstance(node,ast.Import):
+                for alias in node.names:
+                    found.add(alias.name.split(".")[0])
+            elif isinstance(node,ast.ImportFrom) and node.module:
+                found.add(node.module.split(".")[0])
+                found.add(node.module)
+        self.assertFalse(banned & found)
+        self.assertNotIn("cloud_client",src)
+        self.assertNotIn("requests",src)
+        self.assertNotIn("load_cached_cloud_config",src)
+
+    def test_armed_config_survives_process_restart_without_internet(self):
+        rig=Rig(temp=36.8)
+        m.enable(identity={"device_uuid":m.UUID},
+            payload={"serial":m.SERIAL,"mode":"local_ha_only_v1",
+                "target_c":30.0,"pulse_seconds":m.PULSE_SECONDS,
+                "pause_seconds":m.PAUSE_SECONDS},
+            read=rig.read,registry=rig.registry,devices=rig.devices)
+        # Simulate Agent restart: only disk config remains; no cloud fetch.
+        self.assertTrue(m.is_armed({"device_uuid":m.UUID}))
+        result=m.cycle(**{"identity":{"device_uuid":m.UUID},"read":rig.read,
+                          "registry":rig.registry,"devices":rig.devices,
+                          "switch":rig.switch,"wait":rig.sleep})
+        self.assertEqual(result["action"],"close")
+        self.assertIn((m.CLOSE,True),rig.writes)
+
+    def test_setpoint_persists_locally_after_restart(self):
+        rig=Rig(temp=29.9)
+        m.enable(identity={"device_uuid":m.UUID},
+            payload={"serial":m.SERIAL,"mode":"local_ha_only_v1",
+                "target_c":30.0,"pulse_seconds":m.PULSE_SECONDS,
+                "pause_seconds":m.PAUSE_SECONDS},
+            read=rig.read,registry=rig.registry,devices=rig.devices)
+        m.set_local_target(identity={"device_uuid":m.UUID},
+            payload={"serial":m.SERIAL,"mode":"local_setpoint_only",
+                     "old_target_c":30.0,"target_c":38.0},read=rig.read)
+        # Restart: target must still be 38 from local JSON, not portal.
+        self.assertEqual(m._local_target({"device_uuid":m.UUID}),38.0)
+        report=m.cycle(**{"identity":{"device_uuid":m.UUID},"read":rig.read,
+                          "registry":rig.registry,"devices":rig.devices,
+                          "switch":rig.switch,"wait":rig.sleep})
+        self.assertEqual(report["action"],"open")
+
+    def test_overheat_guard_blocks_without_cloud(self):
+        # Arm while safe, then floor rises — guard must trip without any cloud.
+        rig=Rig(temp=36.0)
+        m.enable(identity={"device_uuid":m.UUID},
+            payload={"serial":m.SERIAL,"mode":"local_ha_only_v1",
+                "target_c":30.0,"pulse_seconds":m.PULSE_SECONDS,
+                "pause_seconds":m.PAUSE_SECONDS},
+            read=rig.read,registry=rig.registry,devices=rig.devices)
+        rig.temp=43.0
+        with self.assertRaises(m.LocalSafetyStop) as caught:
+            m.cycle(**{"identity":{"device_uuid":m.UUID},"read":rig.read,
+                       "registry":rig.registry,"devices":rig.devices,
+                       "switch":rig.switch,"wait":rig.sleep})
+        self.assertEqual(str(caught.exception),"floor_overheat_or_invalid")
+        self.assertEqual(rig.writes,[])
+
+    def test_pump_off_is_local_hold(self):
+        rig=Rig(temp=36.0)
+        m.enable(identity={"device_uuid":m.UUID},
+            payload={"serial":m.SERIAL,"mode":"local_ha_only_v1",
+                "target_c":30.0,"pulse_seconds":m.PULSE_SECONDS,
+                "pause_seconds":m.PAUSE_SECONDS},
+            read=rig.read,registry=rig.registry,devices=rig.devices)
+        rig.pump="off"
+        self.assertEqual(
+            m.cycle(**{"identity":{"device_uuid":m.UUID},"read":rig.read,
+                       "registry":rig.registry,"devices":rig.devices,
+                       "switch":rig.switch,"wait":rig.sleep})["action"],
+            "hold_pump_off")
+        self.assertEqual(rig.writes,[])
 
 if __name__=="__main__": unittest.main()
