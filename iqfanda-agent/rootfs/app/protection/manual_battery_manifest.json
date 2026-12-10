@@ -8,7 +8,7 @@
   "files": {
     "VERSION": "fe307511e66777b4953f0088215729265b410817a52558d6f2d78ff881daea99",
     "battery_control_canary.py": "27d4538b8388bd8ca065c26f1cab4fc9e26d026e603a338c3f79a4b667f07a9d",
-    "command_worker.py": "cafda458f1c860fc2353e20a22a04ea253814440d7c01ba7cb84a9fac04b3647",
+    "command_worker.py": "55d2940a21ca5a072d7090a129950f808dad0c89db2b27b4738ddfb275b27c29",
     "communication/battery_control_safety.py": "c1637e26fb9b9a17e17c405b7e0e5f92c2d18dcb0165eaf4727793804c518284",
     "communication/battery_feature_guard.py": "6a50a7bcbece37cdb41232bbec412cd12991a5e0d3478cb50337c9d742732482",
     "communication/deye_50_hybrid_hv.py": "038c647411355663bb10662f499a26bfc3680c276d7efbcd457ddce2791bc172",
@@ -58,7 +58,7 @@
     "foxess_00018_owner_recovery.py": "ccdce2c0ba98ee80b8b447a8242797c86aba2064bcff843995866760e4c1cf9c",
     "foxess_start_diagnostics.py": "c9d5c697f8a3f61f6333aea0216a1f4e3fc126db2f0c7427062c51133ba31557",
     "foxess_zero_remote_release.py": "be53097b8d74433c0d51276b5d53c52fb3af515a4376b7d8c8aa76ee6705abac",
-    "heartbeat.py": "46218f60a1a68b88036f4a51c80493cf4e335578688c885fa18e0e7252f9509d",
+    "heartbeat.py": "3905c91be8908b3859dda5220b1783cff862fa98497f5d62ee4b88ccc7284eba",
     "heating_circuit_controller.py": "a4f7b8876e1f22b90b6b95250a45421f55ed191f3fc229b43c26b4a7bb9e79a8",
     "manual_battery_runtime.py": "ed131f2b066d830c4c1b833c785f4fb271269b403c56fffda87984250cb39c3f",
     "spot_battery_intent.py": "9614747ec7a5e246c9bff2c18527c741f75c2453251baeaacea813bdc0fdcc02",
@@ -69,6 +69,6 @@
   "rootfs_files": {
     "etc/services.d/iqfanda/run": "14f3f2fbe262d2884bf40082a75876b25c300085995d69c4d3e67e4c670fe735"
   },
-  "runtime_fingerprint": "8840485f1102b60607421e806c86157eb0be94e1e2fecd9846af8a73e83d2e94",
+  "runtime_fingerprint": "3e9822cfab1566f17f60e45f33e59e2cf88b525682e8a2e2908c2f0bb6ba38d4",
   "schema_version": 1
 }
