@@ -236,8 +236,26 @@ class ValvePositionStore:
         return cal
 
     def finish_calibration(self) -> dict:
+        """Snap 0 %, mark calibrated, persist stroke + last CLOSE run duration."""
+        cal = self.read_calibration()
+        duration = cal.get("duration_s")
+        try:
+            duration = float(duration) if duration is not None else self.calibration_seconds
+        except (TypeError, ValueError):
+            duration = self.calibration_seconds
+        if not math.isfinite(duration) or duration <= 0:
+            duration = self.calibration_seconds
+        motor_started = _parse_iso(cal.get("motor_started_utc"))
+        measured = None
+        if motor_started is not None:
+            measured = max(0.0, (_now() - motor_started).total_seconds())
         self.clear_calibration()
-        return self.snap_closed(source="calibrated_close_150s")
+        data = self.snap_closed(source="calibrated_close_timed")
+        data["stroke_seconds"] = self.stroke_seconds
+        data["last_calibrate_duration_s"] = round(float(duration), 1)
+        if measured is not None and math.isfinite(measured):
+            data["last_calibrate_motor_on_s"] = round(measured, 1)
+        return self.write(data)
 
     def abort_calibration(self, reason: str) -> dict:
         self.clear_calibration()
@@ -290,6 +308,8 @@ class ValvePositionStore:
             "position_source": data.get("source"),
             "motion": data.get("motion") or "hold",
             "stroke_seconds": self.stroke_seconds,
+            "last_calibrate_duration_s": data.get("last_calibrate_duration_s"),
+            "last_calibrate_motor_on_s": data.get("last_calibrate_motor_on_s"),
             "calibration_active": bool(cal.get("active")),
             "calibration_mode": cal.get("mode"),
             "calibration_phase": cal.get("phase"),

@@ -467,6 +467,7 @@ def send_heartbeat(config: dict) -> dict:
                          "motion","stroke_seconds","calibration_active",
                          "calibration_mode","calibration_phase",
                          "calibration_remaining_s","last_calibrated_utc",
+                         "last_calibrate_duration_s","last_calibrate_motor_on_s",
                          "seconds","auto_calibrate","kind")
                 communication_state["f47_local_mixing_00013"]={
                     key:local_status[key]

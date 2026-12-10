@@ -531,32 +531,47 @@ class MixingValve:
             )
 
     def set_local_target(self, *, identity: dict, payload: dict, read=None) -> dict:
-        """One-off configuration transport. NO relay command, NO cloud control loop."""
+        """One-off configuration transport. NO relay command, NO cloud control loop.
+
+        Accepts either:
+        - legacy CAS: {serial, old_target_c, target_c, mode}
+        - cloud bridge: {serial, target_c, mode, source=cloud_floor_mixing_v1}
+          (uses current disk target as old; still requires armed + both OFF)
+        """
         p = self.profile
         self.require(identity.get("device_uuid") == p.device_uuid, "wrong_device")
-        self.require(
-            isinstance(payload, dict)
-            and set(payload) == {"serial", "old_target_c", "target_c", "mode"},
-            "target_payload_invalid",
-        )
+        self.require(isinstance(payload, dict), "target_payload_invalid")
+        keys = set(payload)
+        cloud_bridge = keys == {
+            "serial",
+            "target_c",
+            "mode",
+            "source",
+        } and payload.get("source") == "cloud_floor_mixing_v1"
+        legacy = keys == {"serial", "old_target_c", "target_c", "mode"}
+        self.require(cloud_bridge or legacy, "target_payload_invalid")
         self.require(
             payload["serial"] == p.serial and payload["mode"] == p.setpoint_mode,
             "target_scope_invalid",
         )
         self.require(self._valid_target(payload["target_c"]), "target_value_invalid")
-        self.require(self._valid_target(payload["old_target_c"]), "previous_target_invalid")
         if read is None:
             read, *_ = self._ha()
         with self.lock:
             config = self._load(self.paths.config)
             self.require(self._valid_config(config, identity), "not_armed")
             current = float(config["target_c"])
-            self.require(
-                current == float(payload["old_target_c"]), "target_revision_mismatch"
-            )
+            if legacy:
+                self.require(
+                    self._valid_target(payload["old_target_c"]), "previous_target_invalid"
+                )
+                self.require(
+                    current == float(payload["old_target_c"]), "target_revision_mismatch"
+                )
             self.require(self._off_verified(read), "setpoint_relays_not_both_off")
-            if current != float(payload["target_c"]):
-                config["target_c"] = float(payload["target_c"])
+            new_target = float(payload["target_c"])
+            if current != new_target:
+                config["target_c"] = new_target
                 # Preserve legacy shape: add kind only if already present / new installs.
                 if "kind" not in config:
                     config["kind"] = KIND
@@ -565,7 +580,7 @@ class MixingValve:
             if previous.get("status") == "locked":
                 previous.update(
                     {
-                        "target_c": float(payload["target_c"]),
+                        "target_c": new_target,
                         "updated_utc": datetime.now(timezone.utc).isoformat(),
                     }
                 )
@@ -574,8 +589,9 @@ class MixingValve:
                 self._status("hold", reason="local_setpoint_updated_wait_owon")
             return {
                 "action": "local_setpoint_saved",
-                "target_c": float(payload["target_c"]),
+                "target_c": new_target,
                 "old_target_c": current,
+                "source": "cloud_floor_mixing_v1" if cloud_bridge else "local_cas",
                 "actuation": False,
                 "runtime": "local_ha_only",
                 "kind": KIND,
