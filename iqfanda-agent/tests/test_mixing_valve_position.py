@@ -406,6 +406,100 @@ class MixerPositionIntegrationTests(unittest.TestCase):
         self.assertNotEqual(state.get("regulation_state"), "locked")
         self.assertIn((m.OPEN, True), rig.writes)
 
+    def test_sticky_close_after_calibrate_blocks_open(self):
+        """Video regression: CLOSE stays ON after cal → must not turn OPEN ON."""
+        rig = self.activate(temp=28.0)
+        started = datetime.now(timezone.utc)
+        store = pos.ValvePositionStore(
+            PositionPaths(m.POSITION_PATH, m.CALIBRATION_PATH),
+            stroke_seconds=120,
+            calibration_seconds=0.4,
+        )
+        store._atomic(
+            m.CALIBRATION_PATH,
+            {
+                "schema": 1,
+                "active": True,
+                "mode": "manual",
+                "phase": "requested",
+                "duration_s": 0.4,
+                "started_utc": started.isoformat(),
+                "ends_utc": (started + timedelta(seconds=0.4)).isoformat(),
+                "requested_utc": started.isoformat(),
+            },
+        )
+        m.set_local_target(
+            identity={"device_uuid": m.UUID},
+            payload={
+                "serial": m.SERIAL,
+                "mode": "local_setpoint_only",
+                "old_target_c": 30.0,
+                "target_c": 38.0,
+            },
+            read=rig.read,
+        )
+
+        def sticky_close(*, entity_id, desired_on):
+            rig.writes.append((entity_id, desired_on))
+            if desired_on:
+                rig.states[entity_id] = "on"
+                return
+            # OPEN OFF works; CLOSE ignores OFF (Zigbee stuck ON).
+            if entity_id == m.CLOSE:
+                return
+            rig.states[entity_id] = "off"
+
+        valve = m._valve()
+        with self.assertRaisesRegex(m.LocalSafetyStop, "off_"):
+            valve._run_calibration_close(
+                read=rig.read,
+                registry=rig.registry,
+                devices=rig.devices,
+                switch=sticky_close,
+                wait=rig.sleep,
+            )
+        self.assertEqual(rig.states[m.CLOSE], "on")
+        self.assertNotIn((m.OPEN, True), rig.writes)
+
+    def test_interlock_trips_when_opposite_on_during_pulse(self):
+        rig = self.activate(temp=28.0)
+        m.set_local_target(
+            identity={"device_uuid": m.UUID},
+            payload={
+                "serial": m.SERIAL,
+                "mode": "local_setpoint_only",
+                "old_target_c": 30.0,
+                "target_c": 38.0,
+            },
+            read=rig.read,
+        )
+        armed = {"n": 0}
+
+        def sneaky(*, entity_id, desired_on):
+            rig.writes.append((entity_id, desired_on))
+            if desired_on and entity_id == m.OPEN:
+                # Simulate CLOSE also latched ON while OPEN pulse starts.
+                rig.states[m.OPEN] = "on"
+                rig.states[m.CLOSE] = "on"
+                armed["n"] += 1
+                return
+            if not desired_on:
+                rig.states[entity_id] = "off"
+                return
+            rig.states[entity_id] = "on"
+
+        valve = m._valve()
+        with self.assertRaises(m.LocalSafetyStop):
+            valve._pulse(
+                rig.read,
+                sneaky,
+                m.OPEN,
+                m.PULSE_SECONDS_NEAR,
+                wait=rig.sleep,
+            )
+        self.assertEqual(rig.states[m.OPEN], "off")
+        self.assertEqual(rig.states[m.CLOSE], "off")
+
     def test_thermal_inertia_replay_holds_near_target(self):
         """First-order floor lag: open below target, close above; no wild overshoot."""
         rig = self.activate(temp=29.0)

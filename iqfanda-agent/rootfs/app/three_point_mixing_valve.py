@@ -345,16 +345,32 @@ class MixingValve:
         return float(target)
 
     def _regulation_state(self, kind: str, **data) -> str:
-        """Stable UI/heartbeat label for Speciální + dashboard consumers."""
+        """Stable UI/heartbeat label for Speciální + dashboard consumers.
+
+        Prefer actual relay readback (ch2 OPEN / ch1 CLOSE) over plan/intent.
+        """
         if kind in ("calibrating",) or data.get("calibration_active"):
             return "calibrating"
         if kind == "locked":
             return "locked"
+        # Relay truth first (video: UI said Otevírá while CLOSE still ON).
+        has_relays = "relay_open" in data or "relay_close" in data
+        if has_relays:
+            if data.get("relays_both_on") or (
+                data.get("relay_open") == "on" and data.get("relay_close") == "on"
+            ):
+                return "fault_both_on"
+            if data.get("relay_close") == "on":
+                return "closing"
+            if data.get("relay_open") == "on":
+                return "opening"
+            # both OFF → fall through (Stojí / holding / regulating)
+        else:
+            if data.get("motion") == "closing":
+                return "closing"
+            if data.get("motion") == "opening":
+                return "opening"
         action = str(data.get("action") or "")
-        if action == "open" or data.get("motion") == "opening":
-            return "opening"
-        if action == "close" or data.get("motion") == "closing":
-            return "closing"
         if action.startswith("hold") or kind in ("hold", "calibrated", "armed"):
             if action in ("hold_in_band",):
                 return "holding_target"
@@ -411,11 +427,39 @@ class MixingValve:
         self.require(val in ("on", "off"), "relay_state_unknown")
         return val
 
-    def _off_verified(self, read) -> bool:
+    def _relay_snapshot(self, read) -> dict:
+        """Actual Zigbee/HA relay states for UI + interlock (never plan/intent)."""
         p = self.profile
-        left = self._relay(read, p.open_entity)
-        right = self._relay(read, p.close_entity)
-        return left == "off" and right == "off"
+        try:
+            open_s = self._relay(read, p.open_entity)
+            close_s = self._relay(read, p.close_entity)
+        except Exception:
+            return {
+                "relay_open": "unknown",
+                "relay_close": "unknown",
+                "relays_both_off": False,
+                "relays_both_on": False,
+                "motion": "unavailable",
+            }
+        if close_s == "on" and open_s != "on":
+            motion = "closing"
+        elif open_s == "on" and close_s != "on":
+            motion = "opening"
+        elif open_s == "on" and close_s == "on":
+            motion = "fault_both_on"
+        else:
+            motion = "hold"
+        return {
+            "relay_open": open_s,
+            "relay_close": close_s,
+            "relays_both_off": open_s == "off" and close_s == "off",
+            "relays_both_on": open_s == "on" and close_s == "on",
+            "motion": motion,
+        }
+
+    def _off_verified(self, read) -> bool:
+        snap = self._relay_snapshot(read)
+        return bool(snap.get("relays_both_off"))
 
     def _supply(self, read):
         p = self.profile
@@ -519,12 +563,71 @@ class MixingValve:
         }
 
     def _off_both(self, switch, errors: list) -> None:
+        """Fire-and-forget OFF both channels (order: open then close, twice)."""
         p = self.profile
-        for entity in (p.open_entity, p.close_entity):
-            try:
-                switch(entity_id=entity, desired_on=False)
-            except Exception as exc:
-                errors.append(type(exc).__name__)
+        for _ in range(2):
+            for entity in (p.open_entity, p.close_entity):
+                try:
+                    switch(entity_id=entity, desired_on=False)
+                except Exception as exc:
+                    errors.append(type(exc).__name__)
+
+    def _force_both_off(
+        self,
+        read,
+        switch,
+        *,
+        deadline_s: float = 2.5,
+        confirm_reads: int = 2,
+        gap_s: float = 0.15,
+    ) -> dict:
+        """Retry OFF until both channels are proven OFF (consecutive reads).
+
+        HA can optimistically report OFF after turn_off while Zigbee stays ON —
+        consecutive re-reads + repeated OFF reduce dual-channel stuck-ON races
+        seen after calibration → immediate OPEN.
+        """
+        errors: list = []
+        deadline = time.monotonic() + float(deadline_s)
+        last_snap = self._relay_snapshot(read)
+        # Fast path: already both OFF — still require confirm_reads, no OFF spam.
+        if last_snap.get("relays_both_off"):
+            ok = True
+            for _ in range(max(1, int(confirm_reads))):
+                try:
+                    last_snap = self._relay_snapshot(read)
+                    if not last_snap.get("relays_both_off"):
+                        ok = False
+                        break
+                except Exception:
+                    ok = False
+                    break
+                time.sleep(min(0.05, gap_s))
+            if ok:
+                return last_snap
+        while time.monotonic() < deadline:
+            if last_snap.get("relays_both_on"):
+                # Hard interlock: never leave both energized.
+                self._off_both(switch, errors)
+            self._off_both(switch, errors)
+            time.sleep(gap_s)
+            ok = True
+            for _ in range(max(1, int(confirm_reads))):
+                try:
+                    last_snap = self._relay_snapshot(read)
+                    if not last_snap.get("relays_both_off"):
+                        ok = False
+                        break
+                except Exception:
+                    ok = False
+                    break
+                time.sleep(0.15)
+            if ok and not errors:
+                return last_snap
+            # OFF raised (optimistic HA) or readback not yet both OFF — keep retrying.
+        if errors:
+            raise LocalSafetyStop("off_command_failed")
+        raise LocalSafetyStop("off_readback_unproven")
 
     def _pulse(
         self,
@@ -545,53 +648,103 @@ class MixingValve:
             p.pulse_seconds_near <= float(seconds) <= p.pulse_seconds_far,
             "pulse_seconds_out_of_band",
         )
-        self.require(self._off_verified(read), "pre_pulse_not_both_off")
+        # Dead-time / interlock: force both OFF before any ON (never dual-ON).
+        pre = self._force_both_off(read, switch)
+        opposite = (
+            p.close_entity if entity == p.open_entity else p.open_entity
+        )
         stopped = threading.Event()
         watchdog_used = threading.Event()
+        interlock_trip = threading.Event()
         off_errors: list = []
         on_seconds = float(seconds)
+        direction = "open" if entity == p.open_entity else "close"
 
         def watchdog():
+            # Hard max ON: pulse length + small margin; always OFF both.
             if not stopped.wait(on_seconds + 1.5):
                 watchdog_used.set()
                 self._off_both(switch, off_errors)
 
+        def interlock_watch():
+            # During ON, opposite channel must stay OFF.
+            while not stopped.is_set():
+                try:
+                    snap = self._relay_snapshot(read)
+                    if snap.get("relays_both_on") or snap.get(
+                        "relay_open" if opposite == p.open_entity else "relay_close"
+                    ) == "on":
+                        interlock_trip.set()
+                        self._off_both(switch, off_errors)
+                        stopped.set()
+                        return
+                except Exception:
+                    pass
+                if stopped.wait(0.25):
+                    return
+
         guard = threading.Thread(
             target=watchdog, name=p.thread_name, daemon=True
         )
+        lock_guard = threading.Thread(
+            target=interlock_watch, name=p.thread_name + "-interlock", daemon=True
+        )
+        pre_ui = {k: v for k, v in pre.items() if k != "motion"}
         self._status(
             "pulse_active",
-            direction="open" if entity == p.open_entity else "close",
+            direction=direction,
             seconds=on_seconds,
+            regulation_state="opening" if direction == "open" else "closing",
+            motion=("opening" if direction == "open" else "closing"),
+            **pre_ui,
         )
         guard.start()
+        lock_guard.start()
         problem = None
         try:
             switch(entity_id=entity, desired_on=True)
+            # Full pulse wait (tests assert on_seconds). Interlock thread can OFF early.
             wait(on_seconds)
         except BaseException as exc:
             problem = exc
         finally:
-            self._off_both(switch, off_errors)
-            deadline = monotonic() + 6
-            proven = False
-            while monotonic() < deadline:
-                try:
-                    if self._off_verified(read):
-                        proven = True
-                        break
-                except Exception:
-                    pass
-                time.sleep(0.2)
-            if proven:
-                stopped.set()
+            stopped.set()
+            # Catch dual-ON even if interlock thread lost the race with instant wait().
+            try:
+                mid = self._relay_snapshot(read)
+                opp_key = "relay_open" if opposite == p.open_entity else "relay_close"
+                if mid.get("relays_both_on") or mid.get(opp_key) == "on":
+                    interlock_trip.set()
+            except Exception:
+                pass
+            off_problem = None
+            try:
+                post = self._force_both_off(read, switch, deadline_s=3.0)
+                proven = True
+            except LocalSafetyStop as off_exc:
+                proven = False
+                post = self._relay_snapshot(read)
+                off_problem = off_exc
+                self._off_both(switch, off_errors)
             guard.join(timeout=2.0)
+            lock_guard.join(timeout=1.0)
         self.require(problem is None, "pulse_on_or_wait_failed")
+        self.require(not interlock_trip.is_set(), "relay_interlock_opposite_on")
+        if off_problem is not None:
+            raise off_problem
         self.require(proven, "off_readback_unproven")
         self.require(not off_errors, "off_command_failed")
         self.require(not watchdog_used.is_set(), "off_watchdog_required")
-        direction = "open" if entity == p.open_entity else "close"
         self.position_store().apply_pulse(direction, on_seconds)
+        # Publish post-pulse relay truth (both OFF → Stojí).
+        post_ui = {k: v for k, v in post.items() if k != "motion"}
+        self._status(
+            "local_running",
+            action=direction,
+            seconds=on_seconds,
+            motion=post.get("motion") or "hold",
+            **post_ui,
+        )
 
     def _cycle_unlocked(
         self, *, identity: dict, read, registry, devices, switch, wait=time.sleep
@@ -612,7 +765,9 @@ class MixingValve:
                 **store.telemetry(),
             }
         self._confirm_hardware(registry, devices)
-        self.require(self._off_verified(read), "relays_not_both_off")
+        # Soft gate: refuse cycle while energized. Pulse path still force-OFFs.
+        if not self._off_verified(read):
+            self._force_both_off(read, switch)
         temp, age, reported_epoch = self._supply(read)
         store = self.position_store()
         if self._relay(read, p.pump_entity) != "on":
@@ -875,12 +1030,17 @@ class MixingValve:
         if remaining is None:
             remaining = p.calibration_seconds
         if remaining <= 0:
-            errs: list = []
-            self._off_both(switch, errs)
-            self.require(self._off_verified(read), "off_readback_unproven")
+            snap = self._force_both_off(read, switch)
             pos = store.finish_calibration()
-            return {"action": "calibrated_close", **store.telemetry(), "position": pos}
-        self.require(self._off_verified(read), "pre_calibrate_not_both_off")
+            tele = {**store.telemetry(), **snap}
+            return {
+                "action": "calibrated_close",
+                **tele,
+                "position": pos,
+                "motion": snap.get("motion") or "hold",
+            }
+        # Dead-time before CLOSE ON.
+        self._force_both_off(read, switch)
         store.mark_calibration_running()
         self._status(
             "calibrating",
@@ -888,53 +1048,89 @@ class MixingValve:
             seconds=remaining,
             floor_c=temp,
             sensor_age_seconds=age,
+            relay_open="off",
+            relay_close="on",
+            motion="closing",
+            regulation_state="calibrating",
         )
         stopped = threading.Event()
         watchdog_used = threading.Event()
+        interlock_trip = threading.Event()
         off_errors: list = []
 
         def watchdog():
-            if not stopped.wait(remaining + 2.0):
+            # Hard max ON for calibration stroke (+ margin).
+            if not stopped.wait(float(remaining) + 2.0):
                 watchdog_used.set()
                 self._off_both(switch, off_errors)
+
+        def interlock_watch():
+            # OPEN must never be ON while CLOSE calibrates.
+            while not stopped.is_set():
+                try:
+                    snap = self._relay_snapshot(read)
+                    if snap.get("relay_open") == "on" or snap.get("relays_both_on"):
+                        interlock_trip.set()
+                        self._off_both(switch, off_errors)
+                        stopped.set()
+                        return
+                except Exception:
+                    pass
+                if stopped.wait(0.5):
+                    return
 
         guard = threading.Thread(
             target=watchdog, name=p.thread_name + "-calibrate", daemon=True
         )
+        lock_guard = threading.Thread(
+            target=interlock_watch,
+            name=p.thread_name + "-calibrate-interlock",
+            daemon=True,
+        )
         guard.start()
+        lock_guard.start()
         problem = None
         try:
             switch(entity_id=p.close_entity, desired_on=True)
-            wait(remaining)
+            wait(float(remaining))
         except BaseException as exc:
             problem = exc
         finally:
-            self._off_both(switch, off_errors)
-            deadline = monotonic() + 6
-            proven = False
-            while monotonic() < deadline:
-                try:
-                    if self._off_verified(read):
-                        proven = True
-                        break
-                except Exception:
-                    pass
-                time.sleep(0.2)
-            if proven:
-                stopped.set()
+            stopped.set()
+            try:
+                snap = self._force_both_off(read, switch, deadline_s=5.0)
+                proven = True
+            except LocalSafetyStop as off_exc:
+                proven = False
+                snap = self._relay_snapshot(read)
+                if problem is None:
+                    problem = off_exc
+                self._off_both(switch, off_errors)
             guard.join(timeout=2.0)
+            lock_guard.join(timeout=1.0)
         if problem is not None:
             store.abort_calibration("pulse_on_or_wait_failed")
-            raise LocalSafetyStop("pulse_on_or_wait_failed")
+            raise LocalSafetyStop(
+                "pulse_on_or_wait_failed"
+                if not isinstance(problem, LocalSafetyStop)
+                else str(problem)
+            )
+        if interlock_trip.is_set():
+            store.abort_calibration("relay_interlock_opposite_on")
+            raise LocalSafetyStop("relay_interlock_opposite_on")
         if not proven or off_errors or watchdog_used.is_set():
             store.abort_calibration("off_unproven_during_calibrate")
-            raise LocalSafetyStop("off_readback_unproven")
+            raise LocalSafetyStop(
+                "off_watchdog_required" if watchdog_used.is_set() else "off_readback_unproven"
+            )
         pos = store.finish_calibration()
-        tele = store.telemetry()
+        tele = {**store.telemetry(), **snap}
+        motion = tele.pop("motion", None) or "hold"
         self._status(
             "calibrated",
             reason="calibration_complete_resume_regulation",
             regulation_state="holding",
+            motion=motion,
             **tele,
         )
         return {
@@ -942,6 +1138,7 @@ class MixingValve:
             "seconds": remaining,
             "regulation_state": "holding",
             "reason": "calibration_complete_resume_regulation",
+            "motion": motion,
             **tele,
             "position_percent": pos.get("position_percent"),
         }
@@ -986,15 +1183,46 @@ class MixingValve:
                     active = False
                     sleep(2.0)
                     continue
+                # Idle watchdog: any stuck ON outside an active pulse/cal → force OFF.
+                try:
+                    idle_snap = self._relay_snapshot(read)
+                    if idle_snap.get("relays_both_on") or (
+                        not cal.get("active")
+                        and (
+                            idle_snap.get("relay_open") == "on"
+                            or idle_snap.get("relay_close") == "on"
+                        )
+                        and str(self._load(self.paths.status).get("status") or "")
+                        != "pulse_active"
+                    ):
+                        try:
+                            idle_snap = self._force_both_off(read, switch)
+                        except LocalSafetyStop as off_exc:
+                            self._status(
+                                "locked",
+                                reason="idle_" + str(off_exc),
+                                off_commands_ok=False,
+                                **self._relay_snapshot(read),
+                            )
+                            active = False
+                            sleep(p.pause_seconds)
+                            continue
+                except Exception:
+                    pass
                 if cal.get("active"):
                     rem = store.remaining_calibration_s()
                     phase = str(cal.get("phase") or "")
                     if rem is not None and rem <= 0 and phase in ("requested", ""):
                         store.abort_calibration("calibration_expired_not_started")
+                        try:
+                            snap = self._force_both_off(read, switch)
+                        except LocalSafetyStop:
+                            snap = self._relay_snapshot(read)
+                        expired = {**store.telemetry(), **snap}
                         self._status(
                             "hold",
                             reason="calibration_expired_not_started",
-                            **store.telemetry(),
+                            **expired,
                         )
                         sleep(p.pause_seconds)
                         continue
@@ -1007,63 +1235,78 @@ class MixingValve:
                                 switch=switch,
                                 wait=pulse_wait,
                             )
-                        # Calibration snaps 0 %; immediately advertise resume so
-                        # Speciální never stays on "Kalibrace" / no-device.
+                        # Post-cal: both OFF proven inside _run_calibration_close.
+                        # Re-verify before advertising regulate (dead-time).
+                        snap = self._force_both_off(read, switch)
                         resume = {
                             **detail,
+                            **snap,
                             "reason": "post_calibrate_regulate",
                             "regulation_state": "regulating",
+                            "motion": snap.get("motion") or "hold",
                         }
                         self._status("local_running", **resume)
                         active = True
                     except LocalSafetyStop as exc:
-                        errors = []
-                        self._off_both(switch, errors)
+                        try:
+                            snap = self._force_both_off(read, switch)
+                            off_ok = True
+                        except LocalSafetyStop:
+                            snap = self._relay_snapshot(read)
+                            off_ok = False
                         self._status(
                             "locked",
                             reason="calibrate_" + str(exc),
-                            off_commands_ok=not errors,
+                            off_commands_ok=off_ok,
+                            **snap,
                         )
                         active = False
                     sleep(p.pause_seconds)
                     continue
                 state = self._load(self.paths.status)
                 if state.get("status") == "pulse_active":
-                    errs: list = []
-                    self._off_both(switch, errs)
+                    try:
+                        snap = self._force_both_off(read, switch)
+                        off_ok = True
+                    except LocalSafetyStop:
+                        snap = self._relay_snapshot(read)
+                        off_ok = False
                     self.position_store().abort_calibration(
                         "previous_pulse_interrupted"
                     )
                     self._status(
                         "locked",
                         reason="previous_pulse_interrupted",
-                        off_commands_ok=not errs,
+                        off_commands_ok=off_ok,
+                        **snap,
                     )
                     active = False
                     sleep(p.pause_seconds)
                     continue
                 if state.get("status") == "locked":
                     # Recoverable lock: once both OFF proven, resume local loop.
-                    # Permanent lock left Speciální on Kalibrace with no regulation.
                     reason = str(state.get("reason") or "")
                     recoverable = reason.startswith(
-                        ("calibrate_", "previous_pulse", "unclassified_", "relay_off")
+                        ("calibrate_", "previous_pulse", "unclassified_", "relay_off", "idle_")
                     ) or reason in (
                         "off_readback_unproven",
                         "pulse_on_or_wait_failed",
                         "previous_pulse_interrupted",
+                        "relay_interlock_opposite_on",
+                        "off_watchdog_required",
+                        "relays_both_on_interlock",
                     )
                     if recoverable:
                         try:
-                            self.require(
-                                self._off_verified(read),
-                                "locked_recovery_off_unproven",
-                            )
+                            snap = self._force_both_off(read, switch)
+                            recovered = {**store.telemetry(), **snap}
+                            motion = recovered.pop("motion", None) or "hold"
                             self._status(
                                 "local_running",
                                 reason="locked_recovered_" + reason,
                                 regulation_state="regulating",
-                                **store.telemetry(),
+                                motion=motion,
+                                **recovered,
                             )
                             active = True
                         except Exception:
@@ -1073,11 +1316,13 @@ class MixingValve:
                         sleep(p.pause_seconds)
                         continue
                 if not active:
+                    snap = self._relay_snapshot(read)
+                    boot = {**store.telemetry(), **snap}
                     self._status(
                         "local_running",
                         reason="regulation_loop_active",
                         regulation_state="regulating",
-                        **store.telemetry(),
+                        **boot,
                     )
                     active = True
                 try:
@@ -1096,7 +1341,9 @@ class MixingValve:
                     ):
                         store.request_calibration(mode="auto")
                         detail = {**detail, **store.telemetry(), "auto_calibrate": True}
-                    # Annotate regulation_state from the cycle action for UI.
+                    # Prefer actual relay motion over plan when present.
+                    snap = self._relay_snapshot(read)
+                    detail = {**detail, **snap}
                     if "regulation_state" not in detail:
                         detail = {
                             **detail,
@@ -1107,39 +1354,46 @@ class MixingValve:
                     self._status("local_running", **detail)
                 except LocalSafetyStop as exc:
                     reason = str(exc)
+                    try:
+                        snap = self._force_both_off(read, switch)
+                        off_ok = True
+                    except LocalSafetyStop:
+                        snap = self._relay_snapshot(read)
+                        off_ok = False
                     if reason in (
                         "floor_stale",
                         "floor_invalid",
                         "floor_overheat_or_invalid",
                         "floor_pump_not_running",
                     ):
-                        try:
-                            self.require(
-                                self._off_verified(read),
-                                "relay_off_unconfirmed_sensor_hold",
-                            )
-                            self._status("hold", reason=reason)
-                        except Exception:
-                            errors: list = []
-                            self._off_both(switch, errors)
+                        if off_ok:
+                            self._status("hold", reason=reason, **snap)
+                        else:
                             self._status(
                                 "locked",
                                 reason="relay_off_unconfirmed_sensor_hold",
-                                off_commands_ok=not errors,
+                                off_commands_ok=False,
+                                **snap,
                             )
                     else:
-                        errors = []
-                        self._off_both(switch, errors)
                         self._status(
-                            "locked", reason=reason, off_commands_ok=not errors
+                            "locked",
+                            reason=reason,
+                            off_commands_ok=off_ok,
+                            **snap,
                         )
                 except Exception as exc:
-                    errors = []
-                    self._off_both(switch, errors)
+                    try:
+                        snap = self._force_both_off(read, switch)
+                        off_ok = True
+                    except LocalSafetyStop:
+                        snap = self._relay_snapshot(read)
+                        off_ok = False
                     self._status(
                         "locked",
                         reason="unclassified_" + type(exc).__name__,
-                        off_commands_ok=not errors,
+                        off_commands_ok=off_ok,
+                        **snap,
                     )
                 sleep(p.pause_seconds)
             except Exception:

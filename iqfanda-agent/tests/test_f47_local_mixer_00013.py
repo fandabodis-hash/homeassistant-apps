@@ -322,10 +322,20 @@ class LocalMixerTests(unittest.TestCase):
             m.cycle(**args)
         self.assertEqual(rig.writes,[])
     def test_open_relay_active_no_motor_on(self):
+        """Stuck OPEN that ignores OFF must not allow a regulate pulse ON."""
         rig=self.activate();rig.states[m.OPEN]="on"
-        with self.assertRaises(m.LocalSafetyStop):
-            m.cycle(**rig.kwargs())
-        self.assertEqual(rig.writes,[])
+        def sticky(*,entity_id,desired_on):
+            rig.writes.append((entity_id,desired_on))
+            if desired_on:
+                rig.states[entity_id]="on"
+            elif entity_id!=m.OPEN:
+                # CLOSE OFF works; OPEN stays stuck ON
+                rig.states[entity_id]="off"
+        args=rig.kwargs();args["switch"]=sticky
+        with self.assertRaisesRegex(m.LocalSafetyStop,"off_readback_unproven"):
+            m.cycle(**args)
+        self.assertNotIn((m.CLOSE,True),rig.writes)
+        self.assertNotIn((m.OPEN,True),rig.writes)
     def test_failed_off_latches(self):
         rig=self.activate()
         def fail_off(*,entity_id,desired_on):

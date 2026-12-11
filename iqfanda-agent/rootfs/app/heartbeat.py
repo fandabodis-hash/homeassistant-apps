@@ -470,7 +470,9 @@ def send_heartbeat(config: dict) -> dict:
                          "last_calibrate_duration_s","last_calibrate_motor_on_s",
                          "seconds","auto_calibrate","kind",
                          "regulation_state","regulation_enabled",
-                         "temperature_mode","outdoor_c")
+                         "temperature_mode","outdoor_c",
+                         "relay_open","relay_close","relays_both_off",
+                         "relays_both_on")
                 communication_state["f47_local_mixing_00013"]={
                     key:local_status[key]
                     for key in allowed if key in local_status
