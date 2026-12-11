@@ -533,22 +533,33 @@ class MixingValve:
         return "local_saved"
 
     def ensure_setpoint_metadata(self) -> dict:
-        """Migrate legacy configs; demote cloud→local_saved across process restart."""
+        """Migrate legacy configs; demote cloud→local_saved across process restart.
+
+        Orphan disk targets (preflight/CAS leftovers without acceptance stamp) must NOT
+        keep regulating — that was the silent „cíl 25“ after 0.1.217 upgrade. Only
+        setpoints accepted via set_local_target (cloud/CAS) carry setpoint_accepted_utc
+        and may persist as local_saved across restart.
+        """
         cfg = self._load(self.paths.config)
         if not isinstance(cfg, dict) or not cfg:
             return cfg if isinstance(cfg, dict) else {}
         updated = dict(cfg)
         changed = False
         if "setpoint_accepted" not in updated:
-            # Pre-0.1.217 armed disk target: keep regulating (local_saved), no silent new default.
-            if self._valid_target(updated.get("target_c")):
-                updated["setpoint_accepted"] = True
-                updated["setpoint_source"] = "local_saved"
-                changed = True
-            else:
-                updated["setpoint_accepted"] = False
-                updated["setpoint_source"] = None
-                changed = True
+            # Pre-0.1.217 disk: wait for a real cloud/CAS accept (no silent local_saved).
+            updated["setpoint_accepted"] = False
+            updated["setpoint_source"] = None
+            changed = True
+        elif (
+            updated.get("setpoint_accepted") is True
+            and str(updated.get("setpoint_source") or "").strip().lower()
+            in {"local_saved", ""}
+            and not updated.get("setpoint_accepted_utc")
+        ):
+            # 0.1.217 auto-promoted orphan targets without acceptance stamp — revoke.
+            updated["setpoint_accepted"] = False
+            updated["setpoint_source"] = None
+            changed = True
         elif updated.get("setpoint_accepted") and updated.get("setpoint_source") == "cloud":
             # After agent restart, last cloud value is persisted local_saved until next PUT.
             # Detect restart via missing in-process mark on status.

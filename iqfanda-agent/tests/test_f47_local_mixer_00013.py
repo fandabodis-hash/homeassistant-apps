@@ -60,10 +60,13 @@ class LocalMixerTests(unittest.TestCase):
                 "pause_seconds":m.PAUSE_SECONDS},
             read=rig.read,registry=rig.registry,devices=rig.devices)
         if accept_setpoint:
-            # 0.1.217: enable alone does not authorize regulation target.
+            # 0.1.217+: enable alone does not authorize regulation target.
+            # Stamp utc so ensure_setpoint_metadata keeps legitimate local_saved.
+            from datetime import datetime, timezone
             cfg=m._load(m.CONFIG_PATH)
             cfg["setpoint_accepted"]=True
             cfg["setpoint_source"]="local_saved"
+            cfg["setpoint_accepted_utc"]=datetime.now(timezone.utc).isoformat()
             m._atomic(m.CONFIG_PATH,cfg)
         return rig
     def test_enable_is_read_only_and_exact(self):
@@ -414,6 +417,37 @@ class LocalMixerTests(unittest.TestCase):
         self.assertEqual(st.get("setpoint_status_cs"),"chybí cíl")
         self.assertEqual(st.get("target_source"),"none")
         self.assertFalse(st.get("regulation_enabled"))
+    def test_orphan_disk_25_revoked_without_acceptance_stamp(self):
+        """0.1.218: stuck disk 25 from 0.1.217 auto-promote must not keep regulating."""
+        rig=self.activate(Rig(temp=24.6),accept_setpoint=False)
+        # Simulate pre-0.1.217 / 0.1.217-promoted orphan (no setpoint_accepted_utc).
+        cfg=m._load(m.CONFIG_PATH)
+        cfg["target_c"]=25.0
+        cfg["setpoint_accepted"]=True
+        cfg["setpoint_source"]="local_saved"
+        cfg.pop("setpoint_accepted_utc",None)
+        m._atomic(m.CONFIG_PATH,cfg)
+        migrated=m._valve().ensure_setpoint_metadata()
+        self.assertFalse(migrated.get("setpoint_accepted"))
+        self.assertIsNone(migrated.get("setpoint_source"))
+        self.assertEqual(m._valve()._target_source_label(migrated),"none")
+        out=m.cycle(**rig.kwargs())
+        self.assertEqual(out["action"],"hold_missing_setpoint")
+        self.assertEqual(out.get("setpoint_status_cs"),"chybí cíl")
+        self.assertIsNone(out.get("target_c"))
+        self.assertEqual(rig.writes,[])
+    def test_pre217_disk_without_metadata_not_auto_accepted(self):
+        """Upgrade path: bare target_c on disk stays unaccepted until cloud/CAS."""
+        rig=self.activate(Rig(temp=24.6),accept_setpoint=False)
+        cfg=m._load(m.CONFIG_PATH)
+        cfg["target_c"]=25.0
+        cfg.pop("setpoint_accepted",None)
+        cfg.pop("setpoint_source",None)
+        cfg.pop("setpoint_accepted_utc",None)
+        m._atomic(m.CONFIG_PATH,cfg)
+        migrated=m._valve().ensure_setpoint_metadata()
+        self.assertFalse(migrated.get("setpoint_accepted"))
+        self.assertEqual(m.cycle(**rig.kwargs())["action"],"hold_missing_setpoint")
     def test_cloud_setpoint_after_start_then_restart_persists(self):
         """Setpoint arrives after boot; survives restart as local_saved; 43→38 live."""
         rig=self.activate(Rig(temp=24.6),accept_setpoint=False)
