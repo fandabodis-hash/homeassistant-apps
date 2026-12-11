@@ -345,6 +345,124 @@ class EquithermalCurveTests(unittest.TestCase):
         )
         self.assertEqual(out["effective_target_c"], 45.0)
 
+    def test_constant_accepts_any_configured_value_not_fixed_43(self):
+        """UI range 20–45: whatever client saves (e.g. 40 then 38) becomes the servo target."""
+        rig = self._arm()
+        for wanted in (40.0, 38.0, 22.0):
+            with self.subTest(wanted=wanted):
+                self.valve.set_local_target(
+                    identity={"device_uuid": self.profile.device_uuid},
+                    payload={
+                        "serial": self.profile.serial,
+                        "mode": "local_setpoint_only",
+                        "target_c": wanted,
+                        "source": "cloud_floor_mixing_v1",
+                        "temperature_mode": "constant",
+                        "control_locus": "agent_local_only",
+                        "cloud_target_supply_c": int(wanted),
+                    },
+                    read=rig.read,
+                )
+                rig.temp = float(wanted) - 5.0
+                rig.writes.clear()
+                report = self.valve.cycle(**rig.kwargs())
+                self.assertEqual(report["target_c"], wanted)
+                self.assertEqual(report.get("target_source"), "cloud")
+                self.assertEqual(report["action"], "open")
+
+    def test_equithermal_recalculates_when_outdoor_changes_mid_run(self):
+        """Live outdoor Δ must move effective target without a new cloud setpoint."""
+        outdoor = {"c": -10.0}
+
+        def make_read(base):
+            def read(e):
+                if e == "weather.home":
+                    return {
+                        "state": "cloudy",
+                        "attributes": {"temperature": outdoor["c"]},
+                        "last_updated": datetime.now(timezone.utc).isoformat(),
+                    }
+                return base(e)
+            return read
+
+        rig = self._arm(outdoor=-10)
+        base = rig.read
+        rig.read = make_read(base)
+        self.valve.set_local_target(
+            identity={"device_uuid": self.profile.device_uuid},
+            payload={
+                "serial": self.profile.serial,
+                "mode": "local_setpoint_only",
+                "target_c": 30.0,
+                "source": "cloud_floor_mixing_v1",
+                "temperature_mode": "equithermal",
+                "curve": self.curve,
+                "control_locus": "agent_local_only",
+                "cloud_target_supply_c": 30,
+                "outdoor_c": -10.0,
+                "outdoor_utc": datetime.now(timezone.utc).isoformat(),
+            },
+            read=rig.read,
+        )
+        rig.temp = 25.0
+        first = self.valve.cycle(**rig.kwargs())
+        self.assertEqual(first["target_c"], 36.0)  # curve @ -10
+        self.assertEqual(first["action"], "open")
+        # Outdoor warms; curve @ 0 → 32 °C — no new set_local_target.
+        outdoor["c"] = 0.0
+        rig.writes.clear()
+        second = self.valve.cycle(**rig.kwargs())
+        self.assertEqual(second["target_c"], 32.0)
+        self.assertEqual(second["temperature_mode"], "equithermal")
+        self.assertEqual(second.get("target_source"), "cloud")
+        # Still colder than 32 → keep opening toward new target.
+        self.assertEqual(second["action"], "open")
+
+    def test_equithermal_persists_across_restart_and_recalculates(self):
+        """After restart, local_saved keeps mode+curve; HA outdoor drives a new target."""
+        outdoor = {"c": -10.0}
+        rig = self._arm(outdoor=-10)
+        base = rig.read
+
+        def read(e):
+            if e == "weather.home":
+                return {
+                    "state": "cloudy",
+                    "attributes": {"temperature": outdoor["c"]},
+                    "last_updated": datetime.now(timezone.utc).isoformat(),
+                }
+            return base(e)
+
+        rig.read = read
+        self.valve.set_local_target(
+            identity={"device_uuid": self.profile.device_uuid},
+            payload={
+                "serial": self.profile.serial,
+                "mode": "local_setpoint_only",
+                "target_c": 30.0,
+                "source": "cloud_floor_mixing_v1",
+                "temperature_mode": "equithermal",
+                "curve": self.curve,
+                "control_locus": "agent_local_only",
+                "cloud_target_supply_c": 30,
+                "outdoor_c": -10.0,
+                "outdoor_utc": datetime.now(timezone.utc).isoformat(),
+            },
+            read=rig.read,
+        )
+        # Process restart: clear session mark → cloud demotes to local_saved.
+        self.valve._atomic(self.valve.paths.status, {})
+        migrated = self.valve.ensure_setpoint_metadata()
+        self.assertEqual(migrated.get("setpoint_source"), "local_saved")
+        self.assertEqual(migrated.get("temperature_mode"), "equithermal")
+        self.assertTrue(migrated.get("setpoint_accepted"))
+        outdoor["c"] = 5.0  # curve → 30
+        rig.temp = 24.0
+        report = self.valve.cycle(**rig.kwargs())
+        self.assertEqual(report["target_c"], 30.0)
+        self.assertEqual(report.get("target_source"), "local_saved")
+        self.assertEqual(report["action"], "open")
+
 
 class Migration00013ParityTests(unittest.TestCase):
     """Shadow: generic PROFILE_00013 must match f47 facade decisions."""
