@@ -42,6 +42,7 @@ class PositionStoreTests(unittest.TestCase):
 
     def test_expired_requested_clears_active(self):
         past = datetime.now(timezone.utc) - timedelta(seconds=5)
+        requested = past - timedelta(seconds=150)
         self.store._atomic(
             self.store.paths.calibration,
             {
@@ -50,16 +51,30 @@ class PositionStoreTests(unittest.TestCase):
                 "mode": "manual",
                 "phase": "requested",
                 "duration_s": 150.0,
-                "started_utc": (past - timedelta(seconds=150)).isoformat(),
-                "ends_utc": past.isoformat(),
-                "requested_utc": (past - timedelta(seconds=150)).isoformat(),
+                "started_utc": requested.isoformat(),
+                "ends_utc": None,
+                "must_start_by_utc": past.isoformat(),
+                "requested_utc": requested.isoformat(),
             },
         )
-        self.assertEqual(self.store.remaining_calibration_s(), 0.0)
+        # Queued calibrate keeps full stroke remaining; grace clock expires separately.
+        self.assertEqual(self.store.remaining_calibration_s(), 150.0)
+        self.assertEqual(self.store.start_grace_remaining_s(), 0.0)
         self.store.abort_calibration("calibration_expired_not_started")
         tele = self.store.telemetry()
         self.assertFalse(tele["calibration_active"])
         self.assertIsNone(tele["calibration_remaining_s"])
+
+    def test_request_does_not_start_stroke_timer(self):
+        cal = self.store.request_calibration(mode="manual")
+        self.assertIsNone(cal.get("ends_utc"))
+        self.assertEqual(self.store.remaining_calibration_s(), 150.0)
+        self.assertGreater(self.store.start_grace_remaining_s(), 500.0)
+        self.store.mark_calibration_running()
+        rem = self.store.remaining_calibration_s()
+        self.assertGreater(rem, 149.0)
+        self.assertLessEqual(rem, 150.0)
+        self.assertIsNone(self.store.start_grace_remaining_s())
 
     def test_restart_persists_position(self):
         self.store.apply_pulse("open", 24.0)  # 20 % from uncalibrated mid→ wait
@@ -346,12 +361,13 @@ class MixerPositionIntegrationTests(unittest.TestCase):
 
         def sleep(seconds):
             steps["n"] += 1
-            # After calibrate iteration + one regulate pulse, stop.
-            if steps["n"] >= 2:
-                raise KeyboardInterrupt
             # Advance OWON so open is allowed after cal close pulse stamp.
-            rig.temp = 28.0
-            rig.reported_at = datetime.now(timezone.utc)
+            if steps["n"] == 1:
+                rig.temp = 28.0
+                rig.reported_at = datetime.now(timezone.utc)
+            # Interruptible settle uses 1 s chunks — stop once OPEN pulsed.
+            if (m.OPEN, True) in rig.writes or steps["n"] > 500:
+                raise KeyboardInterrupt
 
         with self.assertRaises(KeyboardInterrupt):
             m.run_forever(

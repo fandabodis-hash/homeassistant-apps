@@ -3590,6 +3590,64 @@ def execute_zigbee_servo_local_calibrate_v1(
     )
 
 
+# LOCAL manual jog + channel map (Speciální). Short pulses only; Agent interlock.
+def execute_zigbee_servo_local_manual_v1(
+    *, identity: dict[str, Any], command_id: str,
+    command_payload: dict[str, Any],
+) -> None:
+    """Enter/exit manual, pulse open/close, stop, or set channel1_role."""
+    from f47_local_mixer_00013 import (
+        LocalSafetyStop,
+        enter_manual_mode,
+        exit_manual_mode,
+        manual_pulse,
+        manual_stop,
+        set_channel1_role,
+    )
+    action = str((command_payload or {}).get("action") or "").strip().lower()
+    try:
+        if action in ("set_channel1_role", "channel_map", "set_map"):
+            detail = set_channel1_role(identity=identity, payload=command_payload)
+        elif action in ("enter", "manual_enter", "start"):
+            detail = enter_manual_mode(identity=identity, payload=command_payload)
+        elif action in ("exit", "manual_exit", "end"):
+            detail = exit_manual_mode(identity=identity, payload=command_payload)
+        elif action in ("stop", "manual_stop"):
+            detail = manual_stop(identity=identity, payload=command_payload)
+        elif action in (
+            "pulse_open", "open", "pulse_close", "close", "otevirat", "zavirat",
+            "otevírat", "zavírat",
+        ):
+            detail = manual_pulse(identity=identity, payload=command_payload)
+        else:
+            raise LocalSafetyStop("manual_action_invalid")
+    except LocalSafetyStop as exc:
+        submit_command_result(
+            identity=identity, command_id=command_id, status="failed",
+            result={"worker": "command_worker",
+                    "executor": "zigbee_servo_local_manual_v1",
+                    "reason": str(exc), "actuation": False},
+            error_message="local manual refused: " + str(exc),
+        )
+        return
+    except Exception as exc:
+        submit_command_result(
+            identity=identity, command_id=command_id, status="failed",
+            result={"worker": "command_worker",
+                    "executor": "zigbee_servo_local_manual_v1",
+                    "reason": type(exc).__name__, "actuation": False},
+            error_message="local manual error: " + type(exc).__name__,
+        )
+        return
+    submit_command_result(
+        identity=identity, command_id=command_id, status="succeeded",
+        result={"worker": "command_worker",
+                "executor": "zigbee_servo_local_manual_v1",
+                "details": detail,
+                "actuation": bool(detail.get("actuation"))},
+    )
+
+
 # PHASE47_R161_00013_ONE_TIME_LOCAL_CONTROL_ARM
 def execute_zigbee_servo_local_enable_v1(
     *, identity: dict[str, Any], command_id: str,
@@ -4222,6 +4280,13 @@ def execute_command(
     if command_type == "zigbee_servo_local_calibrate_v1":
         execute_zigbee_servo_local_calibrate_v1(
             identity=identity,command_id=command_id,
+            command_payload=command_payload,
+        )
+        return
+
+    if command_type == "zigbee_servo_local_manual_v1":
+        execute_zigbee_servo_local_manual_v1(
+            identity=identity, command_id=command_id,
             command_payload=command_payload,
         )
         return

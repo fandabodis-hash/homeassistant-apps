@@ -225,6 +225,45 @@ def request_calibration(*, identity: dict, payload: dict) -> dict:
     return _valve().request_calibration(identity=identity, payload=payload)
 
 
+def set_channel1_role(*, identity: dict, payload: dict) -> dict:
+    return _valve().set_channel1_role(identity=identity, payload=payload)
+
+
+def enter_manual_mode(*, identity: dict, payload: dict) -> dict:
+    return _valve().enter_manual_mode(identity=identity, payload=payload)
+
+
+def exit_manual_mode(*, identity: dict, payload: dict | None = None, reason: str = "manual_exit") -> dict:
+    return _valve().exit_manual_mode(identity=identity, payload=payload, reason=reason)
+
+
+def manual_stop(*, identity: dict, payload: dict, read=None, switch=None) -> dict:
+    return _valve().manual_stop(identity=identity, payload=payload, read=read, switch=switch)
+
+
+def manual_pulse(
+    *,
+    identity: dict,
+    payload: dict,
+    read=None,
+    registry=None,
+    devices=None,
+    switch=None,
+    wait=None,
+) -> dict:
+    import time as _time
+
+    return _valve().manual_pulse(
+        identity=identity,
+        payload=payload,
+        read=read,
+        registry=registry,
+        devices=devices,
+        switch=switch,
+        wait=_time.sleep if wait is None else wait,
+    )
+
+
 def run_forever(
     *,
     read=None,

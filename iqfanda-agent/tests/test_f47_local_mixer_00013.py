@@ -211,7 +211,8 @@ class LocalMixerTests(unittest.TestCase):
                 load_identity=lambda:{"device_uuid":m.UUID})
         self.assertEqual(m._load(m.STATUS_PATH)["status"],"hold")
         self.assertNotIn((m.CLOSE,True),rig.writes)
-        self.assertEqual(seen,[m.PAUSE_SECONDS])
+        # Interruptible settle sleeps ≤1 s chunks (wake on queued calibrate/manual).
+        self.assertEqual(seen,[min(1.0, m.PAUSE_SECONDS)])
     def test_dynamic_target_38_opens_at_29_9(self):
         # 29.9 vs 30.0 is inside 0.5 C deadband; 38 C target must open.
         rig=self.activate(Rig(temp=29.9))
@@ -397,30 +398,35 @@ class LocalMixerTests(unittest.TestCase):
         pauses=[]
         def wait(seconds):
             pauses.append(seconds)
-            if len(pauses)==3:
+            # Stop after 3 CLOSE pulses and at least one full settle window.
+            if rig.writes.count((m.CLOSE,True))>=3 and sum(pauses)+1e-9>=m.PAUSE_SECONDS:
+                raise KeyboardInterrupt
+            if sum(pauses)>4*m.PAUSE_SECONDS:
                 raise KeyboardInterrupt
         with self.assertRaises(KeyboardInterrupt):
             m.run_forever(read=rig.read,registry=rig.registry,
                 devices=rig.devices,switch=rig.switch,sleep=wait,
                 pulse_wait=rig.sleep,
                 load_identity=lambda:{"device_uuid":m.UUID})
-        self.assertEqual(pauses,[m.PAUSE_SECONDS,m.PAUSE_SECONDS,m.PAUSE_SECONDS])
         self.assertEqual(rig.sleeps.count(m.PULSE_SECONDS_FAR),3)
         self.assertEqual(rig.writes.count((m.CLOSE,True)),3)
         self.assertNotIn((m.OPEN,True),rig.writes)
         self.assertEqual(rig.states[m.OPEN],"off")
         self.assertEqual(rig.states[m.CLOSE],"off")
+        self.assertTrue(all(s<=1.0+1e-9 for s in pauses))
     def test_startup_uses_only_local_ha_and_30s_pause(self):
         rig=self.activate()
         sleeps=[]
         def wait(seconds):
             sleeps.append(seconds)
-            raise KeyboardInterrupt
+            if sum(sleeps)+1e-9>=m.PAUSE_SECONDS:
+                raise KeyboardInterrupt
         with self.assertRaises(KeyboardInterrupt):
             m.run_forever(read=rig.read,registry=rig.registry,
                 devices=rig.devices,switch=rig.switch,
                 sleep=wait,load_identity=lambda:{"device_uuid":m.UUID})
-        self.assertEqual(sleeps,[m.PAUSE_SECONDS])
+        self.assertAlmostEqual(sum(sleeps),m.PAUSE_SECONDS,places=5)
+        self.assertTrue(all(s<=1.0+1e-9 for s in sleeps))
         self.assertIn((m.CLOSE,True),rig.writes)
     def test_unfinished_pulse_does_not_resume(self):
         rig=self.activate()
@@ -434,7 +440,7 @@ class LocalMixerTests(unittest.TestCase):
                 devices=rig.devices,switch=rig.switch,
                 sleep=wait,load_identity=lambda:{"device_uuid":m.UUID})
         self.assertEqual(m._load(m.STATUS_PATH)["status"],"locked")
-        self.assertEqual(sleeps,[m.PAUSE_SECONDS])
+        self.assertEqual(sleeps,[min(1.0, m.PAUSE_SECONDS)])
         self.assertNotIn((m.CLOSE,True),rig.writes)
 
 class MixingPlantSimulation(unittest.TestCase):

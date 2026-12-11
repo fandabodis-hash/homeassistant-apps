@@ -16,6 +16,10 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+# Requested calibration may sit in the mixer loop queue (pause sleep).
+# Stroke timer (ends_utc) starts only at motor_on — not at queue time.
+CALIBRATION_START_GRACE_S = 600.0
+
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
@@ -212,8 +216,10 @@ class ValvePositionStore:
             "phase": "requested",
             "duration_s": self.calibration_seconds,
             "started_utc": _iso(started),
-            "ends_utc": _iso(
-                started + timedelta(seconds=self.calibration_seconds)
+            # Stroke countdown starts at mark_calibration_running (motor_on).
+            "ends_utc": None,
+            "must_start_by_utc": _iso(
+                started + timedelta(seconds=CALIBRATION_START_GRACE_S)
             ),
             "requested_utc": _iso(started),
         }
@@ -227,8 +233,16 @@ class ValvePositionStore:
         cal = self.read_calibration()
         if not cal.get("active"):
             raise RuntimeError("calibration_not_active")
+        now = _now()
+        try:
+            duration = float(cal.get("duration_s") or self.calibration_seconds)
+        except (TypeError, ValueError):
+            duration = self.calibration_seconds
+        if not math.isfinite(duration) or duration <= 0:
+            duration = self.calibration_seconds
         cal["phase"] = "motor_on"
-        cal["motor_started_utc"] = _iso(_now())
+        cal["motor_started_utc"] = _iso(now)
+        cal["ends_utc"] = _iso(now + timedelta(seconds=duration))
         self._atomic(self.paths.calibration, cal)
         data = self.read()
         data["motion"] = "calibrating"
@@ -265,13 +279,41 @@ class ValvePositionStore:
         return self.write(data)
 
     def remaining_calibration_s(self) -> float | None:
+        """Motor CLOSE time left. Queued (requested) keeps full duration_s."""
         cal = self.read_calibration()
         if not cal.get("active"):
             return None
+        phase = str(cal.get("phase") or "")
+        try:
+            duration = float(cal.get("duration_s") or self.calibration_seconds)
+        except (TypeError, ValueError):
+            duration = self.calibration_seconds
+        if not math.isfinite(duration) or duration <= 0:
+            duration = self.calibration_seconds
+        if phase in ("requested", ""):
+            # Do not burn the ~150 s stroke while waiting for the mixer loop.
+            return float(duration)
         ends = _parse_iso(cal.get("ends_utc"))
         if ends is None:
-            return float(cal.get("duration_s") or self.calibration_seconds)
+            return float(duration)
         return max(0.0, (ends - _now()).total_seconds())
+
+    def start_grace_remaining_s(self) -> float | None:
+        """Seconds left to start motor_on before queued calibrate expires."""
+        cal = self.read_calibration()
+        if not cal.get("active"):
+            return None
+        phase = str(cal.get("phase") or "")
+        if phase not in ("requested", ""):
+            return None
+        deadline = _parse_iso(cal.get("must_start_by_utc"))
+        if deadline is None:
+            # Legacy payloads used ends_utc as a request-time deadline.
+            ends = _parse_iso(cal.get("ends_utc"))
+            if ends is None:
+                return float(CALIBRATION_START_GRACE_S)
+            return max(0.0, (ends - _now()).total_seconds())
+        return max(0.0, (deadline - _now()).total_seconds())
 
     def should_auto_calibrate(self, *, action: str, floor_c: float | None,
                               max_floor_c: float) -> bool:

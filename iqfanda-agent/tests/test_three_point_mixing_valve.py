@@ -544,3 +544,188 @@ class OfflineAstTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ManualAndChannelMapTests(unittest.TestCase):
+    """0.1.212: manual jog + channel1_role swap + calibrate timer at motor_on."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.profile = tp.MixingValveProfile(
+            device_uuid="gen2-demo-uuid",
+            serial="F800711-TNG-DEMO02",
+            ieee="11:22:33:44:55:66:77:88",
+            registry="registry-demo",
+            open_entity="switch.demo_ch1",
+            close_entity="switch.demo_ch2",
+            pump_entity="switch.demo_pump",
+            supply_sensor="sensor.demo_supply",
+            calibration_seconds=3.0,
+            generation_supported=(1, 2),
+        )
+        self.valve = _valve(self.profile, self.tmp.name)
+        self.rig = Rig(self.profile, temp=34.0)
+        self.valve.enable(
+            identity={"device_uuid": self.profile.device_uuid},
+            payload={
+                "serial": self.profile.serial,
+                "mode": "local_ha_only_v1",
+                "target_c": 30.0,
+                "pulse_seconds": self.profile.pulse_seconds,
+                "pause_seconds": self.profile.pause_seconds,
+            },
+            read=self.rig.read,
+            registry=self.rig.registry,
+            devices=self.rig.devices,
+        )
+
+    def test_channel1_close_swaps_calibrate_entity(self):
+        identity = {"device_uuid": self.profile.device_uuid}
+        out = self.valve.set_channel1_role(
+            identity=identity,
+            payload={
+                "serial": self.profile.serial,
+                "mode": "local_manual_v1",
+                "channel1_role": "close",
+                "action": "set_channel1_role",
+            },
+        )
+        self.assertEqual(out["channel1_role"], "close")
+        self.assertEqual(out["open_entity"], self.profile.close_entity)
+        self.assertEqual(out["close_entity"], self.profile.open_entity)
+        self.valve.request_calibration(
+            identity=identity,
+            payload={
+                "serial": self.profile.serial,
+                "mode": "local_calibrate_close_v1",
+                "trigger": "manual",
+            },
+        )
+        store = self.valve.position_store()
+        started = datetime.now(timezone.utc)
+        store._atomic(
+            self.valve.paths.calibration,
+            {
+                "schema": 1,
+                "active": True,
+                "mode": "manual",
+                "phase": "requested",
+                "duration_s": 1.0,
+                "started_utc": started.isoformat(),
+                "ends_utc": None,
+                "must_start_by_utc": (started + timedelta(seconds=600)).isoformat(),
+                "requested_utc": started.isoformat(),
+            },
+        )
+        detail = self.valve._run_calibration_close(
+            read=self.rig.read,
+            registry=self.rig.registry,
+            devices=self.rig.devices,
+            switch=self.rig.switch,
+            wait=self.rig.sleep,
+        )
+        self.assertEqual(detail["action"], "calibrated_close")
+        # channel1=close → CLOSE ON uses physical ch1 (profile.open_entity)
+        self.assertIn((self.profile.open_entity, True), self.rig.writes)
+        self.assertNotIn((self.profile.close_entity, True), self.rig.writes)
+
+    def test_manual_pulse_open_close_stop_and_pause_regulate(self):
+        identity = {"device_uuid": self.profile.device_uuid}
+        entered = self.valve.enter_manual_mode(
+            identity=identity,
+            payload={
+                "serial": self.profile.serial,
+                "mode": "local_manual_v1",
+                "action": "enter",
+                "timeout_s": 120,
+                "pulse_seconds": 2,
+            },
+        )
+        self.assertTrue(entered["manual_mode_active"])
+        status = json.loads(self.valve.paths.status.read_text(encoding="utf-8"))
+        self.assertFalse(status.get("regulation_enabled"))
+        # Auto cycle must not run while manual — call cycle would still work if
+        # invoked directly; run_forever skips. Pulse open for 2 s.
+        opened = self.valve.manual_pulse(
+            identity=identity,
+            payload={
+                "serial": self.profile.serial,
+                "mode": "local_manual_v1",
+                "action": "pulse_open",
+                "pulse_seconds": 2.0,
+            },
+            read=self.rig.read,
+            registry=self.rig.registry,
+            devices=self.rig.devices,
+            switch=self.rig.switch,
+            wait=self.rig.sleep,
+        )
+        self.assertEqual(opened["direction"], "open")
+        self.assertIn((self.profile.open_entity, True), self.rig.writes)
+        self.assertEqual(self.rig.states[self.profile.open_entity], "off")
+        self.assertEqual(self.rig.states[self.profile.close_entity], "off")
+        self.rig.writes.clear()
+        closed = self.valve.manual_pulse(
+            identity=identity,
+            payload={
+                "serial": self.profile.serial,
+                "mode": "local_manual_v1",
+                "action": "pulse_close",
+                "pulse_seconds": 2.0,
+            },
+            read=self.rig.read,
+            registry=self.rig.registry,
+            devices=self.rig.devices,
+            switch=self.rig.switch,
+            wait=self.rig.sleep,
+        )
+        self.assertEqual(closed["direction"], "close")
+        self.assertIn((self.profile.close_entity, True), self.rig.writes)
+        stopped = self.valve.manual_stop(
+            identity=identity,
+            payload={
+                "serial": self.profile.serial,
+                "mode": "local_manual_v1",
+                "action": "stop",
+            },
+            read=self.rig.read,
+            switch=self.rig.switch,
+        )
+        self.assertTrue(stopped["manual_mode_active"])
+        self.assertTrue(stopped.get("relays_both_off"))
+        exited = self.valve.exit_manual_mode(identity=identity)
+        self.assertFalse(exited["manual_mode_active"])
+        status = json.loads(self.valve.paths.status.read_text(encoding="utf-8"))
+        self.assertTrue(status.get("regulation_enabled"))
+
+    def test_calibrate_full_duration_despite_queue_age(self):
+        """Stroke timer starts at motor_on — queued age must not shorten CLOSE ON."""
+        identity = {"device_uuid": self.profile.device_uuid}
+        store = self.valve.position_store()
+        started = datetime.now(timezone.utc) - timedelta(seconds=60)
+        store._atomic(
+            self.valve.paths.calibration,
+            {
+                "schema": 1,
+                "active": True,
+                "mode": "manual",
+                "phase": "requested",
+                "duration_s": 3.0,
+                "started_utc": started.isoformat(),
+                "ends_utc": None,
+                "must_start_by_utc": (started + timedelta(seconds=600)).isoformat(),
+                "requested_utc": started.isoformat(),
+            },
+        )
+        self.assertEqual(store.remaining_calibration_s(), 3.0)
+        detail = self.valve._run_calibration_close(
+            read=self.rig.read,
+            registry=self.rig.registry,
+            devices=self.rig.devices,
+            switch=self.rig.switch,
+            wait=self.rig.sleep,
+        )
+        self.assertEqual(detail["action"], "calibrated_close")
+        # wait() saw full ~3 s (not ~0 after 60 s queue age)
+        self.assertTrue(any(abs(s - 3.0) < 0.05 for s in self.rig.sleeps), self.rig.sleeps)
