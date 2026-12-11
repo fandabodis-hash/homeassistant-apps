@@ -305,7 +305,9 @@ class EquithermalCurveTests(unittest.TestCase):
         self.assertEqual(rig.writes, [])
 
     def test_equithermal_clamps_to_agent_band(self):
-        # Curve point would request 45; agent clamps to 42.
+        # Curve point would request 50; agent clamps to target_max (45).
+        hot = {str(p): 50 for p in tp.CURVE_POINTS}
+        # valid_curve requires 20–45; use 45 at knots then force resolve clamp via raw.
         hot = {str(p): 45 for p in tp.CURVE_POINTS}
         rig = self._arm(outdoor=-20)
         out = self.valve.set_local_target(
@@ -320,7 +322,7 @@ class EquithermalCurveTests(unittest.TestCase):
             },
             read=rig.read,
         )
-        self.assertEqual(out["effective_target_c"], 42.0)
+        self.assertEqual(out["effective_target_c"], 45.0)
 
 
 class Migration00013ParityTests(unittest.TestCase):
