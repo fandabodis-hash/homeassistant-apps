@@ -1,4 +1,4 @@
-"""F47 R172: exact-model HA-only mixing — adaptive pulse / 30 s settle."""
+"""F47 R172: exact-model HA-only mixing — proportional pulse / 60 s settle."""
 import json
 import tempfile
 import unittest
@@ -93,13 +93,21 @@ class LocalMixerTests(unittest.TestCase):
         self.assertEqual(result["action"],"close")
         self.assertEqual(result["seconds"],m.PULSE_SECONDS_FAR)
         self.assertEqual(m._load(m.CONFIG_PATH)["pulse_seconds"],5.0)
-    def test_reject_other_legacy_pulse_config(self):
+    def test_reject_out_of_band_timing_config(self):
+        """Configurable timing is allowed in-band; out-of-band pause/pulse disarms."""
         rig=self.activate()
         cfg=m._load(m.CONFIG_PATH)
-        cfg["pulse_seconds"]=4.0
+        cfg["pulse_seconds"]=4.0  # valid base within 1–6 s
+        m._atomic(m.CONFIG_PATH,cfg)
+        self.assertTrue(m.is_armed({"device_uuid":m.UUID}))
+        cfg["pause_seconds"]=5.0  # below PAUSE_SECONDS_MIN=15
         m._atomic(m.CONFIG_PATH,cfg)
         self.assertFalse(m.is_armed({"device_uuid":m.UUID}))
         self.assertEqual(rig.writes,[])
+        cfg["pause_seconds"]=60.0
+        cfg["pulse_seconds"]=99.0  # above PULSE_BASE_MAX
+        m._atomic(m.CONFIG_PATH,cfg)
+        self.assertFalse(m.is_armed({"device_uuid":m.UUID}))
     def test_wrong_model_never_arms(self):
         rig=Rig()
         with self.assertRaises(m.LocalSafetyStop):
@@ -110,10 +118,13 @@ class LocalMixerTests(unittest.TestCase):
                 read=rig.read,registry=rig.registry,devices=rig.devices)
         self.assertEqual(rig.writes,[])
     def test_adaptive_pulse_near_mid_far(self):
+        # Proportional: clamp(min, base*|ΔT|/ref, max); defaults min=1.5, base=2.5@1.5°C, max=4.0
         self.assertEqual(m.pulse_seconds_for_error(0.6),m.PULSE_SECONDS_NEAR)
         self.assertEqual(m.pulse_seconds_for_error(1.5),m.PULSE_SECONDS_MID)
-        self.assertEqual(m.pulse_seconds_for_error(2.9),m.PULSE_SECONDS_MID)
+        self.assertEqual(m.pulse_seconds_for_error(2.9),m.PULSE_SECONDS_FAR)
         self.assertEqual(m.pulse_seconds_for_error(3.0),m.PULSE_SECONDS_FAR)
+        self.assertEqual(m.pulse_seconds_for_error(0.9),1.5)
+        self.assertEqual(m.pulse_seconds_for_error(2.0),round(2.5*2.0/1.5,2))
     def test_close_far_error_uses_far_pulse(self):
         rig=self.activate()
         result=m.cycle(**rig.kwargs())
@@ -236,6 +247,39 @@ class LocalMixerTests(unittest.TestCase):
         self.assertFalse(out["actuation"])
         self.assertEqual(rig.writes,[])
         self.assertEqual(m.cycle(**rig.kwargs())["action"],"open")
+    def test_cloud_bridge_persists_step_and_pause_locally(self):
+        """Cloud delivers timing once; Agent keeps it after restart (no cloud loop)."""
+        rig=self.activate(Rig(temp=29.9))
+        out=m.set_local_target(
+            identity={"device_uuid":m.UUID},
+            payload={
+                "serial":m.SERIAL,
+                "mode":"local_setpoint_only",
+                "target_c":38.0,
+                "source":"cloud_floor_mixing_v1",
+                "pulse_seconds":2.0,
+                "pause_seconds":90.0,
+                "pulse_seconds_min":1.0,
+                "pulse_seconds_max":3.5,
+                "pulse_error_ref_c":1.5,
+            },
+            read=rig.read,
+        )
+        self.assertEqual(out["action"],"local_setpoint_saved")
+        cfg=m._load(m.CONFIG_PATH)
+        self.assertEqual(cfg["pulse_seconds"],2.0)
+        self.assertEqual(cfg["pause_seconds"],90.0)
+        self.assertEqual(cfg["pulse_seconds_min"],1.0)
+        self.assertEqual(cfg["pulse_seconds_max"],3.5)
+        self.assertEqual(cfg["pulse_error_ref_c"],1.5)
+        self.assertTrue(m.is_armed({"device_uuid":m.UUID}))
+        # Proportional uses persisted base/min/max (still local, no cloud).
+        self.assertEqual(m.pulse_seconds_for_error(1.5),2.0)
+        self.assertEqual(m.pulse_seconds_for_error(0.3),1.0)
+        self.assertEqual(m.pulse_seconds_for_error(4.0),3.5)
+        report=m.cycle(**rig.kwargs())
+        self.assertEqual(report["action"],"open")
+        self.assertEqual(report["pause_seconds"],90.0)
     def test_portal_value_cannot_change_target_without_config_command(self):
         rig=self.activate(Rig(temp=29.9))
         self.assertEqual(m._local_target({"device_uuid":m.UUID}),30)
@@ -496,6 +540,20 @@ class MixingPlantSimulation(unittest.TestCase):
         new=self._new(report_period=10.0,duration_s=1200,tau=35.0)
         self.assertLess(new["reversals"],old["reversals"])
         self.assertLess(new["motor_on"],old["motor_on"])
+
+    def test_floor_tau_variants_no_overshoot_or_stall(self):
+        """Realistic underfloor delays: settle without hunting or endless wait."""
+        for tau in (30.0, 60.0, 120.0, 180.0):
+            with self.subTest(tau=tau):
+                out=self._new(report_period=45.0,duration_s=2400,tau=tau,
+                              start_temp=29.7,valve0=0.2)
+                self.assertLess(out["final_err"],2.0,msg=f"tau={tau} stall")
+                self.assertLessEqual(out["overshoot"],1.2,msg=f"tau={tau} overshoot")
+                self.assertLessEqual(out["reversals"],6,msg=f"tau={tau} hunting")
+                self.assertGreater(out["temp"],31.0,msg=f"tau={tau} no progress")
+
+    def test_pause_default_is_sixty_seconds(self):
+        self.assertEqual(m.PAUSE_SECONDS,60.0)
 
 class OfflineLocalMixerTests(unittest.TestCase):
     """Prove mixing loop stays local HA-only across restart / no internet."""

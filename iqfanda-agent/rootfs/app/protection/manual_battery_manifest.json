@@ -1,12 +1,12 @@
 {
-  "agent_version": "0.1.210",
+  "agent_version": "0.1.211",
   "build_inputs": {
     "Dockerfile": "663f98d078e3873a5ba253a9b1703dc3158f5b5840b974bb41b6a2737d91f1ef",
-    "config.yaml": "e8c74a27514b47e9aae660e3ea28d34a1ce38f866fa7210de8abb4cb85b44c16"
+    "config.yaml": "b2fa19eb85758e565f0475a3bef307d4b827f18fb3db999e7ed204d606525dfb"
   },
   "feature": "local_manual_battery",
   "files": {
-    "VERSION": "812c03643c81915f03b0d1dff327ce772cbb4cbda625f261a6028e33558d3c50",
+    "VERSION": "11c4ab83341ee3a6a612daa7853cdc6f00b1dc48b75dd5e80f9e130bde0b33d6",
     "battery_control_canary.py": "27d4538b8388bd8ca065c26f1cab4fc9e26d026e603a338c3f79a4b667f07a9d",
     "command_worker.py": "55d2940a21ca5a072d7090a129950f808dad0c89db2b27b4738ddfb275b27c29",
     "communication/battery_control_safety.py": "c1637e26fb9b9a17e17c405b7e0e5f92c2d18dcb0165eaf4727793804c518284",
@@ -27,7 +27,7 @@
     "communication/inverter_profiles/goodwe_et_15_30kw.json": "35ce7a5b99f4ff092a209847e260e600e7abf955b3b568b2dbe56b6e318cad3f",
     "communication/inverter_profiles/solax_x3_hybrid_g4.json": "2e571117bbc0a1c455890388f618319b5417f3cf2bf548e1e51222179a811e38",
     "communication/json_utils.py": "5e622e084388923234c044aec1a6199d67a545306649430734c1d8453dc3f8ac",
-    "communication/midea_00019_power.py": "10b4b749030c0dfb54be01632cfa6d34217d7db47e7aa7f4d288e2c8c3bb7ff7",
+    "communication/midea_00019_power.py": "99f0e9b43d75343d4289fc647864d06e211e3ca31733c921a7a6baed7231930c",
     "communication/modbus_bus_lock.py": "a5b1e7366e816545e0e3eefbfb1c99c609f85271144d21727b54acbfff4da00c",
     "communication/solareast_00016_heartbeat.py": "d7d48594039835911ccf83df2c29a319b46468646ccbfa0f026e5f25cbbfc4f1",
     "communication/solareast_00016_live.py": "08a135730fc82e807629ff8d81fefc93004575a3643f1f8019a211955d6becbc",
@@ -58,7 +58,7 @@
     "foxess_00018_owner_recovery.py": "ccdce2c0ba98ee80b8b447a8242797c86aba2064bcff843995866760e4c1cf9c",
     "foxess_start_diagnostics.py": "c9d5c697f8a3f61f6333aea0216a1f4e3fc126db2f0c7427062c51133ba31557",
     "foxess_zero_remote_release.py": "be53097b8d74433c0d51276b5d53c52fb3af515a4376b7d8c8aa76ee6705abac",
-    "heartbeat.py": "3042bb6dbfb3e50d1ddb125fb083a69a5b6e3aeac4cdba08bc0625653f8b43e9",
+    "heartbeat.py": "0a7852d2919fa7d4a6a63e2fcb195cf155e2645aa9141470381016922af27654",
     "heating_circuit_controller.py": "a4f7b8876e1f22b90b6b95250a45421f55ed191f3fc229b43c26b4a7bb9e79a8",
     "manual_battery_runtime.py": "ed131f2b066d830c4c1b833c785f4fb271269b403c56fffda87984250cb39c3f",
     "spot_battery_intent.py": "9614747ec7a5e246c9bff2c18527c741f75c2453251baeaacea813bdc0fdcc02",
@@ -69,6 +69,6 @@
   "rootfs_files": {
     "etc/services.d/iqfanda/run": "14f3f2fbe262d2884bf40082a75876b25c300085995d69c4d3e67e4c670fe735"
   },
-  "runtime_fingerprint": "61c9998993172111ee1d1cda5ecd925beaa3735735fb71b5818f3bb875ddcb9d",
+  "runtime_fingerprint": "010630c1e795a8bab4952b16a3e2adc94651229e2aa028536a180a215beb47cc",
   "schema_version": 1
 }

@@ -459,7 +459,8 @@ def send_heartbeat(config: dict) -> dict:
             local_status=_load(STATUS_PATH)
             if local_status:
                 allowed=("mode","status","updated_utc","pulse_seconds",
-                         "pause_seconds","target_c","action","direction",
+                         "pause_seconds","pulse_seconds_min","pulse_seconds_max",
+                         "pulse_error_ref_c","target_c","action","direction",
                          "temperature_c","sensor_age_seconds","reason",
                          "off_commands_ok","completed_pulses_on_sample",
                          "max_pulses_per_report","max_pulse_sample_age_s",
