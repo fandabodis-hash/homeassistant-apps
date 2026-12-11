@@ -1579,9 +1579,13 @@ class MixingValve:
                 previous.update(status_extra)
                 self._atomic(self.paths.status, previous)
             else:
+                # Never stall on a new OWON sample after setpoint — loop steps from |ΔT|.
                 self._status(
-                    "hold",
-                    reason="local_setpoint_updated_wait_owon",
+                    "local_running",
+                    reason="local_setpoint_updated",
+                    action="setpoint_applied",
+                    regulation_phase="pulse",
+                    regulation_state="regulating",
                     **{k: v for k, v in status_extra.items() if k != "updated_utc"},
                 )
             return {
