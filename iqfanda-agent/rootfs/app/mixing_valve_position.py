@@ -4,6 +4,10 @@
 percent. Endstops exist on the actuator — over-travel is electrically safe.
 Calibration drives CLOSE for stroke+margin (~150 s) then snaps to 0 %.
 
+0.1.219: when the estimate claims mostly-open but floor stays far below
+target for a sustained window, invalidate the estimate (thermal heal). Cloud
+never writes position_percent — drift is local dead-reckoning only.
+
 Local disk only; no cloud imports.
 """
 from __future__ import annotations
@@ -19,6 +23,15 @@ from typing import Any
 # Requested calibration may sit in the mixer loop queue (pause sleep).
 # Stroke timer (ends_utc) starts only at motor_on — not at queue time.
 CALIBRATION_START_GRACE_S = 600.0
+
+# Thermal inconsistency heal (estimate vs floor temperature).
+# High % + large below-target ΔT for THERMAL_HEAL_HOLD_S → reset estimate
+# toward near-closed (physical hint: cold floor ≈ closed valve).
+THERMAL_HEAL_HIGH_PCT = 70.0
+THERMAL_HEAL_DELTA_C = 8.0
+THERMAL_HEAL_HOLD_S = 90.0
+# After heal, seed a low uncalibrated estimate (not mid-50) so UI matches physics.
+THERMAL_HEAL_SEED_PCT = 10.0
 
 
 def _now() -> datetime:
@@ -95,6 +108,9 @@ class ValvePositionStore:
             "motion": "hold",
             "last_calibrated_utc": None,
             "hold_in_band_since_utc": None,
+            "thermal_mismatch_since_utc": None,
+            "last_thermal_heal_utc": None,
+            "last_thermal_heal_reason": None,
         }
 
     def read(self) -> dict:
@@ -178,6 +194,7 @@ class ValvePositionStore:
                 data["calibrated"] = True
                 data["last_calibrated_utc"] = _iso(_now())
                 data["source"] = "endstop_close_snap"
+        # write() clamps 0–100; endstop_open_snap is display-only (not calibrated).
         data["position_percent"] = current
         data["hold_in_band_since_utc"] = None
         return self.write(data)
@@ -190,7 +207,89 @@ class ValvePositionStore:
         data["motion"] = "hold"
         data["last_calibrated_utc"] = _iso(_now())
         data["hold_in_band_since_utc"] = None
+        data["thermal_mismatch_since_utc"] = None
         return self.write(data)
+
+    def invalidate_estimate(
+        self,
+        *,
+        reason: str = "thermal_inconsistency_reset",
+        seed_percent: float = THERMAL_HEAL_SEED_PCT,
+    ) -> dict:
+        """Clear false high-% open estimate; seed near-closed uncalibrated %."""
+        data = self.read()
+        try:
+            seed = float(seed_percent)
+        except (TypeError, ValueError):
+            seed = THERMAL_HEAL_SEED_PCT
+        if not math.isfinite(seed):
+            seed = THERMAL_HEAL_SEED_PCT
+        seed = max(0.0, min(50.0, seed))
+        data["position_percent"] = round(seed, 1)
+        data["calibrated"] = False
+        data["source"] = reason
+        data["motion"] = "hold"
+        data["hold_in_band_since_utc"] = None
+        data["thermal_mismatch_since_utc"] = None
+        data["last_thermal_heal_utc"] = _iso(_now())
+        data["last_thermal_heal_reason"] = reason
+        return self.write(data)
+
+    def note_thermal_consistency(
+        self,
+        *,
+        floor_c: float | None,
+        target_c: float | None,
+        hold_seconds: float = THERMAL_HEAL_HOLD_S,
+        high_pct: float = THERMAL_HEAL_HIGH_PCT,
+        delta_c: float = THERMAL_HEAL_DELTA_C,
+    ) -> dict:
+        """Track estimate vs floor; heal when mostly-open claim contradicts cold floor.
+
+        Does not drive the motor — only resets dead-reckoning so UI/clamp stop
+        lying that the valve is fully open while supply stays far below target.
+        """
+        data = self.read()
+        pct = data.get("position_percent")
+        try:
+            pct_f = float(pct) if pct is not None else None
+        except (TypeError, ValueError):
+            pct_f = None
+        floor_ok = (
+            floor_c is not None
+            and type(floor_c) in (float, int)
+            and math.isfinite(float(floor_c))
+        )
+        target_ok = (
+            target_c is not None
+            and type(target_c) in (float, int)
+            and math.isfinite(float(target_c))
+        )
+        inconsistent = (
+            pct_f is not None
+            and pct_f >= float(high_pct)
+            and floor_ok
+            and target_ok
+            and (float(target_c) - float(floor_c)) >= float(delta_c)
+        )
+        if not inconsistent:
+            if data.get("thermal_mismatch_since_utc"):
+                data["thermal_mismatch_since_utc"] = None
+                return self.write(data)
+            return data
+        since = _parse_iso(data.get("thermal_mismatch_since_utc"))
+        if since is None:
+            data["thermal_mismatch_since_utc"] = _iso(_now())
+            return self.write(data)
+        try:
+            hold_s = float(hold_seconds)
+        except (TypeError, ValueError):
+            hold_s = THERMAL_HEAL_HOLD_S
+        if not math.isfinite(hold_s) or hold_s < 0:
+            hold_s = THERMAL_HEAL_HOLD_S
+        if (_now() - since).total_seconds() + 1e-6 < hold_s:
+            return data
+        return self.invalidate_estimate(reason="thermal_inconsistency_reset")
 
     def read_calibration(self) -> dict:
         return self._load(self.paths.calibration)
@@ -357,5 +456,11 @@ class ValvePositionStore:
             "calibration_phase": cal.get("phase"),
             "calibration_remaining_s": self.remaining_calibration_s(),
             "last_calibrated_utc": data.get("last_calibrated_utc"),
+            "thermal_mismatch_since_utc": data.get("thermal_mismatch_since_utc"),
+            "last_thermal_heal_utc": data.get("last_thermal_heal_utc"),
+            "last_thermal_heal_reason": data.get("last_thermal_heal_reason"),
+            "position_thermal_heal": (
+                data.get("source") == "thermal_inconsistency_reset"
+            ),
         }
         return out

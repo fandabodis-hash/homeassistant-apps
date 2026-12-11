@@ -88,6 +88,48 @@ class PositionStoreTests(unittest.TestCase):
         )
         self.assertEqual(store2.read()["position_percent"], first)
 
+    def test_thermal_heal_resets_false_open_estimate(self):
+        """0.1.219: 100 % + cold floor vs high target → invalidate after hold."""
+        self.store.write(
+            {
+                **self.store.blank(),
+                "position_percent": 100.0,
+                "calibrated": True,
+                "source": "endstop_open_snap",
+            }
+        )
+        # First note only arms the mismatch clock.
+        armed = self.store.note_thermal_consistency(
+            floor_c=24.5, target_c=42.0, hold_seconds=90.0
+        )
+        self.assertEqual(armed["position_percent"], 100.0)
+        self.assertIsNotNone(armed.get("thermal_mismatch_since_utc"))
+        past = datetime.now(timezone.utc) - timedelta(seconds=95)
+        data = self.store.read()
+        data["thermal_mismatch_since_utc"] = past.isoformat()
+        self.store.write(data)
+        healed = self.store.note_thermal_consistency(
+            floor_c=24.5, target_c=42.0, hold_seconds=90.0
+        )
+        self.assertEqual(healed["source"], "thermal_inconsistency_reset")
+        self.assertFalse(healed["calibrated"])
+        self.assertAlmostEqual(healed["position_percent"], 10.0, places=1)
+        self.assertIsNone(healed.get("thermal_mismatch_since_utc"))
+        tel = self.store.telemetry()
+        self.assertTrue(tel["position_thermal_heal"])
+        self.assertEqual(tel["last_thermal_heal_reason"], "thermal_inconsistency_reset")
+
+    def test_thermal_heal_ignores_plausible_open(self):
+        """Near target or mid-% must not wipe a believable estimate."""
+        self.store.snap_closed()
+        self.store.apply_pulse("open", 60.0)  # 50 %
+        before = self.store.read()["position_percent"]
+        out = self.store.note_thermal_consistency(
+            floor_c=41.0, target_c=42.0, hold_seconds=0.0
+        )
+        self.assertAlmostEqual(out["position_percent"], before, places=1)
+        self.assertNotEqual(out.get("source"), "thermal_inconsistency_reset")
+
     def test_adaptive_cadence_pulse_sum(self):
         self.store.snap_closed()
         for seconds in (4.0, 2.5, 1.5):  # far/mid/near
@@ -231,6 +273,12 @@ class MixerPositionIntegrationTests(unittest.TestCase):
             registry=rig.registry,
             devices=rig.devices,
         )
+        # 0.1.217+: enable alone does not authorize regulation target.
+        cfg = m._load(m.CONFIG_PATH)
+        cfg["setpoint_accepted"] = True
+        cfg["setpoint_source"] = "local_saved"
+        cfg["setpoint_accepted_utc"] = datetime.now(timezone.utc).isoformat()
+        m._atomic(m.CONFIG_PATH, cfg)
         return rig
 
     def test_cycle_updates_position_percent(self):

@@ -1468,6 +1468,10 @@ class MixingValve:
         temp, age, reported_epoch = self._supply(read)
         delta = temp - target
         abs_err = abs(delta)
+        # 0.1.219: dead-reckon % ignores temperature. If estimate claims mostly
+        # open while floor stays far below target, invalidate (seed near-closed).
+        # Does not skip OPEN/CLOSE pulses — only stops a false 100 % clamp story.
+        store.note_thermal_consistency(floor_c=temp, target_c=target)
         # Temperature is only the current error input (target − actual). Motion never
         # waits for a temperature *change* or a fresher OWON sample. Outside deadband
         # always step: below → open (short near target via pulse_seconds_for_error),

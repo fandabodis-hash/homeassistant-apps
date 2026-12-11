@@ -1,5 +1,11 @@
 # TNG IQ FANDA Agent – poznámky k vydání
 
+## 0.1.219 – F47 thermal heal for false open % (00013)
+
+- Odhad polohy je dead-reckoning impulzů (teplotu neověřuje). Při **≥70 % otevřeno** a podlaze **≥8 °C pod cílem** po **≥90 s** Agent odhad zruší (`thermal_inconsistency_reset`, seed ~10 %, uncalibrated) — žádný skip OPEN/CLOSE.
+- Heartbeat: `thermal_mismatch_since_utc`, `last_thermal_heal_*`, `position_thermal_heal`. Cloud polohu nepřepisuje.
+- Replay: 100 % + cíl 42 / 24.5 → heal + OPEN dál. Ostatní funkce beze změny. **Nenasazovat bez schválení.**
+
 ## 0.1.206 – F47 R172 + R87 local, Lacina 00013 mixing + pumps
 
 - Lokální směšování `f47_local_mixer_00013`: adaptivní impuls **1,5 / 2,5 / 4,0 s** dle |ΔT|, pauza **30 s**, deadband **0,5 °C**, max **3** impulsy na jedno OWON měření (≤12 s slepého chodu místo 60 s).

@@ -417,6 +417,29 @@ class LocalMixerTests(unittest.TestCase):
         self.assertEqual(st.get("setpoint_status_cs"),"chybí cíl")
         self.assertEqual(st.get("target_source"),"none")
         self.assertFalse(st.get("regulation_enabled"))
+    def test_false_100_open_heals_then_keeps_opening(self):
+        """0.1.219 replay: 100 % estimate + 42/24.5 heals, OPEN still commanded."""
+        rig=self.activate(Rig(temp=24.5))
+        cfg=m._load(m.CONFIG_PATH);cfg["target_c"]=42.0;m._atomic(m.CONFIG_PATH,cfg)
+        m._atomic(m.POSITION_PATH,{
+            "schema":1,"position_percent":100.0,"calibrated":True,
+            "source":"endstop_open_snap","motion":"hold",
+            "hold_in_band_since_utc":None,"last_calibrated_utc":None,
+            "thermal_mismatch_since_utc":(
+                datetime.now(timezone.utc)-timedelta(seconds=120)
+            ).isoformat(),
+        })
+        out=m.cycle(**rig.kwargs())
+        self.assertEqual(out["action"],"open")
+        disk=m._load(m.POSITION_PATH)
+        # Heal seeds ~10 %, then OPEN pulse raises estimate (not stuck at 100).
+        pos=float(disk["position_percent"])
+        self.assertLess(pos,100.0)
+        self.assertGreater(pos,10.0)
+        self.assertEqual(disk.get("last_thermal_heal_reason"),"thermal_inconsistency_reset")
+        self.assertFalse(disk.get("calibrated"))
+        self.assertIn((m.OPEN,True),rig.writes)
+        self.assertEqual(rig.writes.count((m.OPEN,True)),1)
     def test_orphan_disk_25_revoked_without_acceptance_stamp(self):
         """0.1.218: stuck disk 25 from 0.1.217 auto-promote must not keep regulating."""
         rig=self.activate(Rig(temp=24.6),accept_setpoint=False)

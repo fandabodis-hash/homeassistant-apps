@@ -470,6 +470,8 @@ def send_heartbeat(config: dict) -> dict:
                          "calibration_mode","calibration_phase",
                          "calibration_remaining_s","last_calibrated_utc",
                          "last_calibrate_duration_s","last_calibrate_motor_on_s",
+                         "thermal_mismatch_since_utc","last_thermal_heal_utc",
+                         "last_thermal_heal_reason","position_thermal_heal",
                          "seconds","auto_calibrate","kind",
                          "regulation_state","regulation_enabled",
                          "regulation_phase","phase_remaining_s","planned_pulse_s",
