@@ -2345,7 +2345,13 @@ class MixingValve:
                             ),
                         }
                     self._status("local_running", **detail)
-                    # Adaptive settle: short when far, longer near target.
+                    if detail.get("action") == "hold_in_band":
+                        # Deadband: short poll only. Never run settle-pause UI
+                        # countdown without a pulse (video 043349: 25 °C target
+                        # + 24.6 °C water looked like endless „pauza zbývá“).
+                        sleep(1.0)
+                        continue
+                    # Adaptive settle after a real OPEN/CLOSE pulse only.
                     settle = detail.get("settle_pause_s")
                     if isinstance(settle, (int, float)) and math.isfinite(settle):
                         pause_s = float(settle)
@@ -2358,10 +2364,6 @@ class MixingValve:
                             pause_s = self.pause_seconds_for_error(err)
                         except (TypeError, ValueError):
                             pause_s = self.pause_seconds_runtime()
-                    if detail.get("action") == "hold_in_band":
-                        # Near-target: short poll so crossing above target can CLOSE quickly
-                        # (underfloor residual heat). Not a sample-wait gate.
-                        pause_s = float(self.pause_seconds_runtime())
                 except LocalSafetyStop as exc:
                     reason = str(exc)
                     try:

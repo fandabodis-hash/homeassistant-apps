@@ -417,6 +417,80 @@ class LocalMixerTests(unittest.TestCase):
         out=m.cycle(**rig.kwargs())
         self.assertEqual(out["action"],"open")
         self.assertEqual(out["target_c"],43.0)
+    def test_deadband_does_not_settle_pause_without_pulse(self):
+        """Video 043349: target 25 / water 24.6 → hold; must NOT restart 15 s settle UI."""
+        rig=self.activate(Rig(temp=24.6))
+        cfg=m._load(m.CONFIG_PATH);cfg["target_c"]=25.0;m._atomic(m.CONFIG_PATH,cfg)
+        sleeps=[];phases=[]
+        def wait(seconds):
+            sleeps.append(seconds)
+            st=m._load(m.STATUS_PATH)
+            phases.append((st.get("regulation_phase"),st.get("action"),st.get("target_c")))
+            # After a few deadband polls, stop.
+            if len(sleeps)>=5:
+                raise KeyboardInterrupt
+        with self.assertRaises(KeyboardInterrupt):
+            m.run_forever(read=rig.read,registry=rig.registry,devices=rig.devices,
+                switch=rig.switch,sleep=wait,pulse_wait=rig.sleep,
+                load_identity=lambda:{"device_uuid":m.UUID})
+        self.assertEqual(rig.writes.count((m.OPEN,True)),0)
+        self.assertEqual(rig.writes.count((m.CLOSE,True)),0)
+        # Short 1 s poll chunks only — not a full settle window of 1.0×15.
+        self.assertTrue(all(s<=1.0+1e-9 for s in sleeps))
+        self.assertLess(sum(sleeps),10.0)
+        # Status stays target_reached / hold_in_band — never settle-pause paint.
+        self.assertTrue(any(p[0]=="target_reached" or p[1]=="hold_in_band" for p in phases))
+        self.assertFalse(any(p[0]=="pause" and p[1]=="hold_settle_pause" for p in phases))
+    def test_video043349_replay_opens_after_setpoint_43(self):
+        """Replay: frozen 24.6 °C, stuck target 25 → cloud 43 → open pulses, no ΔT wait."""
+        rig=self.activate(Rig(temp=24.6))
+        cfg=m._load(m.CONFIG_PATH);cfg["target_c"]=25.0;m._atomic(m.CONFIG_PATH,cfg)
+        m._atomic(m.POSITION_PATH,{
+            "schema":1,"position_percent":16.0,"calibrated":True,
+            "source":"test","motion":"hold","hold_in_band_since_utc":None,
+            "last_calibrated_utc":None,
+        })
+        # Deadband hold first (matches UI before setpoint lands).
+        self.assertEqual(m.cycle(**rig.kwargs())["action"],"hold_in_band")
+        # Cloud setpoint while OPEN still ON (pulse gate regression).
+        rig.states[m.OPEN]="on"
+        m.set_local_target(identity={"device_uuid":m.UUID},
+            payload={"serial":m.SERIAL,"target_c":43.0,"mode":"local_setpoint_only",
+                     "source":"cloud_floor_mixing_v1","temperature_mode":"constant",
+                     "control_locus":"agent_local_only","cloud_target_supply_c":43,
+                     "pulse_seconds":2.5,"pause_seconds":15.0,
+                     "pulse_seconds_min":1.5,"pulse_seconds_max":12.0,
+                     "pulse_error_ref_c":1.5},read=rig.read)
+        rig.states[m.OPEN]="off"
+        opens=0;frozen=rig.reported_at.timestamp()
+        for _ in range(6):
+            rig.temp=24.6
+            rig.reported_at=datetime.fromtimestamp(frozen,tz=timezone.utc)
+            out=m.cycle(**rig.kwargs())
+            self.assertEqual(out["action"],"open")
+            self.assertEqual(out["seconds"],m.PULSE_SECONDS_FAR)
+            self.assertEqual(out["target_c"],43.0)
+            opens+=1
+        self.assertEqual(opens,6)
+        self.assertEqual(rig.writes.count((m.OPEN,True)),6)
+        pos=float(m._load(m.POSITION_PATH).get("position_percent"))
+        # 16 % + 6×12 s / 120 s → ~76 %
+        self.assertGreaterEqual(pos,70.0)
+        # Supervisor: after pulse, settle pause runs; deadband path must not.
+        pauses=[];opens_seen=0
+        def wait(seconds):
+            pauses.append(seconds)
+            if rig.writes.count((m.OPEN,True))>=opens+3 and sum(pauses)>=m.PAUSE_SECONDS:
+                raise KeyboardInterrupt
+            if sum(pauses)>60:
+                raise KeyboardInterrupt
+        with self.assertRaises(KeyboardInterrupt):
+            m.run_forever(read=rig.read,registry=rig.registry,devices=rig.devices,
+                switch=rig.switch,sleep=wait,pulse_wait=rig.sleep,
+                load_identity=lambda:{"device_uuid":m.UUID})
+        self.assertGreaterEqual(rig.writes.count((m.OPEN,True)),opens+2)
+        # Settle after pulses uses 1 s chunks totaling ~15 s far pause.
+        self.assertTrue(all(s<=1.0+1e-9 for s in pauses))
     def test_setpoint_wrong_model_never_writes(self):
         rig=self.activate()
         with self.assertRaisesRegex(m.LocalSafetyStop,"wrong_device"):
