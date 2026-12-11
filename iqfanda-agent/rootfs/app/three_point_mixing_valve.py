@@ -29,6 +29,7 @@ CURVE_POINTS = tuple(range(-20, 21, 5))
 TEMP_MODES = ("constant", "equithermal")
 OUTDOOR_CACHE_MAX_AGE_S = 35 * 60
 # Cloud bridge may carry metadata beyond the 4 core setpoint keys.
+# Timing fields are config transport only — regulation loop never calls cloud.
 CLOUD_SETPOINT_OPTIONAL = {
     "control_locus",
     "cloud_target_supply_c",
@@ -37,7 +38,28 @@ CLOUD_SETPOINT_OPTIONAL = {
     "constant_target_c",
     "outdoor_c",
     "outdoor_utc",
+    "pulse_seconds",
+    "pause_seconds",
+    "pulse_seconds_min",
+    "pulse_seconds_max",
+    "pulse_error_ref_c",
 }
+# Safe bands for locally persisted step/pause (cloud stores; agent owns runtime).
+PAUSE_SECONDS_MIN = 15.0
+PAUSE_SECONDS_MAX = 300.0
+PULSE_BASE_MIN = 1.0
+PULSE_BASE_MAX = 6.0
+PULSE_LIMIT_MIN = 0.5
+PULSE_LIMIT_MAX = 8.0
+PULSE_REF_MIN_C = 0.5
+PULSE_REF_MAX_C = 5.0
+TIMING_CONFIG_KEYS = (
+    "pulse_seconds",
+    "pause_seconds",
+    "pulse_seconds_min",
+    "pulse_seconds_max",
+    "pulse_error_ref_c",
+)
 
 
 def _finite_temp(value, lo, hi):
@@ -111,10 +133,14 @@ class MixingValveProfile:
         "sensor.outdoor_temperature",
     )
     source_component_id: str = "buffer"
+    # Step length: proportional to |ΔT|; near/mid/far are min/base/max defaults.
     pulse_seconds_near: float = 1.5
     pulse_seconds_mid: float = 2.5
     pulse_seconds_far: float = 4.0
-    pause_seconds: float = 30.0
+    # |ΔT| (°C) at which base pulse_seconds applies (linear below/above, clamped).
+    pulse_error_ref_c: float = 1.5
+    # Post-step settle wait for local Zigbee supply sensor (slow underfloor).
+    pause_seconds: float = 60.0
     default_target_c: float = 30.0
     deadband_c: float = 0.5
     max_age_seconds: float = 300.0
@@ -175,12 +201,75 @@ class MixingValve:
             loader=self._load,
         )
 
-    def pulse_seconds_for_error(self, abs_delta_c: float) -> float:
-        if abs_delta_c >= 3.0:
-            return self.profile.pulse_seconds_far
-        if abs_delta_c >= 1.5:
-            return self.profile.pulse_seconds_mid
-        return self.profile.pulse_seconds_near
+    def _finite_seconds(self, raw, lo: float, hi: float) -> float | None:
+        try:
+            n = float(raw)
+        except (TypeError, ValueError):
+            return None
+        if not math.isfinite(n) or not lo <= n <= hi:
+            return None
+        return float(n)
+
+    def timing_from_config(self, config: dict | None = None) -> dict:
+        """Local persisted step/pause (cloud may deliver once; loop never fetches)."""
+        p = self.profile
+        cfg = config if isinstance(config, dict) else self._load(self.paths.config)
+        base = self._finite_seconds(
+            cfg.get("pulse_seconds"), PULSE_BASE_MIN, PULSE_BASE_MAX
+        )
+        if base is None:
+            base = float(p.pulse_seconds)
+        pause = self._finite_seconds(
+            cfg.get("pause_seconds"), PAUSE_SECONDS_MIN, PAUSE_SECONDS_MAX
+        )
+        if pause is None:
+            pause = float(p.pause_seconds)
+        pmin = self._finite_seconds(
+            cfg.get("pulse_seconds_min"), PULSE_LIMIT_MIN, PULSE_LIMIT_MAX
+        )
+        if pmin is None:
+            pmin = float(p.pulse_seconds_near)
+        pmax = self._finite_seconds(
+            cfg.get("pulse_seconds_max"), PULSE_LIMIT_MIN, PULSE_LIMIT_MAX
+        )
+        if pmax is None:
+            pmax = float(p.pulse_seconds_far)
+        if pmax < pmin:
+            pmax = pmin
+        # Keep base inside [min, max] so proportional clamp is consistent.
+        base = min(pmax, max(pmin, base))
+        ref = self._finite_seconds(
+            cfg.get("pulse_error_ref_c"), PULSE_REF_MIN_C, PULSE_REF_MAX_C
+        )
+        if ref is None:
+            ref = float(p.pulse_error_ref_c)
+        return {
+            "pulse_seconds": round(base, 2),
+            "pause_seconds": round(pause, 1),
+            "pulse_seconds_min": round(pmin, 2),
+            "pulse_seconds_max": round(pmax, 2),
+            "pulse_error_ref_c": round(ref, 2),
+        }
+
+    def pulse_seconds_for_error(
+        self, abs_delta_c: float, timing: dict | None = None
+    ) -> float:
+        """Proportional step: clamp(min, base * |ΔT| / ref, max)."""
+        t = timing if isinstance(timing, dict) else self.timing_from_config()
+        try:
+            err = abs(float(abs_delta_c))
+        except (TypeError, ValueError):
+            err = 0.0
+        if not math.isfinite(err):
+            err = 0.0
+        ref = max(0.1, float(t["pulse_error_ref_c"]))
+        raw = float(t["pulse_seconds"]) * (err / ref)
+        lo = float(t["pulse_seconds_min"])
+        hi = float(t["pulse_seconds_max"])
+        return round(min(hi, max(lo, raw)), 2)
+
+    def pause_seconds_runtime(self, config: dict | None = None) -> float:
+        return float(self.timing_from_config(config)["pause_seconds"])
 
     def require(self, ok: bool, reason: str) -> None:
         if not ok:
@@ -221,15 +310,57 @@ class MixingValve:
             "target_c": p.default_target_c if target_c is None else float(target_c),
             "pulse_seconds": p.pulse_seconds,
             "pause_seconds": p.pause_seconds,
+            "pulse_seconds_min": p.pulse_seconds_near,
+            "pulse_seconds_max": p.pulse_seconds_far,
+            "pulse_error_ref_c": p.pulse_error_ref_c,
             "source": p.config_source,
             "kind": KIND,
         }
+
+    def _timing_fields_ok(self, data: dict) -> bool:
+        """Validate optional timing keys; missing keys use profile defaults later."""
+        if not isinstance(data, dict):
+            return False
+        present = {k: data[k] for k in TIMING_CONFIG_KEYS if k in data}
+        if not present:
+            return True
+        # Reject non-finite / out of band when present.
+        try:
+            timing = self.timing_from_config({**self._canonical_armed_config(), **present})
+        except Exception:
+            return False
+        # Re-check declared values round-trip into the same band.
+        if "pulse_seconds" in present and self._finite_seconds(
+            present["pulse_seconds"], PULSE_BASE_MIN, PULSE_BASE_MAX
+        ) is None:
+            return False
+        if "pause_seconds" in present and self._finite_seconds(
+            present["pause_seconds"], PAUSE_SECONDS_MIN, PAUSE_SECONDS_MAX
+        ) is None:
+            return False
+        if "pulse_seconds_min" in present and self._finite_seconds(
+            present["pulse_seconds_min"], PULSE_LIMIT_MIN, PULSE_LIMIT_MAX
+        ) is None:
+            return False
+        if "pulse_seconds_max" in present and self._finite_seconds(
+            present["pulse_seconds_max"], PULSE_LIMIT_MIN, PULSE_LIMIT_MAX
+        ) is None:
+            return False
+        if "pulse_error_ref_c" in present and self._finite_seconds(
+            present["pulse_error_ref_c"], PULSE_REF_MIN_C, PULSE_REF_MAX_C
+        ) is None:
+            return False
+        if timing["pulse_seconds_max"] < timing["pulse_seconds_min"]:
+            return False
+        return True
 
     def _valid_config(self, data: dict, identity: dict) -> bool:
         p = self.profile
         if identity.get("device_uuid") != p.device_uuid or not isinstance(data, dict):
             return False
         if not self._valid_target(data.get("target_c")):
+            return False
+        if not self._timing_fields_ok(data):
             return False
         copy = dict(data)
         # kind is optional for legacy 00013 configs written before this module.
@@ -238,6 +369,9 @@ class MixingValve:
         curve = copy.pop("curve", None)
         copy.pop("outdoor_cache_c", None)
         copy.pop("outdoor_cache_utc", None)
+        # Timing is configurable within safe bands (not identity equality).
+        for key in TIMING_CONFIG_KEYS:
+            copy.pop(key, None)
         if mode not in TEMP_MODES:
             return False
         if mode == "equithermal" and not valid_curve(curve):
@@ -245,13 +379,10 @@ class MixingValve:
         if mode == "constant" and curve is not None and not valid_curve(curve):
             return False
         copy["target_c"] = p.default_target_c
-        pulse = copy.get("pulse_seconds")
-        pause = copy.get("pause_seconds")
-        if (pulse, pause) in p.legacy_pulse_pause:
-            copy["pulse_seconds"] = p.pulse_seconds
-            copy["pause_seconds"] = p.pause_seconds
         expected = self._canonical_armed_config()
         expected.pop("kind", None)
+        for key in TIMING_CONFIG_KEYS:
+            expected.pop(key, None)
         return copy == expected
 
     def is_armed(self, identity: dict) -> bool:
@@ -385,6 +516,7 @@ class MixingValve:
         armed = self._valid_config(config, {"device_uuid": p.device_uuid})
         target = float(config["target_c"]) if armed else p.default_target_c
         mode = (config.get("temperature_mode") if armed else None) or "constant"
+        timing = self.timing_from_config(config if armed else None)
         pos = self.position_store().telemetry()
         merged = {**pos, **data}
         if "regulation_state" not in merged:
@@ -394,8 +526,11 @@ class MixingValve:
             "status": kind,
             "kind": KIND,
             "updated_utc": datetime.now(timezone.utc).isoformat(),
-            "pulse_seconds": p.pulse_seconds,
-            "pause_seconds": p.pause_seconds,
+            "pulse_seconds": timing["pulse_seconds"],
+            "pause_seconds": timing["pause_seconds"],
+            "pulse_seconds_min": timing["pulse_seconds_min"],
+            "pulse_seconds_max": timing["pulse_seconds_max"],
+            "pulse_error_ref_c": timing["pulse_error_ref_c"],
             "target_c": target,
             "temperature_mode": mode,
             "regulation_enabled": bool(armed and kind != "locked"),
@@ -644,8 +779,11 @@ class MixingValve:
             type(seconds) in (float, int) and math.isfinite(seconds),
             "pulse_seconds_invalid",
         )
+        timing = self.timing_from_config()
         self.require(
-            p.pulse_seconds_near <= float(seconds) <= p.pulse_seconds_far,
+            float(timing["pulse_seconds_min"])
+            <= float(seconds)
+            <= float(timing["pulse_seconds_max"]),
             "pulse_seconds_out_of_band",
         )
         # Dead-time / interlock: force both OFF before any ON (never dual-ON).
@@ -802,7 +940,8 @@ class MixingValve:
                 **target_meta,
             }
         direction = "close" if delta > 0 else "open"
-        on_seconds = self.pulse_seconds_for_error(abs(delta))
+        timing = self.timing_from_config()
+        on_seconds = self.pulse_seconds_for_error(abs(delta), timing)
         last = self._load(self.paths.last_pulse)
         if self.paths.last_pulse.exists():
             previous = last.get("last_report_epoch")
@@ -858,6 +997,11 @@ class MixingValve:
             "temperature_c": temp,
             "sensor_age_seconds": age,
             "seconds": on_seconds,
+            "pulse_seconds": timing["pulse_seconds"],
+            "pause_seconds": timing["pause_seconds"],
+            "pulse_seconds_min": timing["pulse_seconds_min"],
+            "pulse_seconds_max": timing["pulse_seconds_max"],
+            "pulse_error_ref_c": timing["pulse_error_ref_c"],
             "completed_pulses_on_sample": new_count,
             "max_pulses_per_report": p.max_pulses_per_reading,
             "target_c": target,
@@ -916,6 +1060,9 @@ class MixingValve:
         outdoor_utc = payload.get("outdoor_utc")
         if outdoor_cache is not None:
             self.require(isinstance(outdoor_utc, str) and outdoor_utc.strip(), "outdoor_utc_required")
+        timing_patch = {k: payload[k] for k in TIMING_CONFIG_KEYS if k in payload}
+        if timing_patch:
+            self.require(self._timing_fields_ok(timing_patch), "timing_config_invalid")
         if read is None:
             read, *_ = self._ha()
         with self.lock:
@@ -936,6 +1083,7 @@ class MixingValve:
                 or config.get("temperature_mode", "constant") != temp_mode
                 or (curve is not None and config.get("curve") != curve)
                 or outdoor_cache is not None
+                or bool(timing_patch)
             )
             if changed:
                 config["target_c"] = new_target
@@ -947,6 +1095,10 @@ class MixingValve:
                 if outdoor_cache is not None:
                     config["outdoor_cache_c"] = float(outdoor_cache)
                     config["outdoor_cache_utc"] = str(outdoor_utc)
+                if timing_patch:
+                    # Persist locally — survives restart without cloud.
+                    normalized = self.timing_from_config({**config, **timing_patch})
+                    config.update(normalized)
                 # Preserve legacy shape: add kind only if already present / new installs.
                 if "kind" not in config:
                     config["kind"] = KIND
@@ -1168,6 +1320,7 @@ class MixingValve:
                 identity = load_identity()
                 store = self.position_store()
                 cal = store.read_calibration()
+                pause_s = self.pause_seconds_runtime()
                 # Stale/expired calibration must never leave the portal button stuck.
                 if cal.get("active") and not self.is_armed(identity):
                     store.abort_calibration("not_armed_abort_calibration")
@@ -1205,7 +1358,7 @@ class MixingValve:
                                 **self._relay_snapshot(read),
                             )
                             active = False
-                            sleep(p.pause_seconds)
+                            sleep(pause_s)
                             continue
                 except Exception:
                     pass
@@ -1224,7 +1377,7 @@ class MixingValve:
                             reason="calibration_expired_not_started",
                             **expired,
                         )
-                        sleep(p.pause_seconds)
+                        sleep(pause_s)
                         continue
                     try:
                         with self.lock:
@@ -1261,7 +1414,7 @@ class MixingValve:
                             **snap,
                         )
                         active = False
-                    sleep(p.pause_seconds)
+                    sleep(pause_s)
                     continue
                 state = self._load(self.paths.status)
                 if state.get("status") == "pulse_active":
@@ -1281,7 +1434,7 @@ class MixingValve:
                         **snap,
                     )
                     active = False
-                    sleep(p.pause_seconds)
+                    sleep(pause_s)
                     continue
                 if state.get("status") == "locked":
                     # Recoverable lock: once both OFF proven, resume local loop.
@@ -1310,10 +1463,10 @@ class MixingValve:
                             )
                             active = True
                         except Exception:
-                            sleep(p.pause_seconds)
+                            sleep(pause_s)
                             continue
                     else:
-                        sleep(p.pause_seconds)
+                        sleep(pause_s)
                         continue
                 if not active:
                     snap = self._relay_snapshot(read)
@@ -1395,12 +1548,12 @@ class MixingValve:
                         off_commands_ok=off_ok,
                         **snap,
                     )
-                sleep(p.pause_seconds)
+                sleep(self.pause_seconds_runtime())
             except Exception:
                 logging.exception(
                     "three_point_mixing_valve supervisor failure; no blind motion"
                 )
-                sleep(p.pause_seconds)
+                sleep(self.pause_seconds_runtime())
 
 
 class LocalSafetyStop(RuntimeError):
@@ -1487,6 +1640,10 @@ def schema_component_contract() -> dict:
             "circuit_pump",
             "stroke_seconds",
             "pulse_profile",
+            "pulse_seconds",
+            "pulse_seconds_min",
+            "pulse_seconds_max",
+            "pulse_error_ref_c",
             "pause_seconds",
             "deadband_c",
             "max_pulses_per_reading",

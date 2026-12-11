@@ -1,9 +1,11 @@
 """F47 R172: 00013 local mixing — thin profile over three_point_mixing_valve.
 
 Cadence targets underfloor mixing dynamics (120 s full stroke, slow thermal
-feedback). NO cloud call in the control loop. The one-time installer enable
-action is distinct from regulation. HA REST/WebSocket calls address the local
-HA core. Never rely on Zigbee/HA software OFF as an independent electrical cutout.
+feedback, default 60 s settle). NO cloud call in the control loop — cloud may
+only deliver timing/setpoint config once; Agent keeps it locally. The one-time
+installer enable action is distinct from regulation. HA REST/WebSocket calls
+address the local HA core. Never rely on Zigbee/HA software OFF as an
+independent electrical cutout.
 
 Universal kind: three_point_mixing_valve (Agent-local). This module keeps the
 exact 00013 identity, paths, and public API so existing callers and tests
@@ -72,6 +74,7 @@ def _profile() -> MixingValveProfile:
         pulse_seconds_near=PULSE_SECONDS_NEAR,
         pulse_seconds_mid=PULSE_SECONDS_MID,
         pulse_seconds_far=PULSE_SECONDS_FAR,
+        pulse_error_ref_c=PROFILE_00013.pulse_error_ref_c,
         pause_seconds=PAUSE_SECONDS,
         default_target_c=TARGET_C,
         deadband_c=DEADBAND_C,
