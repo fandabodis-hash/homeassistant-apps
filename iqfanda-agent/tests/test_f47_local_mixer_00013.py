@@ -568,6 +568,54 @@ class LocalMixerTests(unittest.TestCase):
         # Position must not keep climbing while sensor is stale.
         self.assertEqual(float(m._load(m.POSITION_PATH)["position_percent"]),pos_after)
         rig.reported_at=old
+    def test_after_floor_stale_recovers_and_opens_past_21(self):
+        """0.1.219 replay: 42/25.5 @21 %, brief stale, then resume OPEN past 21 %."""
+        rig=self.activate(Rig(temp=25.5))
+        cfg=m._load(m.CONFIG_PATH)
+        cfg["target_c"]=42.0
+        cfg["pause_seconds"]=15.0
+        cfg["pulse_seconds"]=5.0
+        cfg["pulse_seconds_min"]=1.5
+        cfg["pulse_seconds_max"]=12.0
+        cfg["pulse_error_ref_c"]=1.5
+        m._atomic(m.CONFIG_PATH,cfg)
+        m._atomic(m.POSITION_PATH,{
+            "schema":1,"position_percent":21.0,"calibrated":True,
+            "source":"calibrated_close_timed","motion":"hold",
+            "hold_in_band_since_utc":None,"last_calibrated_utc":None,
+        })
+        # Live site: |ΔT|=16.5 → far pulse 12 s.
+        self.assertEqual(m.pulse_seconds_for_error(16.5),12.0)
+        self.assertEqual(m.pause_seconds_for_error(16.5),15.0)
+        # Stale briefly (matches false settle-hold), then sensor returns.
+        stale_ticks={"n":0}
+        def wait(seconds):
+            stale_ticks["n"]+=1
+            st=m._load(m.STATUS_PATH)
+            if stale_ticks["n"]<=3:
+                self.assertEqual(st.get("regulation_phase"),"hold_sensor")
+                self.assertEqual(st.get("reason"),"floor_stale")
+                # Keep floor stamp stale during hold polls.
+                rig.reported_at=datetime.now(timezone.utc)-timedelta(seconds=10_000)
+                return
+            # Fresh OWON again — loop must leave hold_sensor and OPEN.
+            rig.temp=25.5
+            rig.reported_at=datetime.now(timezone.utc)
+            if float(m._load(m.POSITION_PATH)["position_percent"])>30.0:
+                raise KeyboardInterrupt
+            if stale_ticks["n"]>80:
+                raise KeyboardInterrupt
+        rig.reported_at=datetime.now(timezone.utc)-timedelta(seconds=10_000)
+        with self.assertRaises(KeyboardInterrupt):
+            m.run_forever(read=rig.read,registry=rig.registry,devices=rig.devices,
+                switch=rig.switch,sleep=wait,pulse_wait=rig.sleep,
+                load_identity=lambda:{"device_uuid":m.UUID})
+        pos=float(m._load(m.POSITION_PATH)["position_percent"])
+        self.assertGreater(pos,30.0)
+        self.assertGreaterEqual(rig.writes.count((m.OPEN,True)),1)
+        st=m._load(m.STATUS_PATH)
+        self.assertNotEqual(st.get("regulation_phase"),"hold_sensor")
+        self.assertNotEqual(st.get("reason"),"floor_stale")
     def test_deadband_does_not_settle_pause_without_pulse(self):
         """Video 043349: target 25 / water 24.6 → hold; must NOT restart 15 s settle UI."""
         rig=self.activate(Rig(temp=24.6))
