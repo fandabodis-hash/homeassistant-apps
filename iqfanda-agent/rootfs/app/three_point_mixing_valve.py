@@ -2194,7 +2194,6 @@ class MixingValve:
                 payload = {
                     "action": prior.get("action") or "hold_settle_pause",
                     "reason": prior.get("reason") or reason,
-                    "regulation_phase": "pause" if kind == "local_running" else prior.get("regulation_phase"),
                     "phase_remaining_s": round(remaining, 1),
                     "planned_pulse_s": planned,
                     "temperature_c": prior.get("temperature_c"),
@@ -2202,9 +2201,20 @@ class MixingValve:
                     **snap,
                 }
                 if kind == "local_running":
+                    # Only the post-pulse settle path may publish pause countdown.
+                    payload["regulation_phase"] = "pause"
                     payload["regulation_state"] = "pausing"
                     payload["action"] = "hold_settle_pause"
                     payload["reason"] = reason
+                else:
+                    # hold/locked/calibrating: never keep a stale pause phase in UI.
+                    prior_phase = str(prior.get("regulation_phase") or "")
+                    if prior_phase in ("pause", "pulse", ""):
+                        payload["regulation_phase"] = (
+                            "hold_sensor" if kind == "hold" else prior_phase or kind
+                        )
+                    else:
+                        payload["regulation_phase"] = prior.get("regulation_phase")
                 self._status(kind, **{k: v for k, v in payload.items() if v is not None})
             except Exception:
                 pass
@@ -2501,28 +2511,46 @@ class MixingValve:
                     except LocalSafetyStop:
                         snap = self._relay_snapshot(read)
                         off_ok = False
-                    if reason in (
+                    sensor_hold = reason in (
                         "floor_stale",
                         "floor_invalid",
                         "floor_overheat_or_invalid",
                         "floor_pump_not_running",
-                    ):
+                    )
+                    if sensor_hold:
+                        # 0.1.219: never reuse settle-pause paint after a real pulse.
+                        # Leftover regulation_phase=pause + full pause_s sleep looked like
+                        # endless „settle pauza N s zbývá“ while OPEN was blocked (cloud
+                        # can still show floor °C from a different telemetry path).
+                        hold_payload = {
+                            **snap,
+                            "reason": reason,
+                            "action": "hold_" + reason,
+                            "regulation_phase": "hold_sensor",
+                            "phase_remaining_s": 0.0,
+                            "regulation_state": "holding",
+                            "settle_pause_s": None,
+                        }
                         if off_ok:
-                            self._status("hold", reason=reason, **snap)
+                            self._status("hold", **hold_payload)
                         else:
                             self._status(
                                 "locked",
                                 reason="relay_off_unconfirmed_sensor_hold",
                                 off_commands_ok=False,
+                                action="hold_" + reason,
+                                regulation_phase="hold_sensor",
+                                phase_remaining_s=0.0,
                                 **snap,
                             )
-                    else:
-                        self._status(
-                            "locked",
-                            reason=reason,
-                            off_commands_ok=off_ok,
-                            **snap,
-                        )
+                        sleep(1.0)
+                        continue
+                    self._status(
+                        "locked",
+                        reason=reason,
+                        off_commands_ok=off_ok,
+                        **snap,
+                    )
                     pause_s = self.pause_seconds_runtime()
                 except Exception as exc:
                     try:

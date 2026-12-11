@@ -528,6 +528,46 @@ class LocalMixerTests(unittest.TestCase):
         out=m.cycle(**rig.kwargs())
         self.assertEqual(out["action"],"open")
         self.assertEqual(out["target_c"],43.0)
+    def test_floor_stale_does_not_paint_settle_pause(self):
+        """0.1.219: after OPEN, stale floor must not leave endless settle pauza UI."""
+        rig=self.activate(Rig(temp=24.5))
+        cfg=m._load(m.CONFIG_PATH)
+        cfg["target_c"]=42.0
+        cfg["pause_seconds"]=15.0
+        cfg["pulse_seconds"]=5.0
+        cfg["pulse_seconds_max"]=12.0
+        m._atomic(m.CONFIG_PATH,cfg)
+        m._atomic(m.POSITION_PATH,{
+            "schema":1,"position_percent":21.0,"calibrated":True,
+            "source":"test","motion":"hold","hold_in_band_since_utc":None,
+            "last_calibrated_utc":None,
+        })
+        # One healthy OPEN so status carries regulation_phase=pulse/pause leftover risk.
+        self.assertEqual(m.cycle(**rig.kwargs())["action"],"open")
+        pos_after=float(m._load(m.POSITION_PATH)["position_percent"])
+        self.assertGreater(pos_after,21.0)
+        # Force next supply read stale (age >> max).
+        old=rig.reported_at
+        rig.reported_at=datetime.now(timezone.utc)-timedelta(seconds=10_000)
+        sleeps=[];phases=[]
+        def wait(seconds):
+            sleeps.append(seconds)
+            st=m._load(m.STATUS_PATH)
+            phases.append((st.get("status"),st.get("regulation_phase"),st.get("action"),st.get("reason")))
+            if len(sleeps)>=4:
+                raise KeyboardInterrupt
+        with self.assertRaises(KeyboardInterrupt):
+            m.run_forever(read=rig.read,registry=rig.registry,devices=rig.devices,
+                switch=rig.switch,sleep=wait,pulse_wait=rig.sleep,
+                load_identity=lambda:{"device_uuid":m.UUID})
+        # Short 1 s sensor polls — not a 15 s settle window.
+        self.assertTrue(all(s<=1.0+1e-9 for s in sleeps))
+        self.assertTrue(any(p[0]=="hold" and p[1]=="hold_sensor" for p in phases))
+        self.assertFalse(any(p[1]=="pause" and p[2]=="hold_settle_pause" for p in phases))
+        self.assertTrue(any(p[3]=="floor_stale" for p in phases))
+        # Position must not keep climbing while sensor is stale.
+        self.assertEqual(float(m._load(m.POSITION_PATH)["position_percent"]),pos_after)
+        rig.reported_at=old
     def test_deadband_does_not_settle_pause_without_pulse(self):
         """Video 043349: target 25 / water 24.6 → hold; must NOT restart 15 s settle UI."""
         rig=self.activate(Rig(temp=24.6))
