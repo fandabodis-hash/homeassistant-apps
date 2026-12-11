@@ -60,6 +60,15 @@ TIMING_CONFIG_KEYS = (
     "pulse_seconds_max",
     "pulse_error_ref_c",
 )
+# Manual jog (Speciální): short pulses only — never latch ON.
+MANUAL_PULSE_MIN_S = 1.0
+MANUAL_PULSE_MAX_S = 15.0
+MANUAL_PULSE_CHOICES_S = (2.0, 5.0, 10.0)
+MANUAL_MODE_TIMEOUT_S = 300.0
+MANUAL_MODE_TIMEOUT_MIN_S = 60.0
+MANUAL_MODE_TIMEOUT_MAX_S = 900.0
+CHANNEL1_ROLES = ("open", "close")
+MANUAL_MODE = "local_manual_v1"
 
 
 def _finite_temp(value, lo, hi):
@@ -157,6 +166,7 @@ class MixingValveProfile:
     enable_mode: str = "local_ha_only_v1"
     setpoint_mode: str = "local_setpoint_only"
     calibrate_mode: str = "local_calibrate_close_v1"
+    manual_mode: str = MANUAL_MODE
     config_source: str = "local_agent_ha_only_v1"
     legacy_pulse_pause: Tuple[Tuple[float, float], ...] = (
         (3.0, 15.0),
@@ -271,6 +281,79 @@ class MixingValve:
     def pause_seconds_runtime(self, config: dict | None = None) -> float:
         return float(self.timing_from_config(config)["pause_seconds"])
 
+    def channel1_entity(self) -> str:
+        """Physical SONOFF channel 1 (spinac_3 on 00013)."""
+        return self.profile.open_entity
+
+    def channel2_entity(self) -> str:
+        """Physical SONOFF channel 2 (spinac_4 on 00013)."""
+        return self.profile.close_entity
+
+    def channel1_role(self, config: dict | None = None) -> str:
+        """What channel 1 does: open (default) or close. Local persist only."""
+        cfg = config if isinstance(config, dict) else self._load(self.paths.config)
+        role = str(cfg.get("channel1_role") or "open").strip().lower()
+        return role if role in CHANNEL1_ROLES else "open"
+
+    def open_close_entities(self, config: dict | None = None) -> tuple[str, str]:
+        """Resolved (open_entity, close_entity) honoring channel1_role."""
+        ch1 = self.channel1_entity()
+        ch2 = self.channel2_entity()
+        if self.channel1_role(config) == "close":
+            return ch2, ch1
+        return ch1, ch2
+
+    def channel_map_telemetry(self, config: dict | None = None) -> dict:
+        open_e, close_e = self.open_close_entities(config)
+        role = self.channel1_role(config)
+        return {
+            "channel1_entity": self.channel1_entity(),
+            "channel2_entity": self.channel2_entity(),
+            "channel1_role": role,
+            "channel1_label_cs": ("zavírá" if role == "close" else "otevírá"),
+            "channel2_label_cs": ("otevírá" if role == "close" else "zavírá"),
+            "open_entity": open_e,
+            "close_entity": close_e,
+        }
+
+    def manual_state(self, status: dict | None = None) -> dict:
+        st = status if isinstance(status, dict) else self._load(self.paths.status)
+        raw = st.get("manual_mode") if isinstance(st.get("manual_mode"), dict) else {}
+        active = bool(raw.get("active"))
+        entered = raw.get("entered_utc")
+        timeout_s = raw.get("timeout_s")
+        try:
+            timeout_s = float(timeout_s)
+        except (TypeError, ValueError):
+            timeout_s = MANUAL_MODE_TIMEOUT_S
+        if not math.isfinite(timeout_s):
+            timeout_s = MANUAL_MODE_TIMEOUT_S
+        timeout_s = min(
+            MANUAL_MODE_TIMEOUT_MAX_S, max(MANUAL_MODE_TIMEOUT_MIN_S, timeout_s)
+        )
+        remaining = None
+        if active and entered:
+            from datetime import datetime, timezone
+            try:
+                started = datetime.fromisoformat(str(entered).replace("Z", "+00:00"))
+                age = (datetime.now(timezone.utc) - started).total_seconds()
+                remaining = max(0.0, timeout_s - age)
+                if remaining <= 0:
+                    active = False
+                    remaining = 0.0
+            except (TypeError, ValueError, OverflowError):
+                remaining = None
+        return {
+            "manual_mode_active": active,
+            "manual_entered_utc": entered if active else None,
+            "manual_timeout_s": round(timeout_s, 1),
+            "manual_remaining_s": (
+                round(remaining, 1) if active and remaining is not None else None
+            ),
+            "manual_pulse_seconds": raw.get("pulse_seconds"),
+            "manual_last_action": raw.get("last_action"),
+        }
+
     def require(self, ok: bool, reason: str) -> None:
         if not ok:
             raise LocalSafetyStop(reason)
@@ -369,6 +452,9 @@ class MixingValve:
         curve = copy.pop("curve", None)
         copy.pop("outdoor_cache_c", None)
         copy.pop("outdoor_cache_utc", None)
+        role = copy.pop("channel1_role", None)
+        if role is not None and str(role).strip().lower() not in CHANNEL1_ROLES:
+            return False
         # Timing is configurable within safe bands (not identity equality).
         for key in TIMING_CONFIG_KEYS:
             copy.pop(key, None)
@@ -518,7 +604,17 @@ class MixingValve:
         mode = (config.get("temperature_mode") if armed else None) or "constant"
         timing = self.timing_from_config(config if armed else None)
         pos = self.position_store().telemetry()
-        merged = {**pos, **data}
+        cmap = self.channel_map_telemetry(config)
+        # Preserve caller manual_mode blob; derive UI flags from status+data.
+        prior = self._load(self.paths.status)
+        if "manual_mode" not in data and isinstance(prior.get("manual_mode"), dict):
+            data = {**data, "manual_mode": prior["manual_mode"]}
+        merged = {**pos, **cmap, **data}
+        man = self.manual_state({**prior, **merged})
+        for key, val in man.items():
+            merged.setdefault(key, val)
+        if man.get("manual_mode_active") and kind not in ("pulse_active", "locked", "calibrating"):
+            merged["regulation_enabled"] = False
         if "regulation_state" not in merged:
             merged["regulation_state"] = self._regulation_state(kind, **merged)
         payload = {
@@ -533,7 +629,9 @@ class MixingValve:
             "pulse_error_ref_c": timing["pulse_error_ref_c"],
             "target_c": target,
             "temperature_mode": mode,
-            "regulation_enabled": bool(armed and kind != "locked"),
+            "regulation_enabled": bool(
+                armed and kind != "locked" and not man.get("manual_mode_active")
+            ),
             **merged,
         }
         self._atomic(self.paths.status, payload)
@@ -564,10 +662,10 @@ class MixingValve:
 
     def _relay_snapshot(self, read) -> dict:
         """Actual Zigbee/HA relay states for UI + interlock (never plan/intent)."""
-        p = self.profile
+        open_e, close_e = self.open_close_entities()
         try:
-            open_s = self._relay(read, p.open_entity)
-            close_s = self._relay(read, p.close_entity)
+            open_s = self._relay(read, open_e)
+            close_s = self._relay(read, close_e)
         except Exception:
             return {
                 "relay_open": "unknown",
@@ -618,8 +716,9 @@ class MixingValve:
 
     def _confirm_hardware(self, registry, devices):
         p = self.profile
-        left = registry(p.open_entity)
-        right = registry(p.close_entity)
+        open_e, close_e = self.open_close_entities()
+        left = registry(open_e)
+        right = registry(close_e)
         self.require(left == p.registry and right == p.registry, "servo_registry_drift")
         matches = [
             d
@@ -772,31 +871,38 @@ class MixingValve:
         seconds,
         wait=time.sleep,
         monotonic=time.monotonic,
+        *,
+        allow_manual_band: bool = False,
     ) -> None:
         p = self.profile
-        self.require(entity in (p.open_entity, p.close_entity), "wrong_direction")
+        open_e, close_e = self.open_close_entities()
+        self.require(entity in (open_e, close_e), "wrong_direction")
         self.require(
             type(seconds) in (float, int) and math.isfinite(seconds),
             "pulse_seconds_invalid",
         )
-        timing = self.timing_from_config()
-        self.require(
-            float(timing["pulse_seconds_min"])
-            <= float(seconds)
-            <= float(timing["pulse_seconds_max"]),
-            "pulse_seconds_out_of_band",
-        )
+        if allow_manual_band:
+            self.require(
+                MANUAL_PULSE_MIN_S <= float(seconds) <= MANUAL_PULSE_MAX_S,
+                "manual_pulse_seconds_out_of_band",
+            )
+        else:
+            timing = self.timing_from_config()
+            self.require(
+                float(timing["pulse_seconds_min"])
+                <= float(seconds)
+                <= float(timing["pulse_seconds_max"]),
+                "pulse_seconds_out_of_band",
+            )
         # Dead-time / interlock: force both OFF before any ON (never dual-ON).
         pre = self._force_both_off(read, switch)
-        opposite = (
-            p.close_entity if entity == p.open_entity else p.open_entity
-        )
+        opposite = close_e if entity == open_e else open_e
         stopped = threading.Event()
         watchdog_used = threading.Event()
         interlock_trip = threading.Event()
         off_errors: list = []
         on_seconds = float(seconds)
-        direction = "open" if entity == p.open_entity else "close"
+        direction = "open" if entity == open_e else "close"
 
         def watchdog():
             # Hard max ON: pulse length + small margin; always OFF both.
@@ -810,7 +916,7 @@ class MixingValve:
                 try:
                     snap = self._relay_snapshot(read)
                     if snap.get("relays_both_on") or snap.get(
-                        "relay_open" if opposite == p.open_entity else "relay_close"
+                        "relay_open" if opposite == open_e else "relay_close"
                     ) == "on":
                         interlock_trip.set()
                         self._off_both(switch, off_errors)
@@ -850,7 +956,7 @@ class MixingValve:
             # Catch dual-ON even if interlock thread lost the race with instant wait().
             try:
                 mid = self._relay_snapshot(read)
-                opp_key = "relay_open" if opposite == p.open_entity else "relay_close"
+                opp_key = "relay_open" if opposite == open_e else "relay_close"
                 if mid.get("relays_both_on") or mid.get(opp_key) == "on":
                     interlock_trip.set()
             except Exception:
@@ -979,7 +1085,8 @@ class MixingValve:
                 "completed_pulses_on_sample": count,
                 "max_pulses_per_report": p.max_pulses_per_reading,
             }
-        entity = p.close_entity if delta > 0 else p.open_entity
+        open_e, close_e = self.open_close_entities()
+        entity = close_e if delta > 0 else open_e
         self._pulse(read, switch, entity, on_seconds, wait=wait)
         new_count = count + 1
         self._atomic(
@@ -1135,6 +1242,272 @@ class MixingValve:
                 "motor_commands_sent": 0,
             }
 
+    def set_channel1_role(self, *, identity: dict, payload: dict) -> dict:
+        """Persist channel1 = open|close locally. Affects cal/regulate/UI labels."""
+        p = self.profile
+        self.require(identity.get("device_uuid") == p.device_uuid, "wrong_device")
+        self.require(isinstance(payload, dict), "channel_map_payload_invalid")
+        self.require(
+            payload.get("serial") == p.serial
+            and payload.get("mode") in (p.manual_mode, "local_channel_map_v1"),
+            "channel_map_scope_invalid",
+        )
+        role = str(payload.get("channel1_role") or "").strip().lower()
+        self.require(role in CHANNEL1_ROLES, "channel1_role_invalid")
+        self.require(self.is_armed(identity), "not_armed")
+        with self.lock:
+            # Refuse remap while motor ON / calibrating / pulse.
+            status = self._load(self.paths.status)
+            self.require(
+                str(status.get("status") or "") not in ("pulse_active", "calibrating"),
+                "channel_map_busy",
+            )
+            store = self.position_store()
+            self.require(not store.read_calibration().get("active"), "channel_map_busy")
+            config = self._load(self.paths.config)
+            self.require(self._valid_config(config, identity), "not_armed")
+            config["channel1_role"] = role
+            self._atomic(self.paths.config, config)
+            snap = {}
+            try:
+                read, *_rest = self._ha()
+                snap = self._relay_snapshot(read)
+            except Exception:
+                pass
+            cmap = self.channel_map_telemetry(config)
+            self._status(
+                status.get("status") or "local_running",
+                reason="channel1_role_updated",
+                **cmap,
+                **{k: v for k, v in snap.items() if k != "motion"},
+                motion=snap.get("motion") or status.get("motion") or "hold",
+            )
+            return {
+                "action": "channel1_role_set",
+                "channel1_role": role,
+                **cmap,
+                "runtime": "local_ha_only",
+                "actuation": False,
+            }
+
+    def enter_manual_mode(self, *, identity: dict, payload: dict) -> dict:
+        """Pause auto regulation for short jog pulses (timeout or exit)."""
+        p = self.profile
+        self.require(identity.get("device_uuid") == p.device_uuid, "wrong_device")
+        self.require(isinstance(payload, dict), "manual_payload_invalid")
+        self.require(
+            payload.get("serial") == p.serial and payload.get("mode") == p.manual_mode,
+            "manual_scope_invalid",
+        )
+        self.require(self.is_armed(identity), "not_armed")
+        timeout_s = payload.get("timeout_s", MANUAL_MODE_TIMEOUT_S)
+        try:
+            timeout_s = float(timeout_s)
+        except (TypeError, ValueError):
+            timeout_s = MANUAL_MODE_TIMEOUT_S
+        self.require(
+            math.isfinite(timeout_s)
+            and MANUAL_MODE_TIMEOUT_MIN_S <= timeout_s <= MANUAL_MODE_TIMEOUT_MAX_S,
+            "manual_timeout_invalid",
+        )
+        pulse_default = payload.get("pulse_seconds", 5.0)
+        try:
+            pulse_default = float(pulse_default)
+        except (TypeError, ValueError):
+            pulse_default = 5.0
+        if not math.isfinite(pulse_default):
+            pulse_default = 5.0
+        pulse_default = min(MANUAL_PULSE_MAX_S, max(MANUAL_PULSE_MIN_S, pulse_default))
+        with self.lock:
+            store = self.position_store()
+            if store.read_calibration().get("active"):
+                store.abort_calibration("manual_mode_abort_calibration")
+            blob = {
+                "active": True,
+                "entered_utc": datetime.now(timezone.utc).isoformat(),
+                "timeout_s": round(timeout_s, 1),
+                "pulse_seconds": round(pulse_default, 1),
+                "last_action": "enter",
+            }
+            self._status(
+                "manual_idle",
+                manual_mode=blob,
+                reason="manual_mode_entered",
+                regulation_state="manual",
+                regulation_enabled=False,
+            )
+            return {
+                "action": "manual_entered",
+                "timeout_s": blob["timeout_s"],
+                "pulse_seconds": blob["pulse_seconds"],
+                "manual_mode_active": True,
+                "runtime": "local_ha_only",
+                "actuation": False,
+            }
+
+    def exit_manual_mode(
+        self, *, identity: dict, payload: dict | None = None, reason: str = "manual_exit"
+    ) -> dict:
+        p = self.profile
+        self.require(identity.get("device_uuid") == p.device_uuid, "wrong_device")
+        with self.lock:
+            return self._exit_manual_unlocked(reason=reason)
+
+    def _exit_manual_unlocked(self, *, reason: str) -> dict:
+        prior = self._load(self.paths.status)
+        blob = dict(prior.get("manual_mode") or {})
+        blob["active"] = False
+        blob["last_action"] = "exit"
+        blob["exited_utc"] = datetime.now(timezone.utc).isoformat()
+        self._status(
+            "local_running",
+            manual_mode=blob,
+            reason=reason,
+            regulation_state="regulating",
+            regulation_enabled=True,
+        )
+        return {
+            "action": "manual_exited",
+            "reason": reason,
+            "manual_mode_active": False,
+            "runtime": "local_ha_only",
+            "actuation": False,
+        }
+
+    def manual_stop(self, *, identity: dict, payload: dict, read=None, switch=None) -> dict:
+        """Force both OFF; stay in manual mode."""
+        p = self.profile
+        self.require(identity.get("device_uuid") == p.device_uuid, "wrong_device")
+        self.require(isinstance(payload, dict), "manual_payload_invalid")
+        self.require(
+            payload.get("serial") == p.serial and payload.get("mode") == p.manual_mode,
+            "manual_scope_invalid",
+        )
+        if read is None or switch is None:
+            r, _reg, _dev, sw = self._ha()
+            read = read or r
+            switch = switch or sw
+        with self.lock:
+            man = self.manual_state()
+            self.require(man.get("manual_mode_active"), "manual_mode_inactive")
+            snap = self._force_both_off(read, switch)
+            prior = self._load(self.paths.status)
+            blob = dict(prior.get("manual_mode") or {})
+            blob["active"] = True
+            blob["last_action"] = "stop"
+            self._status(
+                "manual_idle",
+                manual_mode=blob,
+                reason="manual_stop",
+                regulation_state="manual",
+                **{k: v for k, v in snap.items() if k != "motion"},
+                motion=snap.get("motion") or "hold",
+            )
+            return {
+                "action": "manual_stop",
+                "manual_mode_active": True,
+                **snap,
+                "runtime": "local_ha_only",
+                "actuation": True,
+            }
+
+    def manual_pulse(
+        self,
+        *,
+        identity: dict,
+        payload: dict,
+        read=None,
+        registry=None,
+        devices=None,
+        switch=None,
+        wait=time.sleep,
+    ) -> dict:
+        """Short OPEN/CLOSE jog while regulation is paused."""
+        p = self.profile
+        self.require(identity.get("device_uuid") == p.device_uuid, "wrong_device")
+        self.require(isinstance(payload, dict), "manual_payload_invalid")
+        self.require(
+            payload.get("serial") == p.serial and payload.get("mode") == p.manual_mode,
+            "manual_scope_invalid",
+        )
+        direction = str(payload.get("direction") or payload.get("action") or "").lower()
+        if direction in ("pulse_open", "open", "otevirat", "otevírat"):
+            direction = "open"
+        elif direction in ("pulse_close", "close", "zavirat", "zavírat"):
+            direction = "close"
+        else:
+            raise LocalSafetyStop("manual_direction_invalid")
+        seconds = payload.get("pulse_seconds", payload.get("seconds", 5.0))
+        try:
+            seconds = float(seconds)
+        except (TypeError, ValueError):
+            raise LocalSafetyStop("manual_pulse_seconds_invalid")
+        self.require(
+            math.isfinite(seconds)
+            and MANUAL_PULSE_MIN_S <= seconds <= MANUAL_PULSE_MAX_S,
+            "manual_pulse_seconds_out_of_band",
+        )
+        self.require(self.is_armed(identity), "not_armed")
+        if read is None or registry is None or devices is None or switch is None:
+            r, reg, dev, sw = self._ha()
+            read = read or r
+            registry = registry or reg
+            devices = devices or dev
+            switch = switch or sw
+        with self.lock:
+            man = self.manual_state()
+            self.require(man.get("manual_mode_active"), "manual_mode_inactive")
+            store = self.position_store()
+            self.require(not store.read_calibration().get("active"), "manual_blocked_calibrating")
+            # Soft floor gate — same as regulate.
+            temp, age, _ = self._supply(read)
+            self.require(temp < p.max_supply_c, "floor_overheat_or_invalid")
+            self._confirm_hardware(registry, devices)
+            open_e, close_e = self.open_close_entities()
+            entity = open_e if direction == "open" else close_e
+            prior = self._load(self.paths.status)
+            blob = dict(prior.get("manual_mode") or {})
+            blob["active"] = True
+            blob["pulse_seconds"] = round(seconds, 1)
+            blob["last_action"] = "pulse_" + direction
+            # Keep entered_utc / timeout from prior enter.
+            self._status(
+                "pulse_active",
+                manual_mode=blob,
+                reason="manual_pulse_" + direction,
+                regulation_state=("opening" if direction == "open" else "closing"),
+            )
+            self._pulse(
+                read,
+                switch,
+                entity,
+                seconds,
+                wait=wait,
+                allow_manual_band=True,
+            )
+            snap = self._relay_snapshot(read)
+            blob = dict(self._load(self.paths.status).get("manual_mode") or blob)
+            blob["active"] = True
+            blob["last_action"] = "pulse_" + direction
+            self._status(
+                "manual_idle",
+                manual_mode=blob,
+                reason="manual_pulse_complete",
+                regulation_state="manual",
+                **{k: v for k, v in snap.items() if k != "motion"},
+                motion=snap.get("motion") or "hold",
+            )
+            return {
+                "action": "manual_pulse_" + direction,
+                "direction": direction,
+                "seconds": seconds,
+                "manual_mode_active": True,
+                **snap,
+                **self.channel_map_telemetry(),
+                "runtime": "local_ha_only",
+                "actuation": True,
+            }
+
     def request_calibration(self, *, identity: dict, payload: dict) -> dict:
         """Queue Agent-local CLOSE calibration (transport only; loop executes)."""
         p = self.profile
@@ -1150,12 +1523,24 @@ class MixingValve:
         if mode not in ("manual", "auto"):
             mode = "manual"
         with self.lock:
+            # Calibrate preempts manual jog.
+            prior = self._load(self.paths.status)
+            if bool((prior.get("manual_mode") or {}).get("active")):
+                blob = dict(prior.get("manual_mode") or {})
+                blob["active"] = False
+                blob["last_action"] = "exit_for_calibrate"
+                self._status(
+                    prior.get("status") or "local_running",
+                    manual_mode=blob,
+                    reason="calibrate_abort_manual",
+                )
             store = self.position_store()
             cal = store.request_calibration(mode=mode)
             self._status(
                 "calibrate_requested",
                 calibration_mode=mode,
                 calibration_seconds=p.calibration_seconds,
+                calibration_phase="requested",
             )
             return {
                 "action": "calibration_queued",
@@ -1178,22 +1563,17 @@ class MixingValve:
         # Safety: refuse calibration when floor already at/over software limit.
         temp, age, _ = self._supply(read)
         self.require(temp < p.max_supply_c, "floor_overheat_or_invalid")
-        remaining = store.remaining_calibration_s()
-        if remaining is None:
-            remaining = p.calibration_seconds
-        if remaining <= 0:
-            snap = self._force_both_off(read, switch)
-            pos = store.finish_calibration()
-            tele = {**store.telemetry(), **snap}
-            return {
-                "action": "calibrated_close",
-                **tele,
-                "position": pos,
-                "motion": snap.get("motion") or "hold",
-            }
-        # Dead-time before CLOSE ON.
+        open_e, close_e = self.open_close_entities()
+        try:
+            remaining = float(cal.get("duration_s") or p.calibration_seconds)
+        except (TypeError, ValueError):
+            remaining = float(p.calibration_seconds)
+        if not math.isfinite(remaining) or remaining <= 0:
+            remaining = float(p.calibration_seconds)
+        # Dead-time before CLOSE ON. Stroke timer starts at motor_on.
         self._force_both_off(read, switch)
         store.mark_calibration_running()
+        remaining = store.remaining_calibration_s() or remaining
         self._status(
             "calibrating",
             direction="close",
@@ -1243,7 +1623,7 @@ class MixingValve:
         lock_guard.start()
         problem = None
         try:
-            switch(entity_id=p.close_entity, desired_on=True)
+            switch(entity_id=close_e, desired_on=True)
             wait(float(remaining))
         except BaseException as exc:
             problem = exc
@@ -1295,6 +1675,26 @@ class MixingValve:
             "position_percent": pos.get("position_percent"),
         }
 
+    def _pause_interruptible(self, sleep, pause_s: float, *, store=None) -> None:
+        """Settle wait that wakes early for queued calibrate or manual enter.
+
+        Decrements by requested chunk length (not wall clock) so injected
+        test sleeps and real time.sleep both complete the settle window.
+        """
+        remaining = max(0.0, float(pause_s))
+        while remaining > 0:
+            chunk = min(1.0, remaining)
+            sleep(chunk)
+            remaining -= chunk
+            try:
+                st = store or self.position_store()
+                if st.read_calibration().get("active"):
+                    return
+                if self.manual_state().get("manual_mode_active"):
+                    return
+            except Exception:
+                return
+
     def run_forever(
         self,
         *,
@@ -1337,6 +1737,7 @@ class MixingValve:
                     sleep(2.0)
                     continue
                 # Idle watchdog: any stuck ON outside an active pulse/cal → force OFF.
+                status_now = self._load(self.paths.status)
                 try:
                     idle_snap = self._relay_snapshot(read)
                     if idle_snap.get("relays_both_on") or (
@@ -1345,8 +1746,7 @@ class MixingValve:
                             idle_snap.get("relay_open") == "on"
                             or idle_snap.get("relay_close") == "on"
                         )
-                        and str(self._load(self.paths.status).get("status") or "")
-                        != "pulse_active"
+                        and str(status_now.get("status") or "") != "pulse_active"
                     ):
                         try:
                             idle_snap = self._force_both_off(read, switch)
@@ -1358,14 +1758,52 @@ class MixingValve:
                                 **self._relay_snapshot(read),
                             )
                             active = False
-                            sleep(pause_s)
+                            self._pause_interruptible(sleep, pause_s, store=store)
                             continue
                 except Exception:
                     pass
+                # Manual jog: pause auto regulation; timeout → resume.
+                man = self.manual_state(status_now)
+                if man.get("manual_mode_active"):
+                    if man.get("manual_remaining_s") is not None and man["manual_remaining_s"] <= 0:
+                        try:
+                            with self.lock:
+                                self._exit_manual_unlocked(reason="manual_timeout")
+                                try:
+                                    snap = self._force_both_off(read, switch)
+                                except LocalSafetyStop:
+                                    snap = self._relay_snapshot(read)
+                                self._status(
+                                    "local_running",
+                                    reason="manual_timeout",
+                                    **{k: v for k, v in snap.items() if k != "motion"},
+                                    motion=snap.get("motion") or "hold",
+                                )
+                        except Exception:
+                            pass
+                        sleep(1.0)
+                        continue
+                    # Publish live relay truth while idle in manual.
+                    try:
+                        snap = self._relay_snapshot(read)
+                        blob = dict(status_now.get("manual_mode") or {})
+                        blob["active"] = True
+                        self._status(
+                            "manual_idle",
+                            manual_mode=blob,
+                            reason="manual_idle_refresh",
+                            regulation_state="manual",
+                            **{k: v for k, v in snap.items() if k != "motion"},
+                            motion=snap.get("motion") or "hold",
+                        )
+                    except Exception:
+                        pass
+                    sleep(1.0)
+                    continue
                 if cal.get("active"):
-                    rem = store.remaining_calibration_s()
                     phase = str(cal.get("phase") or "")
-                    if rem is not None and rem <= 0 and phase in ("requested", ""):
+                    grace = store.start_grace_remaining_s()
+                    if phase in ("requested", "") and grace is not None and grace <= 0:
                         store.abort_calibration("calibration_expired_not_started")
                         try:
                             snap = self._force_both_off(read, switch)
@@ -1377,7 +1815,7 @@ class MixingValve:
                             reason="calibration_expired_not_started",
                             **expired,
                         )
-                        sleep(pause_s)
+                        sleep(min(5.0, pause_s))
                         continue
                     try:
                         with self.lock:
@@ -1414,7 +1852,7 @@ class MixingValve:
                             **snap,
                         )
                         active = False
-                    sleep(pause_s)
+                    self._pause_interruptible(sleep, pause_s, store=store)
                     continue
                 state = self._load(self.paths.status)
                 if state.get("status") == "pulse_active":
@@ -1434,7 +1872,7 @@ class MixingValve:
                         **snap,
                     )
                     active = False
-                    sleep(pause_s)
+                    self._pause_interruptible(sleep, pause_s, store=store)
                     continue
                 if state.get("status") == "locked":
                     # Recoverable lock: once both OFF proven, resume local loop.
@@ -1463,10 +1901,10 @@ class MixingValve:
                             )
                             active = True
                         except Exception:
-                            sleep(pause_s)
+                            self._pause_interruptible(sleep, pause_s, store=store)
                             continue
                     else:
-                        sleep(pause_s)
+                        self._pause_interruptible(sleep, pause_s, store=store)
                         continue
                 if not active:
                     snap = self._relay_snapshot(read)
@@ -1548,12 +1986,12 @@ class MixingValve:
                         off_commands_ok=off_ok,
                         **snap,
                     )
-                sleep(self.pause_seconds_runtime())
+                self._pause_interruptible(sleep, self.pause_seconds_runtime(), store=store)
             except Exception:
                 logging.exception(
                     "three_point_mixing_valve supervisor failure; no blind motion"
                 )
-                sleep(self.pause_seconds_runtime())
+                self._pause_interruptible(sleep, self.pause_seconds_runtime(), store=store)
 
 
 class LocalSafetyStop(RuntimeError):
