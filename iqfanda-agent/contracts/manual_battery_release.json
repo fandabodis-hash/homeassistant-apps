@@ -553,11 +553,18 @@
       "revision": 79,
       "runtime_fingerprint": "4b9d836f259a409b85eb1207a01d30d7f360bc9faf21bbcf16cddd03a9ec16ed",
       "source_fingerprint": "44a4ac84006c769f8bc49d977124875a3dc0d30b0f02f65188c8287bfab438d9"
+    },
+    {
+      "agent_version": "0.1.220",
+      "reason": "Allow F106 reviewed-successor gate for Agent 0.1.220 (fireplace sensor freshness)",
+      "revision": 80,
+      "runtime_fingerprint": "4b9d836f259a409b85eb1207a01d30d7f360bc9faf21bbcf16cddd03a9ec16ed",
+      "source_fingerprint": "e3c5a8c1c29f305caffc435d95c4d19e2e9f7b97e03267b74e6518028a3f4159"
     }
   ],
   "feature": "local_manual_battery",
   "files": {
-    ".github/workflows/f106-midea-00019-readonly.yml": "35117825ab9cbfec3414234dbf910369d9bee12b542d1a7d0ededa0e53ccab79",
+    ".github/workflows/f106-midea-00019-readonly.yml": "fc883eaee796db2354887d75b51acb87004713ccac905a9d555441b9d96658b3",
     ".github/workflows/f114-r72-00015-candidate.yml": "50fd24be385bfb7f85d63548ae7be04ea4360d1b97118f7d89f2e8ee9d03b5db",
     ".github/workflows/f173-r5-00019-model-tests.yml": "9ce6a6cf528e5c686e969da707647380a7d9b901f84d32040b30ba545983f405",
     ".github/workflows/f181-solareast-cumulative-0188.yml": "d4f243a3caff73f3b8b81346062a583c679bf6d92bcb0f10b954bd4366e15088",
@@ -766,5 +773,5 @@
   },
   "runtime_fingerprint": "4b9d836f259a409b85eb1207a01d30d7f360bc9faf21bbcf16cddd03a9ec16ed",
   "schema_version": 1,
-  "source_fingerprint": "44a4ac84006c769f8bc49d977124875a3dc0d30b0f02f65188c8287bfab438d9"
+  "source_fingerprint": "e3c5a8c1c29f305caffc435d95c4d19e2e9f7b97e03267b74e6518028a3f4159"
 }
