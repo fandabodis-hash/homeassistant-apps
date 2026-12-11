@@ -228,7 +228,7 @@ jobs:
             (cd "$old195m" && PYTHONPATH=iqfanda-agent/rootfs/app:iqfanda-agent/tests python3 iqfanda-agent/tests/test_f173_r6_cumulative_0195.py)
             git worktree remove --force "$old195m"
             PYTHONPATH=iqfanda-agent/rootfs/app:iqfanda-agent/tests python3 -m unittest -v test_f114_r117_pv_lifetime_0192.Native test_f173_r13_unified_0196 test_f188_r21_permission test_f188_r28_reader_heartbeat
-          elif [ "$version" = "0.1.197" ] || [ "$version" = "0.1.198" ] || [ "$version" = "0.1.199" ] || [ "$version" = "0.1.200" ] || [ "$version" = "0.1.201" ] || [ "$version" = "0.1.202" ] || [ "$version" = "0.1.203" ] || [ "$version" = "0.1.204" ] || [ "$version" = "0.1.205" ] || [ "$version" = "0.1.206" ] || [ "$version" = "0.1.207" ] || [ "$version" = "0.1.208" ] || [ "$version" = "0.1.209" ] || [ "$version" = "0.1.210" ] || [ "$version" = "0.1.211" ] || [ "$version" = "0.1.212" ] || [ "$version" = "0.1.213" ] || [ "$version" = "0.1.214" ]; then
+          elif [ "$version" = "0.1.197" ] || [ "$version" = "0.1.198" ] || [ "$version" = "0.1.199" ] || [ "$version" = "0.1.200" ] || [ "$version" = "0.1.201" ] || [ "$version" = "0.1.202" ] || [ "$version" = "0.1.203" ] || [ "$version" = "0.1.204" ] || [ "$version" = "0.1.205" ] || [ "$version" = "0.1.206" ] || [ "$version" = "0.1.207" ] || [ "$version" = "0.1.208" ] || [ "$version" = "0.1.209" ] || [ "$version" = "0.1.210" ] || [ "$version" = "0.1.211" ] || [ "$version" = "0.1.212" ] || [ "$version" = "0.1.213" ] || [ "$version" = "0.1.214" ] || [ "$version" = "0.1.215" ]; then
             old191=$(mktemp -d); rmdir "$old191"
             trap 'git worktree remove --force "$old191" || true' EXIT
             git worktree add --detach "$old191" ee2f4debe091d9f3eb34018e72cee236ce77c177
@@ -259,9 +259,9 @@ jobs:
             git worktree add --detach "$old196" 16639290d6bfcee5e081d14aa895a3796d96cc79
             (cd "$old196" && PYTHONPATH=iqfanda-agent/rootfs/app:iqfanda-agent/tests python3 iqfanda-agent/tests/test_f173_r13_unified_0196.py)
             git worktree remove --force "$old196"
-            if [ "$version" = "0.1.214" ] || [ "$version" = "0.1.213" ] || [ "$version" = "0.1.212" ] || [ "$version" = "0.1.211" ] || [ "$version" = "0.1.210" ] || [ "$version" = "0.1.209" ] || [ "$version" = "0.1.208" ] || [ "$version" = "0.1.207" ] || [ "$version" = "0.1.206" ] || [ "$version" = "0.1.205" ] || [ "$version" = "0.1.204" ] || [ "$version" = "0.1.203" ] || [ "$version" = "0.1.202" ] || [ "$version" = "0.1.201" ] || [ "$version" = "0.1.200" ] || [ "$version" = "0.1.199" ]; then
+            if [ "$version" = "0.1.215" ] || [ "$version" = "0.1.214" ] || [ "$version" = "0.1.213" ] || [ "$version" = "0.1.212" ] || [ "$version" = "0.1.211" ] || [ "$version" = "0.1.210" ] || [ "$version" = "0.1.209" ] || [ "$version" = "0.1.208" ] || [ "$version" = "0.1.207" ] || [ "$version" = "0.1.206" ] || [ "$version" = "0.1.205" ] || [ "$version" = "0.1.204" ] || [ "$version" = "0.1.203" ] || [ "$version" = "0.1.202" ] || [ "$version" = "0.1.201" ] || [ "$version" = "0.1.200" ] || [ "$version" = "0.1.199" ]; then
               # F200–F206 FoxESS reclaim / ≤10s STOP / multicycle / START diag
-              # (+ 0.1.205–0.1.214 Midea F169 power admit / F47 mixing): keep 0.1.198 cumulative
+              # (+ 0.1.205–0.1.215 Midea F169 power admit / F47 mixing): keep 0.1.198 cumulative
               # contracts on sealed worktree; HEAD natives.
               old197=$(mktemp -d); rmdir "$old197"
               git worktree add --detach "$old197" 087198bbabfbcefb648d075702c518e667eb7946
