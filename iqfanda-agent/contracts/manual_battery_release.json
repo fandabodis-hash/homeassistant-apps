@@ -490,11 +490,18 @@
       "revision": 70,
       "runtime_fingerprint": "dada8d34bdf427528eca9e94d565b5a5f1f434d84674a1977ff7a85a39568e31",
       "source_fingerprint": "bc36d0f9123ab9e9b96fc3b2fffb6ce4b34bdd16752a123a56108a32573e7e9c"
+    },
+    {
+      "agent_version": "0.1.214",
+      "reason": "F106 admit Agent 0.1.214 allowlist",
+      "revision": 71,
+      "runtime_fingerprint": "dada8d34bdf427528eca9e94d565b5a5f1f434d84674a1977ff7a85a39568e31",
+      "source_fingerprint": "7186df3b3d19ef032cf0020078615012e622a5532682c670821e090698a4d75b"
     }
   ],
   "feature": "local_manual_battery",
   "files": {
-    ".github/workflows/f106-midea-00019-readonly.yml": "8dd4d681a84f4b266ef6a4449f47081c4e3b392866a33f972534d38bd461550b",
+    ".github/workflows/f106-midea-00019-readonly.yml": "ef929961a2c7c53e74eb5471dc8764aafbd5c75821a88bd781daa52b14ea46b9",
     ".github/workflows/f114-r72-00015-candidate.yml": "50fd24be385bfb7f85d63548ae7be04ea4360d1b97118f7d89f2e8ee9d03b5db",
     ".github/workflows/f173-r5-00019-model-tests.yml": "9ce6a6cf528e5c686e969da707647380a7d9b901f84d32040b30ba545983f405",
     ".github/workflows/f181-solareast-cumulative-0188.yml": "d4f243a3caff73f3b8b81346062a583c679bf6d92bcb0f10b954bd4366e15088",
@@ -703,5 +710,5 @@
   },
   "runtime_fingerprint": "dada8d34bdf427528eca9e94d565b5a5f1f434d84674a1977ff7a85a39568e31",
   "schema_version": 1,
-  "source_fingerprint": "bc36d0f9123ab9e9b96fc3b2fffb6ce4b34bdd16752a123a56108a32573e7e9c"
+  "source_fingerprint": "7186df3b3d19ef032cf0020078615012e622a5532682c670821e090698a4d75b"
 }
