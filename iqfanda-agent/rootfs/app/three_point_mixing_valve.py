@@ -1538,7 +1538,9 @@ class MixingValve:
                 self.require(
                     current == float(payload["old_target_c"]), "target_revision_mismatch"
                 )
-            self.require(self._off_verified(read), "setpoint_relays_not_both_off")
+                # Legacy CAS may race motor; cloud bridge is config-only and must
+                # accept target/timing while OPEN/CLOSE pulse is active (0.1.216).
+                self.require(self._off_verified(read), "setpoint_relays_not_both_off")
             new_target = float(payload["target_c"])
             changed = (
                 current != new_target

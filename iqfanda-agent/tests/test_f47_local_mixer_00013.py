@@ -386,6 +386,7 @@ class LocalMixerTests(unittest.TestCase):
                          "old_target_c":29.0,"target_c":38.0},read=rig.read)
         self.assertEqual(m._load(m.CONFIG_PATH)["target_c"],30)
     def test_setpoint_both_relays_off_required(self):
+        # Legacy CAS still requires both OFF (revision race with motor).
         rig=self.activate()
         rig.states[m.CLOSE]="on"
         with self.assertRaisesRegex(m.LocalSafetyStop,"setpoint_relays_not_both_off"):
@@ -393,6 +394,29 @@ class LocalMixerTests(unittest.TestCase):
                 payload={"serial":m.SERIAL,"mode":"local_setpoint_only",
                          "old_target_c":30.0,"target_c":38.0},read=rig.read)
         self.assertEqual(m._load(m.CONFIG_PATH)["target_c"],30)
+    def test_cloud_setpoint_applies_while_relay_on(self):
+        # 0.1.216: cloud bridge is config-only — must not reject during pulse.
+        # Video 043349: cloud 43 °C / agent stuck 25 °C because pulse blocked save.
+        rig=self.activate(Rig(temp=24.6))
+        cfg=m._load(m.CONFIG_PATH);cfg["target_c"]=25.0;m._atomic(m.CONFIG_PATH,cfg)
+        rig.states[m.OPEN]="on"
+        change=m.set_local_target(identity={"device_uuid":m.UUID},
+            payload={"serial":m.SERIAL,"target_c":43.0,"mode":"local_setpoint_only",
+                     "source":"cloud_floor_mixing_v1","temperature_mode":"constant",
+                     "control_locus":"agent_local_only","cloud_target_supply_c":43,
+                     "pulse_seconds":2.5,"pause_seconds":15.0,
+                     "pulse_seconds_min":1.5,"pulse_seconds_max":12.0,
+                     "pulse_error_ref_c":1.5},read=rig.read)
+        self.assertEqual(change["action"],"local_setpoint_saved")
+        self.assertEqual(change["target_c"],43.0)
+        self.assertEqual(m._load(m.CONFIG_PATH)["target_c"],43.0)
+        # No motor writes from setpoint path itself.
+        self.assertEqual(rig.writes,[])
+        # Next cycle must open ( |24.6−43| ≫ deadband ), not hold near old 25 °C.
+        rig.states[m.OPEN]="off"
+        out=m.cycle(**rig.kwargs())
+        self.assertEqual(out["action"],"open")
+        self.assertEqual(out["target_c"],43.0)
     def test_setpoint_wrong_model_never_writes(self):
         rig=self.activate()
         with self.assertRaisesRegex(m.LocalSafetyStop,"wrong_device"):
