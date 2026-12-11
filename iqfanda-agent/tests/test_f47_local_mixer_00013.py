@@ -417,6 +417,29 @@ class LocalMixerTests(unittest.TestCase):
         self.assertEqual(st.get("setpoint_status_cs"),"chybí cíl")
         self.assertEqual(st.get("target_source"),"none")
         self.assertFalse(st.get("regulation_enabled"))
+    def test_false_100_open_heals_then_keeps_opening(self):
+        """0.1.219 replay: 100 % estimate + 42/24.5 heals, OPEN still commanded."""
+        rig=self.activate(Rig(temp=24.5))
+        cfg=m._load(m.CONFIG_PATH);cfg["target_c"]=42.0;m._atomic(m.CONFIG_PATH,cfg)
+        m._atomic(m.POSITION_PATH,{
+            "schema":1,"position_percent":100.0,"calibrated":True,
+            "source":"endstop_open_snap","motion":"hold",
+            "hold_in_band_since_utc":None,"last_calibrated_utc":None,
+            "thermal_mismatch_since_utc":(
+                datetime.now(timezone.utc)-timedelta(seconds=120)
+            ).isoformat(),
+        })
+        out=m.cycle(**rig.kwargs())
+        self.assertEqual(out["action"],"open")
+        disk=m._load(m.POSITION_PATH)
+        # Heal seeds ~10 %, then OPEN pulse raises estimate (not stuck at 100).
+        pos=float(disk["position_percent"])
+        self.assertLess(pos,100.0)
+        self.assertGreater(pos,10.0)
+        self.assertEqual(disk.get("last_thermal_heal_reason"),"thermal_inconsistency_reset")
+        self.assertFalse(disk.get("calibrated"))
+        self.assertIn((m.OPEN,True),rig.writes)
+        self.assertEqual(rig.writes.count((m.OPEN,True)),1)
     def test_orphan_disk_25_revoked_without_acceptance_stamp(self):
         """0.1.218: stuck disk 25 from 0.1.217 auto-promote must not keep regulating."""
         rig=self.activate(Rig(temp=24.6),accept_setpoint=False)
@@ -505,6 +528,94 @@ class LocalMixerTests(unittest.TestCase):
         out=m.cycle(**rig.kwargs())
         self.assertEqual(out["action"],"open")
         self.assertEqual(out["target_c"],43.0)
+    def test_floor_stale_does_not_paint_settle_pause(self):
+        """0.1.219: after OPEN, stale floor must not leave endless settle pauza UI."""
+        rig=self.activate(Rig(temp=24.5))
+        cfg=m._load(m.CONFIG_PATH)
+        cfg["target_c"]=42.0
+        cfg["pause_seconds"]=15.0
+        cfg["pulse_seconds"]=5.0
+        cfg["pulse_seconds_max"]=12.0
+        m._atomic(m.CONFIG_PATH,cfg)
+        m._atomic(m.POSITION_PATH,{
+            "schema":1,"position_percent":21.0,"calibrated":True,
+            "source":"test","motion":"hold","hold_in_band_since_utc":None,
+            "last_calibrated_utc":None,
+        })
+        # One healthy OPEN so status carries regulation_phase=pulse/pause leftover risk.
+        self.assertEqual(m.cycle(**rig.kwargs())["action"],"open")
+        pos_after=float(m._load(m.POSITION_PATH)["position_percent"])
+        self.assertGreater(pos_after,21.0)
+        # Force next supply read stale (age >> max).
+        old=rig.reported_at
+        rig.reported_at=datetime.now(timezone.utc)-timedelta(seconds=10_000)
+        sleeps=[];phases=[]
+        def wait(seconds):
+            sleeps.append(seconds)
+            st=m._load(m.STATUS_PATH)
+            phases.append((st.get("status"),st.get("regulation_phase"),st.get("action"),st.get("reason")))
+            if len(sleeps)>=4:
+                raise KeyboardInterrupt
+        with self.assertRaises(KeyboardInterrupt):
+            m.run_forever(read=rig.read,registry=rig.registry,devices=rig.devices,
+                switch=rig.switch,sleep=wait,pulse_wait=rig.sleep,
+                load_identity=lambda:{"device_uuid":m.UUID})
+        # Short 1 s sensor polls — not a 15 s settle window.
+        self.assertTrue(all(s<=1.0+1e-9 for s in sleeps))
+        self.assertTrue(any(p[0]=="hold" and p[1]=="hold_sensor" for p in phases))
+        self.assertFalse(any(p[1]=="pause" and p[2]=="hold_settle_pause" for p in phases))
+        self.assertTrue(any(p[3]=="floor_stale" for p in phases))
+        # Position must not keep climbing while sensor is stale.
+        self.assertEqual(float(m._load(m.POSITION_PATH)["position_percent"]),pos_after)
+        rig.reported_at=old
+    def test_after_floor_stale_recovers_and_opens_past_21(self):
+        """0.1.219 replay: 42/25.5 @21 %, brief stale, then resume OPEN past 21 %."""
+        rig=self.activate(Rig(temp=25.5))
+        cfg=m._load(m.CONFIG_PATH)
+        cfg["target_c"]=42.0
+        cfg["pause_seconds"]=15.0
+        cfg["pulse_seconds"]=5.0
+        cfg["pulse_seconds_min"]=1.5
+        cfg["pulse_seconds_max"]=12.0
+        cfg["pulse_error_ref_c"]=1.5
+        m._atomic(m.CONFIG_PATH,cfg)
+        m._atomic(m.POSITION_PATH,{
+            "schema":1,"position_percent":21.0,"calibrated":True,
+            "source":"calibrated_close_timed","motion":"hold",
+            "hold_in_band_since_utc":None,"last_calibrated_utc":None,
+        })
+        # Live site: |ΔT|=16.5 → far pulse 12 s.
+        self.assertEqual(m.pulse_seconds_for_error(16.5),12.0)
+        self.assertEqual(m.pause_seconds_for_error(16.5),15.0)
+        # Stale briefly (matches false settle-hold), then sensor returns.
+        stale_ticks={"n":0}
+        def wait(seconds):
+            stale_ticks["n"]+=1
+            st=m._load(m.STATUS_PATH)
+            if stale_ticks["n"]<=3:
+                self.assertEqual(st.get("regulation_phase"),"hold_sensor")
+                self.assertEqual(st.get("reason"),"floor_stale")
+                # Keep floor stamp stale during hold polls.
+                rig.reported_at=datetime.now(timezone.utc)-timedelta(seconds=10_000)
+                return
+            # Fresh OWON again — loop must leave hold_sensor and OPEN.
+            rig.temp=25.5
+            rig.reported_at=datetime.now(timezone.utc)
+            if float(m._load(m.POSITION_PATH)["position_percent"])>30.0:
+                raise KeyboardInterrupt
+            if stale_ticks["n"]>80:
+                raise KeyboardInterrupt
+        rig.reported_at=datetime.now(timezone.utc)-timedelta(seconds=10_000)
+        with self.assertRaises(KeyboardInterrupt):
+            m.run_forever(read=rig.read,registry=rig.registry,devices=rig.devices,
+                switch=rig.switch,sleep=wait,pulse_wait=rig.sleep,
+                load_identity=lambda:{"device_uuid":m.UUID})
+        pos=float(m._load(m.POSITION_PATH)["position_percent"])
+        self.assertGreater(pos,30.0)
+        self.assertGreaterEqual(rig.writes.count((m.OPEN,True)),1)
+        st=m._load(m.STATUS_PATH)
+        self.assertNotEqual(st.get("regulation_phase"),"hold_sensor")
+        self.assertNotEqual(st.get("reason"),"floor_stale")
     def test_deadband_does_not_settle_pause_without_pulse(self):
         """Video 043349: target 25 / water 24.6 → hold; must NOT restart 15 s settle UI."""
         rig=self.activate(Rig(temp=24.6))
