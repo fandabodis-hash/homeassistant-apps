@@ -505,7 +505,10 @@ class MixingValve:
             "serial": p.serial,
             "device_uuid": p.device_uuid,
             "enabled": True,
+            # Placeholder only — regulation waits for cloud/CAS setpoint (0.1.217).
             "target_c": p.default_target_c if target_c is None else float(target_c),
+            "setpoint_accepted": False,
+            "setpoint_source": None,
             "pulse_seconds": p.pulse_seconds,
             "pause_seconds": p.pause_seconds,
             "pulse_seconds_min": p.pulse_seconds_near,
@@ -514,6 +517,54 @@ class MixingValve:
             "source": p.config_source,
             "kind": KIND,
         }
+
+    def _setpoint_accepted(self, config: dict | None = None) -> bool:
+        cfg = config if isinstance(config, dict) else self._load(self.paths.config)
+        return bool(isinstance(cfg, dict) and cfg.get("setpoint_accepted") is True)
+
+    def _target_source_label(self, config: dict | None = None) -> str:
+        """Telemetry: cloud | local_saved | none (never invent a silent default)."""
+        cfg = config if isinstance(config, dict) else self._load(self.paths.config)
+        if not self._setpoint_accepted(cfg):
+            return "none"
+        src = str(cfg.get("setpoint_source") or "").strip().lower()
+        if src == "cloud":
+            return "cloud"
+        return "local_saved"
+
+    def ensure_setpoint_metadata(self) -> dict:
+        """Migrate legacy configs; demote cloud→local_saved across process restart."""
+        cfg = self._load(self.paths.config)
+        if not isinstance(cfg, dict) or not cfg:
+            return cfg if isinstance(cfg, dict) else {}
+        updated = dict(cfg)
+        changed = False
+        if "setpoint_accepted" not in updated:
+            # Pre-0.1.217 armed disk target: keep regulating (local_saved), no silent new default.
+            if self._valid_target(updated.get("target_c")):
+                updated["setpoint_accepted"] = True
+                updated["setpoint_source"] = "local_saved"
+                changed = True
+            else:
+                updated["setpoint_accepted"] = False
+                updated["setpoint_source"] = None
+                changed = True
+        elif updated.get("setpoint_accepted") and updated.get("setpoint_source") == "cloud":
+            # After agent restart, last cloud value is persisted local_saved until next PUT.
+            # Detect restart via missing in-process mark on status.
+            prior = self._load(self.paths.status)
+            if not prior.get("setpoint_session_live"):
+                updated["setpoint_source"] = "local_saved"
+                changed = True
+        if changed:
+            self._atomic(self.paths.config, updated)
+            logging.info(
+                "mixing setpoint metadata: accepted=%s source=%s target=%s",
+                updated.get("setpoint_accepted"),
+                updated.get("setpoint_source"),
+                updated.get("target_c"),
+            )
+        return updated
 
     def _timing_fields_ok(self, data: dict) -> bool:
         """Validate optional timing keys; missing keys use profile defaults later."""
@@ -567,6 +618,9 @@ class MixingValve:
         curve = copy.pop("curve", None)
         copy.pop("outdoor_cache_c", None)
         copy.pop("outdoor_cache_utc", None)
+        copy.pop("setpoint_accepted", None)
+        copy.pop("setpoint_source", None)
+        copy.pop("setpoint_accepted_utc", None)
         role = copy.pop("channel1_role", None)
         if role is not None and str(role).strip().lower() not in CHANNEL1_ROLES:
             return False
@@ -582,6 +636,8 @@ class MixingValve:
         copy["target_c"] = p.default_target_c
         expected = self._canonical_armed_config()
         expected.pop("kind", None)
+        expected.pop("setpoint_accepted", None)
+        expected.pop("setpoint_source", None)
         for key in TIMING_CONFIG_KEYS:
             expected.pop(key, None)
         return copy == expected
@@ -644,16 +700,22 @@ class MixingValve:
         config = self._load(self.paths.config)
         self.require(self._valid_config(config, identity), "not_armed")
         mode = config.get("temperature_mode") or "constant"
-        constant = float(config["target_c"])
+        constant = float(config["target_c"]) if self._valid_target(config.get("target_c")) else None
         meta = {
             "temperature_mode": mode,
             "constant_target_c": constant,
             "outdoor_c": None,
             "outdoor_source": None,
-            "target_source": "constant",
+            "target_source": self._target_source_label(config),
+            "setpoint_accepted": self._setpoint_accepted(config),
+            "setpoint_status_cs": None,
         }
+        if not self._setpoint_accepted(config):
+            meta["setpoint_status_cs"] = "chybí cíl"
+            meta["target_source"] = "none"
+            return None, meta
         if mode != "equithermal":
-            return constant, meta
+            return float(constant), meta
         outdoor, source = self._outdoor(config, read)
         meta["outdoor_c"] = outdoor
         meta["outdoor_source"] = source
@@ -661,12 +723,13 @@ class MixingValve:
             return None, meta
         raw = interpolate_curve(config.get("curve") or {}, outdoor)
         if raw is None:
-            meta["target_source"] = "curve_incomplete"
+            meta["target_source"] = "none"
+            meta["setpoint_status_cs"] = "chybí cíl"
             return None, meta
         clamped = max(p.target_min_c, min(p.target_max_c, float(raw)))
         # Soft agent band used by cloud bridge (20–45, Agent 0.1.213+).
         clamped = max(20.0, min(45.0, clamped))
-        meta["target_source"] = "equithermal_curve"
+        # Keep cloud|local_saved (not equithermal_curve) for portal target_source contract.
         meta["curve_raw_c"] = raw
         return round(clamped, 1), meta
 
@@ -726,9 +789,15 @@ class MixingValve:
         p = self.profile
         config = self._load(self.paths.config)
         armed = self._valid_config(config, {"device_uuid": p.device_uuid})
-        target = float(config["target_c"]) if armed else p.default_target_c
+        accepted = armed and self._setpoint_accepted(config)
+        # Actual regulation target only when accepted — never invent silent default.
+        if accepted and self._valid_target(config.get("target_c")):
+            target = float(config["target_c"])
+        else:
+            target = None
         mode = (config.get("temperature_mode") if armed else None) or "constant"
         timing = self.timing_from_config(config if armed else None)
+        target_source = self._target_source_label(config) if armed else "none"
         pos = self.position_store().telemetry()
         cmap = self.channel_map_telemetry(config)
         # Preserve caller manual_mode blob; derive UI flags from status+data.
@@ -753,13 +822,27 @@ class MixingValve:
             "pulse_seconds_min": timing["pulse_seconds_min"],
             "pulse_seconds_max": timing["pulse_seconds_max"],
             "pulse_error_ref_c": timing["pulse_error_ref_c"],
-            "target_c": target,
             "temperature_mode": mode,
-            "regulation_enabled": bool(
-                armed and kind != "locked" and not man.get("manual_mode_active")
-            ),
             **merged,
         }
+        # Force setpoint truth after merge (caller may pass target_c=None).
+        payload["target_c"] = data["target_c"] if "target_c" in data else target
+        payload["target_source"] = (
+            data["target_source"] if "target_source" in data else target_source
+        )
+        payload["setpoint_accepted"] = accepted
+        payload["setpoint_status_cs"] = None if accepted else "chybí cíl"
+        if "regulation_enabled" not in data:
+            payload["regulation_enabled"] = bool(
+                armed
+                and accepted
+                and kind != "locked"
+                and not man.get("manual_mode_active")
+            )
+        if accepted:
+            payload["setpoint_session_live"] = True
+        elif prior.get("setpoint_session_live"):
+            payload["setpoint_session_live"] = prior.get("setpoint_session_live")
         self._atomic(self.paths.status, payload)
 
     def _ha(self):
@@ -1307,7 +1390,7 @@ class MixingValve:
         if target is None:
             store = self.position_store()
             store.note_hold_in_band(False)
-            # Still safe-close if pump is already off (no outdoor / curve).
+            # Still safe-close if pump is already off (no outdoor / curve / setpoint).
             try:
                 if self._relay(read, p.pump_entity) != "on":
                     return self._handle_pump_off_unlocked(
@@ -1320,13 +1403,28 @@ class MixingValve:
                     )
             except Exception:
                 pass
+            missing = not bool(target_meta.get("setpoint_accepted"))
+            reason = (
+                "missing_setpoint"
+                if missing
+                else "outdoor_unavailable_or_curve_incomplete"
+            )
+            action = "hold_missing_setpoint" if missing else "hold_outdoor_unavailable"
+            phase = "awaiting_setpoint" if missing else "hold"
             self._status(
                 "hold",
-                reason="outdoor_unavailable_or_curve_incomplete",
+                reason=reason,
+                action=action,
+                regulation_phase=phase,
+                regulation_state="holding",
+                target_c=None,
                 **{k: v for k, v in target_meta.items() if v is not None},
             )
             return {
-                "action": "hold_outdoor_unavailable",
+                "action": action,
+                "reason": reason,
+                "regulation_phase": phase,
+                "target_c": None,
                 **target_meta,
                 **store.telemetry(),
             }
@@ -1542,16 +1640,22 @@ class MixingValve:
                 # accept target/timing while OPEN/CLOSE pulse is active (0.1.216).
                 self.require(self._off_verified(read), "setpoint_relays_not_both_off")
             new_target = float(payload["target_c"])
+            origin = "cloud" if cloud_bridge else "local_cas"
             changed = (
                 current != new_target
                 or config.get("temperature_mode", "constant") != temp_mode
                 or (curve is not None and config.get("curve") != curve)
                 or outdoor_cache is not None
                 or bool(timing_patch)
+                or not config.get("setpoint_accepted")
+                or config.get("setpoint_source") != origin
             )
             if changed:
                 config["target_c"] = new_target
                 config["temperature_mode"] = temp_mode
+                config["setpoint_accepted"] = True
+                config["setpoint_source"] = origin
+                config["setpoint_accepted_utc"] = datetime.now(timezone.utc).isoformat()
                 if curve is not None:
                     config["curve"] = {str(k): int(curve[str(k)]) for k in CURVE_POINTS}
                 elif temp_mode == "constant":
@@ -1572,6 +1676,12 @@ class MixingValve:
             previous = self._load(self.paths.status)
             status_extra = {
                 "target_c": effective if effective is not None else new_target,
+                "target_source": meta.get("target_source") or (
+                    "cloud" if cloud_bridge else "local_saved"
+                ),
+                "setpoint_accepted": True,
+                "setpoint_status_cs": None,
+                "setpoint_session_live": True,
                 "temperature_mode": temp_mode,
                 "updated_utc": datetime.now(timezone.utc).isoformat(),
             }
@@ -1582,6 +1692,7 @@ class MixingValve:
                 self._atomic(self.paths.status, previous)
             else:
                 # Never stall on a new OWON sample after setpoint — loop steps from |ΔT|.
+                # Applies immediately during pulse/pause (cloud bridge; 0.1.216+).
                 self._status(
                     "local_running",
                     reason="local_setpoint_updated",
@@ -1596,6 +1707,8 @@ class MixingValve:
                 "effective_target_c": effective,
                 "old_target_c": current,
                 "temperature_mode": temp_mode,
+                "target_source": status_extra["target_source"],
+                "setpoint_accepted": True,
                 "source": "cloud_floor_mixing_v1" if cloud_bridge else "local_cas",
                 "actuation": False,
                 "runtime": "local_ha_only",
@@ -2120,6 +2233,7 @@ class MixingValve:
                 cal = store.read_calibration()
                 if not migrated_timing:
                     self.ensure_persisted_timing()
+                    self.ensure_setpoint_metadata()
                     migrated_timing = True
                 # Default far pause for idle/safety paths; cycle uses adaptive settle.
                 pause_s = self.pause_seconds_runtime()

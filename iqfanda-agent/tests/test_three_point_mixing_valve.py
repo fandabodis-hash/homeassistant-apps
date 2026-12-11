@@ -13,6 +13,25 @@ import f47_local_mixer_00013 as m00013
 import three_point_mixing_valve as tp
 
 
+
+def _accept_setpoint(valve_or_mod, paths_cfg=None):
+    """0.1.217: mark enable placeholder as accepted local_saved for behaviour tests."""
+    import json
+    from pathlib import Path as P
+    if hasattr(valve_or_mod, 'paths'):
+        cfg_path = valve_or_mod.paths.config
+        load = valve_or_mod._load
+        atomic = valve_or_mod._atomic
+        cfg = load(cfg_path)
+        cfg['setpoint_accepted']=True
+        cfg['setpoint_source']='local_saved'
+        atomic(cfg_path, cfg)
+    else:
+        cfg = valve_or_mod._load(valve_or_mod.CONFIG_PATH)
+        cfg['setpoint_accepted']=True
+        cfg['setpoint_source']='local_saved'
+        valve_or_mod._atomic(valve_or_mod.CONFIG_PATH, cfg)
+
 class Rig:
     def __init__(self, profile: tp.MixingValveProfile, temp=36.8, age=3):
         self.profile = profile
@@ -168,6 +187,7 @@ class GenericValveBehaviourTests(unittest.TestCase):
         self.assertEqual(out["kind"], tp.KIND)
         self.assertFalse(out["actuation"])
         self.assertEqual(rig.writes, [])
+        _accept_setpoint(self.valve)
         result = self.valve.cycle(**rig.kwargs())
         self.assertEqual(result["action"], "close")
         self.assertIn((self.profile.close_entity, True), rig.writes)
@@ -381,6 +401,7 @@ class Migration00013ParityTests(unittest.TestCase):
             registry=rig.registry,
             devices=rig.devices,
         )
+        _accept_setpoint(m00013)
         # Generic valve on the same armed config paths.
         generic = tp.MixingValve(
             profile=tp.PROFILE_00013,
