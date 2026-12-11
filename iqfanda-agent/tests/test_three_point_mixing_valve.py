@@ -15,9 +15,8 @@ import three_point_mixing_valve as tp
 
 
 def _accept_setpoint(valve_or_mod, paths_cfg=None):
-    """0.1.217: mark enable placeholder as accepted local_saved for behaviour tests."""
-    import json
-    from pathlib import Path as P
+    """0.1.217+: mark enable placeholder as accepted local_saved for behaviour tests."""
+    stamp = datetime.now(timezone.utc).isoformat()
     if hasattr(valve_or_mod, 'paths'):
         cfg_path = valve_or_mod.paths.config
         load = valve_or_mod._load
@@ -25,11 +24,13 @@ def _accept_setpoint(valve_or_mod, paths_cfg=None):
         cfg = load(cfg_path)
         cfg['setpoint_accepted']=True
         cfg['setpoint_source']='local_saved'
+        cfg['setpoint_accepted_utc']=stamp
         atomic(cfg_path, cfg)
     else:
         cfg = valve_or_mod._load(valve_or_mod.CONFIG_PATH)
         cfg['setpoint_accepted']=True
         cfg['setpoint_source']='local_saved'
+        cfg['setpoint_accepted_utc']=stamp
         valve_or_mod._atomic(valve_or_mod.CONFIG_PATH, cfg)
 
 class Rig:
