@@ -107,6 +107,10 @@ def pulse_seconds_for_error(abs_delta_c: float) -> float:
     return _valve().pulse_seconds_for_error(abs_delta_c)
 
 
+def pulses_budget_for_step(on_seconds: float) -> int:
+    return _valve().pulses_budget_for_step(on_seconds)
+
+
 def require(ok: bool, reason: str) -> None:
     _valve().require(ok, reason)
 

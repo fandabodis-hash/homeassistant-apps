@@ -50,9 +50,14 @@ PAUSE_SECONDS_MAX = 300.0
 PULSE_BASE_MIN = 1.0
 PULSE_BASE_MAX = 6.0
 PULSE_LIMIT_MIN = 0.5
-PULSE_LIMIT_MAX = 8.0
+# 0.1.213: large |ΔT| may use 10–15 s OPEN/CLOSE pulses (stroke 120 s).
+PULSE_LIMIT_MAX = 15.0
 PULSE_REF_MIN_C = 0.5
 PULSE_REF_MAX_C = 5.0
+# Hard max-ON = pulse length + margin (scales with configurable pulse_seconds_max).
+PULSE_WATCHDOG_MARGIN_S = 1.5
+# Pre-0.1.213 shipped far ceiling; lift to profile far so large error can move faster.
+LEGACY_DEFAULT_PULSE_MAX_S = 4.0
 TIMING_CONFIG_KEYS = (
     "pulse_seconds",
     "pause_seconds",
@@ -145,7 +150,8 @@ class MixingValveProfile:
     # Step length: proportional to |ΔT|; near/mid/far are min/base/max defaults.
     pulse_seconds_near: float = 1.5
     pulse_seconds_mid: float = 2.5
-    pulse_seconds_far: float = 4.0
+    # Far ceiling ~12 s @ large |ΔT| (e.g. 18 °C); configurable up to PULSE_LIMIT_MAX.
+    pulse_seconds_far: float = 12.0
     # |ΔT| (°C) at which base pulse_seconds applies (linear below/above, clamped).
     pulse_error_ref_c: float = 1.5
     # Post-step settle wait for local Zigbee supply sensor (slow underfloor).
@@ -155,14 +161,15 @@ class MixingValveProfile:
     max_age_seconds: float = 300.0
     max_pulses_per_reading: int = 3
     max_sample_age_for_pulse_seconds: float = 180.0
-    max_supply_c: float = 43.0
+    # Hard overheat stop must sit above target_max_c (UI allows up to 45 °C).
+    max_supply_c: float = 48.0
     stroke_seconds: float = 120.0
     calibration_seconds: float = 150.0
     auto_calibrate_interval_s: float = 7 * 24 * 3600
     auto_calibrate_min_hold_s: float = 600.0
     auto_calibrate_near_closed_pct: float = 25.0
     target_min_c: float = 15.0
-    target_max_c: float = 42.0
+    target_max_c: float = 45.0
     enable_mode: str = "local_ha_only_v1"
     setpoint_mode: str = "local_setpoint_only"
     calibrate_mode: str = "local_calibrate_close_v1"
@@ -244,6 +251,9 @@ class MixingValve:
         )
         if pmax is None:
             pmax = float(p.pulse_seconds_far)
+        elif abs(pmax - LEGACY_DEFAULT_PULSE_MAX_S) < 1e-6 and float(p.pulse_seconds_far) > pmax:
+            # Upgrade path: old default far=4 s → new profile far (12 s).
+            pmax = float(p.pulse_seconds_far)
         if pmax < pmin:
             pmax = pmin
         # Keep base inside [min, max] so proportional clamp is consistent.
@@ -277,6 +287,21 @@ class MixingValve:
         lo = float(t["pulse_seconds_min"])
         hi = float(t["pulse_seconds_max"])
         return round(min(hi, max(lo, raw)), 2)
+
+    def pulses_budget_for_step(self, on_seconds: float) -> int:
+        """Fewer OWON-sample pulses when each step is long — limits overshoot."""
+        try:
+            sec = float(on_seconds)
+        except (TypeError, ValueError):
+            sec = 0.0
+        if not math.isfinite(sec):
+            sec = 0.0
+        base = int(self.profile.max_pulses_per_reading)
+        if sec >= 10.0:
+            return 1
+        if sec >= 6.0:
+            return min(2, base)
+        return max(1, base)
 
     def pause_seconds_runtime(self, config: dict | None = None) -> float:
         return float(self.timing_from_config(config)["pause_seconds"])
@@ -549,8 +574,8 @@ class MixingValve:
             meta["target_source"] = "curve_incomplete"
             return None, meta
         clamped = max(p.target_min_c, min(p.target_max_c, float(raw)))
-        # Soft agent band used by cloud bridge (20–42).
-        clamped = max(20.0, min(42.0, clamped))
+        # Soft agent band used by cloud bridge (20–45, Agent 0.1.213+).
+        clamped = max(20.0, min(45.0, clamped))
         meta["target_source"] = "equithermal_curve"
         meta["curve_raw_c"] = raw
         return round(clamped, 1), meta
@@ -905,8 +930,8 @@ class MixingValve:
         direction = "open" if entity == open_e else "close"
 
         def watchdog():
-            # Hard max ON: pulse length + small margin; always OFF both.
-            if not stopped.wait(on_seconds + 1.5):
+            # Hard max ON: pulse length + margin (works for 1.5–15 s pulses).
+            if not stopped.wait(on_seconds + PULSE_WATCHDOG_MARGIN_S):
                 watchdog_used.set()
                 self._off_both(switch, off_errors)
 
@@ -1048,6 +1073,7 @@ class MixingValve:
         direction = "close" if delta > 0 else "open"
         timing = self.timing_from_config()
         on_seconds = self.pulse_seconds_for_error(abs(delta), timing)
+        sample_budget = self.pulses_budget_for_step(on_seconds)
         last = self._load(self.paths.last_pulse)
         if self.paths.last_pulse.exists():
             previous = last.get("last_report_epoch")
@@ -1077,13 +1103,13 @@ class MixingValve:
                 count = 0
         else:
             count = 0
-        if count >= p.max_pulses_per_reading:
+        if count >= sample_budget:
             return {
                 "action": "hold_sample_motion_budget",
                 "temperature_c": temp,
                 "sensor_age_seconds": age,
                 "completed_pulses_on_sample": count,
-                "max_pulses_per_report": p.max_pulses_per_reading,
+                "max_pulses_per_report": sample_budget,
             }
         open_e, close_e = self.open_close_entities()
         entity = close_e if delta > 0 else open_e
@@ -1110,7 +1136,7 @@ class MixingValve:
             "pulse_seconds_max": timing["pulse_seconds_max"],
             "pulse_error_ref_c": timing["pulse_error_ref_c"],
             "completed_pulses_on_sample": new_count,
-            "max_pulses_per_report": p.max_pulses_per_reading,
+            "max_pulses_per_report": sample_budget,
             "target_c": target,
             **target_meta,
             **self.position_store().telemetry(),

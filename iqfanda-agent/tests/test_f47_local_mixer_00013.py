@@ -118,23 +118,27 @@ class LocalMixerTests(unittest.TestCase):
                 read=rig.read,registry=rig.registry,devices=rig.devices)
         self.assertEqual(rig.writes,[])
     def test_adaptive_pulse_near_mid_far(self):
-        # Proportional: clamp(min, base*|ΔT|/ref, max); defaults min=1.5, base=2.5@1.5°C, max=4.0
+        # Proportional: clamp(min, base*|ΔT|/ref, max); defaults min=1.5, base=2.5@1.5°C, max=12.0
         self.assertEqual(m.pulse_seconds_for_error(0.6),m.PULSE_SECONDS_NEAR)
         self.assertEqual(m.pulse_seconds_for_error(1.5),m.PULSE_SECONDS_MID)
-        self.assertEqual(m.pulse_seconds_for_error(2.9),m.PULSE_SECONDS_FAR)
-        self.assertEqual(m.pulse_seconds_for_error(3.0),m.PULSE_SECONDS_FAR)
-        self.assertEqual(m.pulse_seconds_for_error(0.9),1.5)
         self.assertEqual(m.pulse_seconds_for_error(2.0),round(2.5*2.0/1.5,2))
+        self.assertEqual(m.pulse_seconds_for_error(2.9),round(2.5*2.9/1.5,2))
+        # Far ceiling (~12 s) reached around |ΔT| >= 7.2 °C with defaults.
+        self.assertEqual(m.pulse_seconds_for_error(7.2),m.PULSE_SECONDS_FAR)
+        self.assertEqual(m.pulse_seconds_for_error(18.5),m.PULSE_SECONDS_FAR)
+        self.assertEqual(m.pulse_seconds_for_error(0.9),1.5)
     def test_close_far_error_uses_far_pulse(self):
-        rig=self.activate()
+        # Large under-temp: 24.5 → 43 °C hits far ceiling (12 s OPEN).
+        rig=self.activate(Rig(temp=24.5))
+        cfg=m._load(m.CONFIG_PATH);cfg["target_c"]=43.0;m._atomic(m.CONFIG_PATH,cfg)
         result=m.cycle(**rig.kwargs())
-        self.assertEqual(result["action"],"close")
+        self.assertEqual(result["action"],"open")
         self.assertEqual(result["seconds"],m.PULSE_SECONDS_FAR)
         self.assertIn(m.PULSE_SECONDS_FAR,rig.sleeps)
-        self.assertIn((m.CLOSE,True),rig.writes)
+        self.assertIn((m.OPEN,True),rig.writes)
         self.assertIn((m.OPEN,False),rig.writes)
         self.assertIn((m.CLOSE,False),rig.writes)
-        self.assertNotIn((m.OPEN,True),rig.writes)
+        self.assertNotIn((m.CLOSE,True),rig.writes)
         self.assertEqual(rig.states[m.CLOSE],"off")
         self.assertEqual(rig.states[m.OPEN],"off")
     def test_near_band_uses_short_pulse(self):
@@ -144,21 +148,23 @@ class LocalMixerTests(unittest.TestCase):
         self.assertEqual(result["seconds"],m.PULSE_SECONDS_NEAR)
         self.assertIn(m.PULSE_SECONDS_NEAR,rig.sleeps)
     def test_three_pulses_then_sample_budget(self):
-        rig=self.activate()
+        # Modest |ΔT| keeps pulse <6 s → full budget of 3 pulses / OWON sample.
+        rig=self.activate(Rig(temp=32.0))
+        expected_pulse=round(2.5*abs(32.0-30.0)/1.5,2)
         for count in range(1,4):
             event=m.cycle(**rig.kwargs())
             self.assertEqual(event["action"],"close")
             self.assertEqual(event["completed_pulses_on_sample"],count)
             self.assertEqual(rig.states[m.OPEN],"off")
             self.assertEqual(rig.states[m.CLOSE],"off")
-        self.assertEqual(rig.sleeps.count(m.PULSE_SECONDS_FAR),3)
+        self.assertEqual(rig.sleeps.count(expected_pulse),3)
         self.assertEqual(rig.writes.count((m.CLOSE,True)),3)
         hold=m.cycle(**rig.kwargs())
         self.assertEqual(hold["action"],"hold_sample_motion_budget")
         self.assertEqual(hold["completed_pulses_on_sample"],3)
         self.assertEqual(rig.writes.count((m.CLOSE,True)),3)
     def test_new_owon_report_renews_movement_budget(self):
-        rig=self.activate()
+        rig=self.activate(Rig(temp=32.0))
         for _ in range(3):m.cycle(**rig.kwargs())
         self.assertEqual(m.cycle(**rig.kwargs())["action"],"hold_sample_motion_budget")
         rig.reported_at=datetime.now(timezone.utc)
@@ -166,6 +172,17 @@ class LocalMixerTests(unittest.TestCase):
         self.assertEqual(result["action"],"close")
         self.assertEqual(result["completed_pulses_on_sample"],1)
         self.assertEqual(rig.writes.count((m.CLOSE,True)),4)
+    def test_long_pulse_reduces_sample_budget(self):
+        # |ΔT| large → ~12 s pulse → only 1 pulse per OWON sample (anti-overshoot).
+        rig=self.activate(Rig(temp=24.5))
+        cfg=m._load(m.CONFIG_PATH);cfg["target_c"]=43.0;m._atomic(m.CONFIG_PATH,cfg)
+        first=m.cycle(**rig.kwargs())
+        self.assertEqual(first["action"],"open")
+        self.assertEqual(first["seconds"],m.PULSE_SECONDS_FAR)
+        self.assertEqual(first["max_pulses_per_report"],1)
+        hold=m.cycle(**rig.kwargs())
+        self.assertEqual(hold["action"],"hold_sample_motion_budget")
+        self.assertEqual(rig.writes.count((m.OPEN,True)),1)
     def test_sensor_age_over_180_holds_and_does_not_actuate(self):
         rig=self.activate(Rig(temp=35.0,age=200))
         report=m.cycle(**rig.kwargs())
@@ -179,7 +196,7 @@ class LocalMixerTests(unittest.TestCase):
         self.assertEqual(report["action"],"hold_direction_changed_wait_new_owon")
         self.assertNotIn((m.OPEN,True),rig.writes)
     def test_legacy_last_report_record_counts_first_pulse(self):
-        rig=self.activate()
+        rig=self.activate(Rig(temp=32.0))
         m._atomic(m.LAST_PULSE_PATH,{
             "last_report_epoch":rig.reported_at.timestamp(),
             "direction":"close"})
@@ -322,7 +339,7 @@ class LocalMixerTests(unittest.TestCase):
     def test_out_of_bounds_or_unknown_config_is_not_armed(self):
         rig=self.activate()
         conf=m._load(m.CONFIG_PATH)
-        for invalid in (float("nan"),43,-5,False,"38"):
+        for invalid in (float("nan"),46,-5,False,"38"):
             conf["target_c"]=invalid
             m._atomic(m.CONFIG_PATH,conf)
             self.assertFalse(m.is_armed({"device_uuid":m.UUID}))
@@ -351,7 +368,7 @@ class LocalMixerTests(unittest.TestCase):
         self.assertEqual(rig.writes,[])
     def test_high_temp_stops(self):
         rig=self.activate(Rig(temp=35))
-        rig.temp=43
+        rig.temp=float(m.MAX_FLOOR_C)
         with self.assertRaises(m.LocalSafetyStop):
             m.cycle(**rig.kwargs())
         self.assertEqual(rig.writes,[])
@@ -394,8 +411,10 @@ class LocalMixerTests(unittest.TestCase):
             m.cycle(**args)
         self.assertNotIn((m.OPEN,True),rig.writes)
     def test_runtime_repeats_adaptive_pulses_with_thirty_second_pause(self):
-        rig=self.activate(Rig(temp=36.8,age=2))
+        # Modest error keeps 3-pulse sample budget; long pulses would budget=1.
+        rig=self.activate(Rig(temp=32.0,age=2))
         pauses=[]
+        expected_pulse=round(2.5*abs(32.0-30.0)/1.5,2)
         def wait(seconds):
             pauses.append(seconds)
             # Stop after 3 CLOSE pulses and at least one full settle window.
@@ -408,7 +427,7 @@ class LocalMixerTests(unittest.TestCase):
                 devices=rig.devices,switch=rig.switch,sleep=wait,
                 pulse_wait=rig.sleep,
                 load_identity=lambda:{"device_uuid":m.UUID})
-        self.assertEqual(rig.sleeps.count(m.PULSE_SECONDS_FAR),3)
+        self.assertEqual(rig.sleeps.count(expected_pulse),3)
         self.assertEqual(rig.writes.count((m.CLOSE,True)),3)
         self.assertNotIn((m.OPEN,True),rig.writes)
         self.assertEqual(rig.states[m.OPEN],"off")
@@ -495,6 +514,20 @@ class MixingPlantSimulation(unittest.TestCase):
                 peak_temp=max(peak_temp,temp)
                 continue
             on=pulse_fn(abs(temp-target))
+            # Mirror Agent pulses_budget_for_step (long pulse → fewer per sample).
+            if on >= 10.0:
+                budget=1
+            elif on >= 6.0:
+                budget=min(2,max_pulses)
+            else:
+                budget=max_pulses
+            if pulses_on_sample>=budget:
+                hold_budget_events+=1
+                teq=t_ret+(t_hot-t_ret)*valve
+                temp += (teq-temp)*(1-pow(2.718281828,-pause/tau))
+                t+=pause
+                peak_temp=max(peak_temp,temp)
+                continue
             direction=want
             sign=1.0 if want=="open" else -1.0
             valve=max(0.0,min(1.0,valve+sign*(on/stroke)))
@@ -522,6 +555,52 @@ class MixingPlantSimulation(unittest.TestCase):
                              max_pulses=m.MAX_PULSES_PER_READING,
                              deadband=m.DEADBAND_C,**kw)
 
+    def test_large_error_24p5_to_43_longer_pulse_no_overshoot(self):
+        """0.1.213: 24.5→43 °C with max pulse 12 s reaches faster than old 4 s ceiling, no OS."""
+        import math
+        def run(hi):
+            target=43.0;temp=24.5;valve=0.05;stroke=120.0;t=0.0;last=0.0;pulses=0
+            motor=0.0;oshoot=0.0;peak=temp;pause=m.PAUSE_SECONDS;tau=50.0
+            t_hot=50.0;t_ret=28.0;report=45.0;max_p=m.MAX_PULSES_PER_READING;db=m.DEADBAND_C
+            while t<3600:
+                if abs(temp-target)<=db:
+                    return {"t":t,"temp":temp,"peak":peak,"overshoot":oshoot,"motor":motor,"ok":True}
+                age=t-last
+                want="open" if temp<target else "close"
+                if age>=report:
+                    last=t;pulses=0;age=0.0
+                if age>180 or pulses>=max_p:
+                    teq=t_ret+(t_hot-t_ret)*valve
+                    temp += (teq-temp)*(1-math.exp(-pause/tau));peak=max(peak,temp)
+                    if (want=="open" and temp>target) or (want=="close" and temp<target):
+                        oshoot=max(oshoot,abs(temp-target))
+                    t+=pause;continue
+                on=round(min(hi, max(1.5, 2.5*abs(temp-target)/1.5)),2)
+                budget=1 if on>=10 else (2 if on>=6 else max_p)
+                if pulses>=budget:
+                    teq=t_ret+(t_hot-t_ret)*valve
+                    temp += (teq-temp)*(1-math.exp(-pause/tau));peak=max(peak,temp)
+                    if (want=="open" and temp>target) or (want=="close" and temp<target):
+                        oshoot=max(oshoot,abs(temp-target))
+                    t+=pause;continue
+                sign=1.0 if want=="open" else -1.0
+                valve=max(0.0,min(1.0,valve+sign*(on/stroke)));motor+=on;pulses+=1
+                settle=on+pause
+                teq=t_ret+(t_hot-t_ret)*valve
+                temp += (teq-temp)*(1-math.exp(-settle/tau));peak=max(peak,temp)
+                if (want=="open" and temp>target) or (want=="close" and temp<target):
+                    oshoot=max(oshoot,abs(temp-target))
+                t+=settle
+            return {"t":t,"temp":temp,"peak":peak,"overshoot":oshoot,"motor":motor,"ok":False}
+        old=run(4.0);new=run(12.0)
+        self.assertTrue(new["ok"])
+        self.assertTrue(old["ok"])
+        self.assertLess(new["t"], old["t"] * 0.85)
+        self.assertLessEqual(new["overshoot"], 0.6)
+        self.assertLessEqual(new["peak"], 43.6)
+        self.assertEqual(m.pulse_seconds_for_error(18.5), m.PULSE_SECONDS_FAR)
+        self.assertEqual(m.pulses_budget_for_step(12.0), 1)
+
     def test_new_cadence_reduces_blind_travel_and_overshoot(self):
         old=self._old()
         new=self._new()
@@ -533,10 +612,11 @@ class MixingPlantSimulation(unittest.TestCase):
 
     def test_r168_slow_owon_replay_old_vs_new(self):
         # R168: 8 min window, floor stuck ~29.7 C vs 38 C, OWON rarely updates.
+        # Longer far pulses (0.1.213) may allow modest OS; sample budget=1 caps it.
         old=self._old(report_period=120.0,duration_s=900,tau=60.0)
         new=self._new(report_period=120.0,duration_s=900,tau=60.0)
         self.assertLess(new["motor_on"],old["motor_on"])
-        self.assertLess(new["overshoot"],old["overshoot"]+0.05)
+        self.assertLessEqual(new["overshoot"], 1.5)
         # New policy still makes progress toward 38 C.
         self.assertLess(new["final_err"],5.0)
         self.assertGreater(new["temp"],29.7)
@@ -637,7 +717,7 @@ class OfflineLocalMixerTests(unittest.TestCase):
                 "target_c":30.0,"pulse_seconds":m.PULSE_SECONDS,
                 "pause_seconds":m.PAUSE_SECONDS},
             read=rig.read,registry=rig.registry,devices=rig.devices)
-        rig.temp=43.0
+        rig.temp=float(m.MAX_FLOOR_C)  # at/above hard stop (48 °C after 0.1.213)
         with self.assertRaises(m.LocalSafetyStop) as caught:
             m.cycle(**{"identity":{"device_uuid":m.UUID},"read":rig.read,
                        "registry":rig.registry,"devices":rig.devices,
