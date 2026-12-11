@@ -52,13 +52,19 @@ class LocalMixerTests(unittest.TestCase):
         self.addCleanup(self.config.stop);self.addCleanup(self.status.stop)
         self.addCleanup(self.pulse.stop)
         self.addCleanup(self.position.stop);self.addCleanup(self.calibration.stop)
-    def activate(self,rig=None):
+    def activate(self,rig=None,*,accept_setpoint=True):
         rig=rig or Rig()
         m.enable(identity={"device_uuid":m.UUID},
             payload={"serial":m.SERIAL,"mode":"local_ha_only_v1",
                 "target_c":30.0,"pulse_seconds":m.PULSE_SECONDS,
                 "pause_seconds":m.PAUSE_SECONDS},
             read=rig.read,registry=rig.registry,devices=rig.devices)
+        if accept_setpoint:
+            # 0.1.217: enable alone does not authorize regulation target.
+            cfg=m._load(m.CONFIG_PATH)
+            cfg["setpoint_accepted"]=True
+            cfg["setpoint_source"]="local_saved"
+            m._atomic(m.CONFIG_PATH,cfg)
         return rig
     def test_enable_is_read_only_and_exact(self):
         rig=self.activate()
@@ -394,6 +400,54 @@ class LocalMixerTests(unittest.TestCase):
                 payload={"serial":m.SERIAL,"mode":"local_setpoint_only",
                          "old_target_c":30.0,"target_c":38.0},read=rig.read)
         self.assertEqual(m._load(m.CONFIG_PATH)["target_c"],30)
+    def test_enable_alone_does_not_regulate_missing_setpoint(self):
+        """0.1.217: no silent default target — valve holds with chybí cíl."""
+        rig=self.activate(Rig(temp=24.6),accept_setpoint=False)
+        out=m.cycle(**rig.kwargs())
+        self.assertEqual(out["action"],"hold_missing_setpoint")
+        self.assertEqual(out["reason"],"missing_setpoint")
+        self.assertEqual(out["target_source"],"none")
+        self.assertEqual(out.get("setpoint_status_cs"),"chybí cíl")
+        self.assertIsNone(out.get("target_c"))
+        self.assertEqual(rig.writes,[])
+        st=m._load(m.STATUS_PATH)
+        self.assertEqual(st.get("setpoint_status_cs"),"chybí cíl")
+        self.assertEqual(st.get("target_source"),"none")
+        self.assertFalse(st.get("regulation_enabled"))
+    def test_cloud_setpoint_after_start_then_restart_persists(self):
+        """Setpoint arrives after boot; survives restart as local_saved; 43→38 live."""
+        rig=self.activate(Rig(temp=24.6),accept_setpoint=False)
+        self.assertEqual(m.cycle(**rig.kwargs())["action"],"hold_missing_setpoint")
+        # Cloud setpoint after start (while pulse ON).
+        rig.states[m.OPEN]="on"
+        m.set_local_target(identity={"device_uuid":m.UUID},
+            payload={"serial":m.SERIAL,"target_c":43.0,"mode":"local_setpoint_only",
+                     "source":"cloud_floor_mixing_v1","temperature_mode":"constant",
+                     "control_locus":"agent_local_only","cloud_target_supply_c":43},
+            read=rig.read)
+        cfg=m._load(m.CONFIG_PATH)
+        self.assertTrue(cfg["setpoint_accepted"])
+        self.assertEqual(cfg["setpoint_source"],"cloud")
+        self.assertEqual(cfg["target_c"],43.0)
+        rig.states[m.OPEN]="off"
+        self.assertEqual(m.cycle(**rig.kwargs())["action"],"open")
+        # Simulate process restart: clear status session mark, demote source.
+        m._atomic(m.STATUS_PATH,{})
+        migrated=m._valve().ensure_setpoint_metadata()
+        self.assertEqual(migrated.get("setpoint_source"),"local_saved")
+        self.assertEqual(migrated.get("target_c"),43.0)
+        self.assertEqual(m._valve()._target_source_label(migrated),"local_saved")
+        # Live change 43→38 without cloud persistence loss.
+        m.set_local_target(identity={"device_uuid":m.UUID},
+            payload={"serial":m.SERIAL,"target_c":38.0,"mode":"local_setpoint_only",
+                     "source":"cloud_floor_mixing_v1","temperature_mode":"constant",
+                     "control_locus":"agent_local_only","cloud_target_supply_c":38},
+            read=rig.read)
+        self.assertEqual(m._load(m.CONFIG_PATH)["target_c"],38.0)
+        out=m.cycle(**rig.kwargs())
+        self.assertEqual(out["action"],"open")
+        self.assertEqual(out["target_c"],38.0)
+        self.assertEqual(out.get("target_source"),"cloud")
     def test_cloud_setpoint_applies_while_relay_on(self):
         # 0.1.216: cloud bridge is config-only — must not reject during pulse.
         # Video 043349: cloud 43 °C / agent stuck 25 °C because pulse blocked save.
@@ -924,8 +978,15 @@ class OfflineLocalMixerTests(unittest.TestCase):
                 "target_c":30.0,"pulse_seconds":m.PULSE_SECONDS,
                 "pause_seconds":m.PAUSE_SECONDS},
             read=rig.read,registry=rig.registry,devices=rig.devices)
+        # Cloud/CAS setpoint required before regulation (0.1.217).
+        m.set_local_target(identity={"device_uuid":m.UUID},
+            payload={"serial":m.SERIAL,"mode":"local_setpoint_only",
+                     "old_target_c":30.0,"target_c":30.0},read=rig.read)
         # Simulate Agent restart: only disk config remains; no cloud fetch.
         self.assertTrue(m.is_armed({"device_uuid":m.UUID}))
+        cfg=m._load(m.CONFIG_PATH)
+        # Restart demotes cloud→local_saved via ensure; CAS stays local_saved.
+        self.assertTrue(cfg.get("setpoint_accepted"))
         result=m.cycle(**{"identity":{"device_uuid":m.UUID},"read":rig.read,
                           "registry":rig.registry,"devices":rig.devices,
                           "switch":rig.switch,"wait":rig.sleep})
@@ -957,6 +1018,9 @@ class OfflineLocalMixerTests(unittest.TestCase):
                 "target_c":30.0,"pulse_seconds":m.PULSE_SECONDS,
                 "pause_seconds":m.PAUSE_SECONDS},
             read=rig.read,registry=rig.registry,devices=rig.devices)
+        m.set_local_target(identity={"device_uuid":m.UUID},
+            payload={"serial":m.SERIAL,"mode":"local_setpoint_only",
+                     "old_target_c":30.0,"target_c":30.0},read=rig.read)
         rig.temp=float(m.MAX_FLOOR_C)  # at/above hard stop (48 °C after 0.1.213)
         with self.assertRaises(m.LocalSafetyStop) as caught:
             m.cycle(**{"identity":{"device_uuid":m.UUID},"read":rig.read,
