@@ -145,24 +145,48 @@ class LocalMixerTests(unittest.TestCase):
         self.assertEqual(rig.states[m.CLOSE],"off")
         self.assertEqual(rig.states[m.OPEN],"off")
     def test_near_band_uses_short_pulse(self):
-        # Just outside 3 °C approach hold (below target) → short proportional open.
+        # Below target, outside deadband → always open (short near |ΔT|).
         rig=self.activate(Rig(temp=26.5))
         result=m.cycle(**rig.kwargs())
         self.assertEqual(result["action"],"open")
         self.assertEqual(result["seconds"],m.pulse_seconds_for_error(3.5))
         self.assertIn(result["seconds"],rig.sleeps)
-    def test_approach_band_holds_without_waiting_for_delta(self):
-        # Anti-overshoot: below target but within 3 °C → target_reached (no open).
-        rig=self.activate(Rig(temp=27.5))
+    def test_below_target_outside_deadband_always_opens(self):
+        # 0.1.215: no approach-band wait for residual heat / ΔT change.
+        rig=self.activate(Rig(temp=27.5))  # |ΔT|=2.5 > deadband 0.5
         result=m.cycle(**rig.kwargs())
-        self.assertEqual(result["action"],"hold_in_band")
-        self.assertEqual(result["regulation_phase"],"target_reached")
-        self.assertEqual(rig.writes,[])
-        # Above target still closes immediately (no hold-above).
+        self.assertEqual(result["action"],"open")
+        self.assertEqual(result["seconds"],m.pulse_seconds_for_error(2.5))
+        self.assertIn((m.OPEN,True),rig.writes)
+        # Above target still closes immediately (overshoot brake).
         rig.temp=30.7
         rig.writes.clear()
         self.assertEqual(m.cycle(**rig.kwargs())["action"],"close")
         self.assertIn((m.CLOSE,True),rig.writes)
+    def test_frozen_temperature_keeps_opening_to_limit(self):
+        """Constant/frozen OWON sample: valve must keep opening toward 100 %."""
+        rig=self.activate(Rig(temp=24.5))
+        cfg=m._load(m.CONFIG_PATH);cfg["target_c"]=43.0;m._atomic(m.CONFIG_PATH,cfg)
+        m._atomic(m.POSITION_PATH,{
+            "schema":1,"position_percent":12.0,"calibrated":True,
+            "source":"test","motion":"hold","hold_in_band_since_utc":None,
+            "last_calibrated_utc":None,
+        })
+        frozen_epoch=rig.reported_at.timestamp()
+        opens=0
+        for _ in range(12):
+            # Same temperature AND same report epoch every cycle (frozen sample).
+            rig.temp=24.5
+            rig.reported_at=datetime.fromtimestamp(frozen_epoch, tz=timezone.utc)
+            out=m.cycle(**rig.kwargs())
+            self.assertEqual(out["action"],"open")
+            self.assertEqual(out["temperature_c"],24.5)
+            opens+=1
+        self.assertEqual(opens,12)
+        self.assertEqual(rig.writes.count((m.OPEN,True)),12)
+        pos=float(m._load(m.POSITION_PATH).get("position_percent"))
+        # 12 % + 12×12 s on 120 s stroke → 100 % (clamped).
+        self.assertGreaterEqual(pos,99.0)
     def test_same_sample_keeps_pulsing_time_based(self):
         # 0.1.214: sample budget is soft — after pause always step from |ΔT|.
         rig=self.activate(Rig(temp=32.0))
@@ -276,6 +300,10 @@ class LocalMixerTests(unittest.TestCase):
         self.assertEqual(target["action"],"local_setpoint_saved")
         self.assertFalse(target["actuation"])
         self.assertEqual(rig.writes,[])
+        st=m._load(m.STATUS_PATH)
+        self.assertEqual(st["status"],"local_running")
+        self.assertEqual(st["reason"],"local_setpoint_updated")
+        self.assertNotEqual(st.get("reason"),"local_setpoint_updated_wait_owon")
         report=m.cycle(**rig.kwargs())
         self.assertEqual(report["action"],"open")
         self.assertIn((m.OPEN,True),rig.writes)
@@ -381,7 +409,7 @@ class LocalMixerTests(unittest.TestCase):
             self.assertFalse(m.is_armed({"device_uuid":m.UUID}))
             self.assertEqual(rig.writes,[])
     def test_open_when_too_cold(self):
-        # Outside 3 °C approach hold below target.
+        # Outside deadband below target → open.
         rig=self.activate(Rig(temp=24.0))
         result=m.cycle(**rig.kwargs())
         self.assertEqual(result["action"],"open")
@@ -540,7 +568,7 @@ class MixingPlantSimulation(unittest.TestCase):
     def simulate(self,*,pulse_fn,pause_fn,deadband,duration_s=1800,
                  report_period=40.0,tau=45.0,start_temp=29.7,valve0=0.35,
                  t_hot=55.0,t_ret=28.0,target=38.0,block_on_sample=False,
-                 approach_band=3.0):
+                 freeze_temp=None):
         import math
         temp=start_temp
         valve=valve0
@@ -555,15 +583,17 @@ class MixingPlantSimulation(unittest.TestCase):
         peak_temp=temp
         t_to_half=None
         while t<duration_s:
+            if freeze_temp is not None:
+                temp=float(freeze_temp)
             err=abs(temp-target)
-            below_near = temp < target and err <= max(float(deadband), float(approach_band))
             in_band = err <= float(deadband)
-            if below_near or in_band:
-                # Match Agent: short far-pause poll near target so close can react.
+            if in_band:
+                # Deadband only — never wait for ΔT change outside it.
                 pause=float(m.PAUSE_SECONDS)
                 t+=pause
-                teq=t_ret+(t_hot-t_ret)*valve
-                temp += (teq-temp)*(1-math.exp(-pause/tau))
+                if freeze_temp is None:
+                    teq=t_ret+(t_hot-t_ret)*valve
+                    temp += (teq-temp)*(1-math.exp(-pause/tau))
                 peak_temp=max(peak_temp,temp)
                 if temp>target:
                     overshoot=max(overshoot,temp-target)
@@ -596,8 +626,11 @@ class MixingPlantSimulation(unittest.TestCase):
             if t_to_half is None and valve>=0.50:
                 t_to_half=t+on
             settle=on+pause
-            teq=t_ret+(t_hot-t_ret)*valve
-            temp += (teq-temp)*(1-math.exp(-settle/tau))
+            if freeze_temp is None:
+                teq=t_ret+(t_hot-t_ret)*valve
+                temp += (teq-temp)*(1-math.exp(-settle/tau))
+            else:
+                temp=float(freeze_temp)
             peak_temp=max(peak_temp,temp)
             if (want=="open" and temp>target) or (want=="close" and temp<target):
                 overshoot=max(overshoot,abs(temp-target))
@@ -625,15 +658,17 @@ class MixingPlantSimulation(unittest.TestCase):
         )
 
     def test_large_error_24p5_to_43_reaches_half_open_fast(self):
-        """0.1.214: 24.5→43 °C reaches ~50 % valve in a few minutes, no OS."""
+        """0.1.215: 24.5→43 °C reaches ~50 % valve fast; no sample/ΔT wait."""
         out=self._new(
             target=43.0,start_temp=24.5,valve0=0.12,t_hot=49.6,t_ret=24.0,
             tau=90.0,report_period=120.0,duration_s=900,
         )
         self.assertIsNotNone(out["t_to_half"])
         self.assertLessEqual(out["t_to_half"], 300.0)  # ≤5 min to ~50 %
-        self.assertLessEqual(out["overshoot"], 1.6)
-        self.assertLessEqual(out["peak_temp"], 45.5)
+        # Without approach-band hold, residual heat may overshoot a bit more;
+        # close-on-overshoot still bounds it.
+        self.assertLessEqual(out["overshoot"], 3.0)
+        self.assertLessEqual(out["peak_temp"], 46.5)
         self.assertEqual(m.pulse_seconds_for_error(18.9), m.PULSE_SECONDS_FAR)
         self.assertEqual(m.pause_seconds_for_error(18.9), m.PAUSE_SECONDS)
 
@@ -697,14 +732,24 @@ class MixingPlantSimulation(unittest.TestCase):
         self.assertEqual(m.PAUSE_SECONDS,15.0)
         self.assertGreaterEqual(m.pause_seconds_for_error(0.5),45.0)
 
+    def test_frozen_temp_sim_opens_to_full(self):
+        """Plant temp frozen: valve still drives open to stroke limit."""
+        out=self._new(
+            target=43.0,start_temp=24.5,valve0=0.12,freeze_temp=24.5,
+            report_period=9999.0,duration_s=600,tau=90.0,
+        )
+        self.assertIsNotNone(out["t_to_half"])
+        self.assertGreaterEqual(out["valve"],0.99)
+        self.assertEqual(out["temp"],24.5)
+
     def test_heat_pump_off_close_pump_on_reapproach(self):
         """Sim: heat → near target → pump OFF closes → pump ON reopens from 0 %."""
         import math
         target=43.0;temp=24.5;valve=0.12;t_hot=49.6;t_ret=24.0;tau=90.0
         stroke=120.0;t=0.0;pump_on=True;did_pump_cycle=False;events=[]
         while t<1800:
-            if (pump_on and not did_pump_cycle and abs(temp-target)<=3.0
-                    and temp<target and t>120):
+            if (pump_on and not did_pump_cycle and abs(temp-target)<=0.5
+                    and t>120):
                 pump_on=False;events.append((t,"pump_off",round(valve,3),round(temp,2)))
             if not pump_on:
                 on=float(m.CALIBRATION_SECONDS)
@@ -719,13 +764,12 @@ class MixingPlantSimulation(unittest.TestCase):
             if did_pump_cycle and valve>=0.20 and err<8.0:
                 events.append((t,"reapproach",round(valve,3),round(temp,2)))
                 break
-            if err<=0.5 and did_pump_cycle:
-                break
+            if err<=0.5:
+                if did_pump_cycle:
+                    break
+                t+=float(m.PAUSE_SECONDS);continue
             on=float(m.pulse_seconds_for_error(err))
-            pause=float(m.pause_seconds_for_error(err)) if err>3.0 else float(m.PAUSE_SECONDS)
-            # Mirror Agent: below approach band do not open.
-            if temp<target and err<=3.0:
-                t+=pause;continue
+            pause=float(m.pause_seconds_for_error(err))
             sign=1.0 if temp<target else -1.0
             valve=max(0.0,min(1.0,valve+sign*(on/stroke)))
             settle=on+pause

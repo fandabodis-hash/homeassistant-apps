@@ -54,6 +54,7 @@ PAUSE_NEAR_ERROR_C = 1.5
 # Start shrinking the far pulse ceiling once |ΔT| drops below this (anti-overshoot).
 APPROACH_PULSE_TAPER_C = 8.0
 # Hold opening when below target but within this band (residual heat).
+# Legacy name kept for telemetry/docs; 0.1.215 never holds below-target outside deadband.
 APPROACH_HOLD_BAND_C = 3.0
 PULSE_BASE_MIN = 1.0
 PULSE_BASE_MAX = 6.0
@@ -1358,13 +1359,13 @@ class MixingValve:
         temp, age, reported_epoch = self._supply(read)
         delta = temp - target
         abs_err = abs(delta)
-        # Anti-overshoot (underfloor): when still below target but within approach band,
-        # stop opening and let residual heat arrive. Above target → always close (no hold).
-        # Far from target we never block on sample/ΔT change.
-        approach_band_c = max(float(p.deadband_c), APPROACH_HOLD_BAND_C)
-        below_near = delta < 0 and abs_err <= approach_band_c
+        # Temperature is only the current error input (target − actual). Motion never
+        # waits for a temperature *change* or a fresher OWON sample. Outside deadband
+        # always step: below → open (short near target via pulse_seconds_for_error),
+        # above → close (overshoot brake). Allowed non-step holds are deadband and
+        # safety (floor_stale / overheat / pump-off) elsewhere.
         in_deadband = abs_err <= float(p.deadband_c)
-        if below_near or in_deadband:
+        if in_deadband:
             store.note_hold_in_band(True)
             return {
                 "action": "hold_in_band",
@@ -1374,7 +1375,7 @@ class MixingValve:
                 "regulation_phase": "target_reached",
                 "phase_remaining_s": 0.0,
                 "planned_pulse_s": None,
-                "approach_band_c": approach_band_c,
+                "approach_band_c": float(p.deadband_c),
                 **target_meta,
                 **store.telemetry(),
             }
@@ -1385,9 +1386,8 @@ class MixingValve:
         settle_pause_s = self.pause_seconds_for_error(abs_err, timing)
         sample_budget = self.pulses_budget_for_step(on_seconds)
         sample_stale = age > p.max_sample_age_for_pulse_seconds
-        # 0.1.214: never block on sample age / budget / direction flip — after the
-        # outer settle pause always step from |ΔT| (time-based cadence). Ledger is
-        # telemetry + soft same-sample count only.
+        # Never block on sample age / budget / direction flip — after the outer
+        # settle pause always step from |ΔT|. Ledger is telemetry only.
         last = self._load(self.paths.last_pulse) if self.paths.last_pulse.exists() else {}
         count = 0
         time_based = bool(sample_stale)
@@ -1579,9 +1579,13 @@ class MixingValve:
                 previous.update(status_extra)
                 self._atomic(self.paths.status, previous)
             else:
+                # Never stall on a new OWON sample after setpoint — loop steps from |ΔT|.
                 self._status(
-                    "hold",
-                    reason="local_setpoint_updated_wait_owon",
+                    "local_running",
+                    reason="local_setpoint_updated",
+                    action="setpoint_applied",
+                    regulation_phase="pulse",
+                    regulation_state="regulating",
                     **{k: v for k, v in status_extra.items() if k != "updated_utc"},
                 )
             return {
