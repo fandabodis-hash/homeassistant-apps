@@ -1,5 +1,11 @@
 # TNG IQ FANDA Agent – poznámky k vydání
 
+## 0.1.220 – F47 R87 fireplace sensor freshness (00013)
+
+- R87 `_sensor`: bere **nejčerstvější** z `last_reported` / `last_updated` (≤300 s). Samotné chybějící/stale `last_reported` u SNZB krbu už nezpůsobí `fire_sensor_hold`, když HA drží aktuální hodnotu.
+- Replay: hot fireplace 56 °C s jen `last_updated` → čerpadlo `_6` ON. Staré/chybějící razítko dál drží hold. Ostatní funkce beze změny.
+- **Nenasazovat bez schválení** (portál / TNGIQFANDA vyvoj).
+
 ## 0.1.219 – F47 thermal heal + no false settle-pause (00013)
 
 - Odhad polohy je dead-reckoning impulzů (teplotu neověřuje). Při **≥70 % otevřeno** a podlaze **≥8 °C pod cílem** po **≥90 s** Agent odhad zruší (`thermal_inconsistency_reset`, seed ~10 %, uncalibrated) — žádný skip OPEN/CLOSE.

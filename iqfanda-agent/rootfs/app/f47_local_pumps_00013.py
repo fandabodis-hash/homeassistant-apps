@@ -204,18 +204,41 @@ def _relay(read, entity: str) -> str:
     return val
 
 
+def _sensor_stamp_age(obj: dict):
+    """Freshest usable HA stamp. SNZB fireplace often omits last_reported
+    or leaves it stale while last_updated is current — requiring only
+    last_reported caused fire_sensor_hold while the probe still reported.
+    """
+    best_age = None
+    best_stamp = None
+    for key in ("last_reported", "last_updated"):
+        raw = obj.get(key)
+        if not isinstance(raw, str) or not raw.strip():
+            continue
+        try:
+            stamp = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if stamp.tzinfo is None:
+            continue
+        age = (datetime.now(timezone.utc) - stamp).total_seconds()
+        if not (0 <= age <= MAX_SENSOR_AGE_S):
+            continue
+        if best_age is None or age < best_age:
+            best_age = age
+            best_stamp = stamp
+    return best_stamp, best_age
+
+
 def _sensor(read, entity: str):
     """Return (value_c, age_s) or (None, reason)."""
     try:
         obj = _read_entity(read, entity)
         value = float(obj.get("state"))
-        stamp = datetime.fromisoformat(
-            str(obj.get("last_reported") or "").replace("Z", "+00:00")
-        )
-        age = (datetime.now(timezone.utc) - stamp).total_seconds()
     except (TypeError, ValueError, OverflowError, LocalSafetyStop):
         return None, "sensor_invalid"
-    if stamp.tzinfo is None or not (0 <= age <= MAX_SENSOR_AGE_S):
+    stamp, age = _sensor_stamp_age(obj)
+    if stamp is None or age is None:
         return None, "sensor_stale"
     if not math.isfinite(value) or value < -20 or value > 120:
         return None, "sensor_out_of_range"

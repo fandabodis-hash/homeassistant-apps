@@ -1,5 +1,5 @@
 name: "TNG IQ FANDA Agent"
-version: "0.1.219"
+version: "0.1.220"
 # F137: manual-only for the fleet; auto-update MUST NOT cross 0.1.177.
 breaking_versions:
   - "0.1.177"
@@ -45,6 +45,7 @@ breaking_versions:
   - "0.1.217"
   - "0.1.218"
   - "0.1.219"
+  - "0.1.220"
 stage: "experimental"
 slug: "tng_iq_fanda_agent"
 description: "Lokální runtime a cloudová komunikace TNG IQ FANDA"
@@ -108,7 +109,7 @@ options:
   device_model: "IQ FANDA PI5"
   hardware_revision: "Raspberry Pi 5"
   device_hostname: "iqfanda"
-  software_version: "0.1.219"
+  software_version: "0.1.220"
   log_level: "INFO"
   # Floor mixing step/pause defaults (Agent-local loop; cloud may override once).
   mixing_pulse_seconds: 2.5

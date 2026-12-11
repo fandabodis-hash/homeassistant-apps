@@ -168,6 +168,42 @@ class R87DecisionParity(unittest.TestCase):
         self.assertTrue(d["fire_pump"])
 
 
+class FireplaceSensorStampFreshness(unittest.TestCase):
+    """0.1.220: SNZB fireplace may only refresh last_updated."""
+
+    def test_last_updated_only_is_accepted(self):
+        now = datetime.now(timezone.utc)
+        obj = {
+            "state": "56.0",
+            "last_updated": (now - timedelta(seconds=20)).isoformat(),
+        }
+        stamp, age = p._sensor_stamp_age(obj)
+        self.assertIsNotNone(stamp)
+        self.assertLessEqual(age, 30)
+
+    def test_stale_last_reported_prefers_fresh_last_updated(self):
+        now = datetime.now(timezone.utc)
+        obj = {
+            "state": "56.0",
+            "last_reported": (now - timedelta(seconds=900)).isoformat(),
+            "last_updated": (now - timedelta(seconds=15)).isoformat(),
+        }
+        stamp, age = p._sensor_stamp_age(obj)
+        self.assertIsNotNone(stamp)
+        self.assertLessEqual(age, 20)
+
+    def test_both_stale_is_rejected(self):
+        now = datetime.now(timezone.utc)
+        obj = {
+            "state": "56.0",
+            "last_reported": (now - timedelta(seconds=900)).isoformat(),
+            "last_updated": (now - timedelta(seconds=800)).isoformat(),
+        }
+        stamp, age = p._sensor_stamp_age(obj)
+        self.assertIsNone(stamp)
+        self.assertIsNone(age)
+
+
 class LocalPumpsRuntime(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -231,6 +267,29 @@ class LocalPumpsRuntime(unittest.TestCase):
         self.assertIn((p.FLOOR_PUMP, True), rig.writes)
         self.assertTrue(report["decision"]["fire_pump"])
         self.assertTrue(report["decision"]["floor_pump"])
+
+    def test_cycle_hot_fireplace_with_only_last_updated(self):
+        """Replay: fire probe reports via last_updated only → _6 ON."""
+        _, rig = self.arm(Rig(room=22.0, fire=56.0, floor=30.0))
+
+        def read_last_updated_only(entity):
+            if entity == p.FIRE_SENSOR:
+                return {
+                    "state": "56.0",
+                    "last_updated": datetime.now(timezone.utc).isoformat(),
+                }
+            return rig.read(entity)
+
+        report = p.cycle(
+            identity={"device_uuid": p.UUID},
+            read=read_last_updated_only,
+            registry=rig.registry,
+            devices=rig.devices,
+            switch=rig.switch,
+        )
+        self.assertIn((p.FIRE_PUMP, True), rig.writes)
+        self.assertTrue(report["decision"]["fire_pump"])
+        self.assertEqual(report["decision"]["fire_reason"], "fire_on_threshold")
 
     def test_floor_hot_turns_floor_off_keeps_fire(self):
         _, rig = self.arm(Rig(room=18.0, fire=60.0, floor=46.0))
