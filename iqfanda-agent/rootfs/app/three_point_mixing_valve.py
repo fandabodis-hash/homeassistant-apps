@@ -47,6 +47,14 @@ CLOUD_SETPOINT_OPTIONAL = {
 # Safe bands for locally persisted step/pause (cloud stores; agent owns runtime).
 PAUSE_SECONDS_MIN = 15.0
 PAUSE_SECONDS_MAX = 300.0
+# 0.1.214: far pause (large |ΔT|) is the configurable pause_seconds; near auto-lengthens.
+PAUSE_NEAR_DEFAULT_S = 60.0
+PAUSE_FAR_ERROR_C = 5.0
+PAUSE_NEAR_ERROR_C = 1.5
+# Start shrinking the far pulse ceiling once |ΔT| drops below this (anti-overshoot).
+APPROACH_PULSE_TAPER_C = 8.0
+# Hold opening when below target but within this band (residual heat).
+APPROACH_HOLD_BAND_C = 3.0
 PULSE_BASE_MIN = 1.0
 PULSE_BASE_MAX = 6.0
 PULSE_LIMIT_MIN = 0.5
@@ -58,6 +66,10 @@ PULSE_REF_MAX_C = 5.0
 PULSE_WATCHDOG_MARGIN_S = 1.5
 # Pre-0.1.213 shipped far ceiling; lift to profile far so large error can move faster.
 LEGACY_DEFAULT_PULSE_MAX_S = 4.0
+# 0.1.214: any persisted max below this is treated as pre-adaptive (e.g. 1 s) and lifted.
+LEGACY_SHORT_PULSE_MAX_S = 8.0
+# Legacy single settle pause (~60 s) → migrate to short far pause so large ΔT moves.
+LEGACY_LONG_PAUSE_S = 45.0
 TIMING_CONFIG_KEYS = (
     "pulse_seconds",
     "pause_seconds",
@@ -154,12 +166,14 @@ class MixingValveProfile:
     pulse_seconds_far: float = 12.0
     # |ΔT| (°C) at which base pulse_seconds applies (linear below/above, clamped).
     pulse_error_ref_c: float = 1.5
-    # Post-step settle wait for local Zigbee supply sensor (slow underfloor).
-    pause_seconds: float = 60.0
+    # Far settle pause when |ΔT| is large (configurable; near target auto-lengthens).
+    pause_seconds: float = 15.0
+    pause_seconds_near: float = PAUSE_NEAR_DEFAULT_S
     default_target_c: float = 30.0
     deadband_c: float = 0.5
     max_age_seconds: float = 300.0
     max_pulses_per_reading: int = 3
+    # Soft telemetry only in 0.1.214 — never blocks the next timed step.
     max_sample_age_for_pulse_seconds: float = 180.0
     # Hard overheat stop must sit above target_max_c (UI allows up to 45 °C).
     max_supply_c: float = 48.0
@@ -254,6 +268,10 @@ class MixingValve:
         elif abs(pmax - LEGACY_DEFAULT_PULSE_MAX_S) < 1e-6 and float(p.pulse_seconds_far) > pmax:
             # Upgrade path: old default far=4 s → new profile far (12 s).
             pmax = float(p.pulse_seconds_far)
+        elif pmax + 1e-9 <= 2.0 and float(p.pulse_seconds_far) > pmax:
+            # 0.1.214: lift broken 1–2 s ceilings (video/screenshot stall); keep
+            # intentional mid values like 3.5 s from Speciální Save.
+            pmax = float(p.pulse_seconds_far)
         if pmax < pmin:
             pmax = pmin
         # Keep base inside [min, max] so proportional clamp is consistent.
@@ -271,6 +289,50 @@ class MixingValve:
             "pulse_error_ref_c": round(ref, 2),
         }
 
+    def ensure_persisted_timing(self) -> dict:
+        """Rewrite on-disk timing when legacy short max / long pause would stall far ΔT."""
+        cfg = self._load(self.paths.config)
+        if not isinstance(cfg, dict) or not cfg:
+            return self.timing_from_config()
+        before_max = cfg.get("pulse_seconds_max")
+        before_pause = cfg.get("pause_seconds")
+        timing = self.timing_from_config(cfg)
+        need = False
+        raw_max = self._finite_seconds(
+            before_max, PULSE_LIMIT_MIN, PULSE_LIMIT_MAX
+        )
+        if raw_max is not None and raw_max + 1e-9 < float(timing["pulse_seconds_max"]):
+            need = True
+        if before_max is not None and raw_max is None:
+            need = True
+        raw_pause = None
+        if before_pause is not None:
+            raw_pause = self._finite_seconds(
+                before_pause, PAUSE_SECONDS_MIN, PAUSE_SECONDS_MAX
+            )
+            if raw_pause is None:
+                need = True
+            elif raw_pause + 1e-9 >= LEGACY_LONG_PAUSE_S and float(
+                self.profile.pause_seconds
+            ) < LEGACY_LONG_PAUSE_S:
+                # 0.1.214: legacy 60 s settle → short far pause (near pause stays adaptive).
+                timing = dict(timing)
+                timing["pause_seconds"] = round(float(self.profile.pause_seconds), 1)
+                need = True
+        if need:
+            updated = dict(cfg)
+            for key in TIMING_CONFIG_KEYS:
+                updated[key] = timing[key]
+            self._atomic(self.paths.config, updated)
+            logging.info(
+                "mixing timing migrated: max %s→%s pause %s→%s",
+                before_max,
+                timing["pulse_seconds_max"],
+                before_pause,
+                timing["pause_seconds"],
+            )
+        return timing
+
     def pulse_seconds_for_error(
         self, abs_delta_c: float, timing: dict | None = None
     ) -> float:
@@ -286,10 +348,36 @@ class MixingValve:
         raw = float(t["pulse_seconds"]) * (err / ref)
         lo = float(t["pulse_seconds_min"])
         hi = float(t["pulse_seconds_max"])
+        # Approach cap only when far ceiling is aggressive (≥8 s): shrink max toward
+        # min below 8 °C so underfloor inertia cannot keep taking 12 s near-target bites.
+        if err < APPROACH_PULSE_TAPER_C and hi + 1e-9 >= LEGACY_SHORT_PULSE_MAX_S:
+            hi = lo + (hi - lo) * (err / APPROACH_PULSE_TAPER_C)
         return round(min(hi, max(lo, raw)), 2)
 
+    def pause_seconds_for_error(
+        self, abs_delta_c: float, timing: dict | None = None
+    ) -> float:
+        """Short pause when far from target; lengthen as |ΔT| shrinks (underfloor inertia)."""
+        t = timing if isinstance(timing, dict) else self.timing_from_config()
+        try:
+            err = abs(float(abs_delta_c))
+        except (TypeError, ValueError):
+            err = 0.0
+        if not math.isfinite(err):
+            err = 0.0
+        pause_far = float(t["pause_seconds"])
+        pause_near = max(pause_far, float(self.profile.pause_seconds_near))
+        if err >= PAUSE_FAR_ERROR_C:
+            return round(pause_far, 1)
+        if err <= PAUSE_NEAR_ERROR_C:
+            return round(pause_near, 1)
+        # Linear blend between near and far error bands.
+        span = max(0.1, PAUSE_FAR_ERROR_C - PAUSE_NEAR_ERROR_C)
+        frac = (err - PAUSE_NEAR_ERROR_C) / span
+        return round(pause_near + (pause_far - pause_near) * frac, 1)
+
     def pulses_budget_for_step(self, on_seconds: float) -> int:
-        """Fewer OWON-sample pulses when each step is long — limits overshoot."""
+        """Telemetry budget hint — 0.1.214 never blocks the timed step on this."""
         try:
             sec = float(on_seconds)
         except (TypeError, ValueError):
@@ -304,6 +392,7 @@ class MixingValve:
         return max(1, base)
 
     def pause_seconds_runtime(self, config: dict | None = None) -> float:
+        """Configured far pause (adaptive pause uses pause_seconds_for_error)."""
         return float(self.timing_from_config(config)["pause_seconds"])
 
     def channel1_entity(self) -> str:
@@ -613,11 +702,22 @@ class MixingValve:
             if data.get("motion") == "opening":
                 return "opening"
         action = str(data.get("action") or "")
+        phase = str(data.get("regulation_phase") or "")
+        if phase == "closing_pump_off" or action == "closing_pump_off":
+            return "closing_pump_off"
+        if (
+            phase == "closed_waiting_pump"
+            or action == "hold_pump_off_closed"
+            or action == "hold_pump_off"
+        ):
+            return "closed_waiting_pump"
+        if phase == "pause" or action == "hold_settle_pause":
+            return "pausing"
+        if phase == "target_reached" or action == "hold_in_band":
+            return "holding_target"
         if action.startswith("hold") or kind in ("hold", "calibrated", "armed"):
-            if action in ("hold_in_band",):
-                return "holding_target"
             return "holding"
-        if kind in ("local_running", "pulse_active"):
+        if kind in ("local_running", "pulse_active") or phase == "pulse":
             return "regulating"
         return "idle"
 
@@ -970,6 +1070,7 @@ class MixingValve:
         guard.start()
         lock_guard.start()
         problem = None
+        t0 = monotonic()
         try:
             switch(entity_id=entity, desired_on=True)
             # Full pulse wait (tests assert on_seconds). Interlock thread can OFF early.
@@ -977,6 +1078,7 @@ class MixingValve:
         except BaseException as exc:
             problem = exc
         finally:
+            elapsed = max(0.0, float(monotonic() - t0))
             stopped.set()
             # Catch dual-ON even if interlock thread lost the race with instant wait().
             try:
@@ -1004,15 +1106,196 @@ class MixingValve:
         self.require(proven, "off_readback_unproven")
         self.require(not off_errors, "off_command_failed")
         self.require(not watchdog_used.is_set(), "off_watchdog_required")
-        self.position_store().apply_pulse(direction, on_seconds)
+        # Position follows real ON time when the clock advanced; injected test waits
+        # that do not move monotonic still credit the commanded pulse length.
+        if elapsed + 1e-6 >= on_seconds * 0.5:
+            applied_s = round(min(on_seconds, elapsed), 3)
+        else:
+            applied_s = on_seconds
+        self.position_store().apply_pulse(direction, applied_s)
         # Publish post-pulse relay truth (both OFF → Stojí).
         post_ui = {k: v for k, v in post.items() if k != "motion"}
         self._status(
             "local_running",
             action=direction,
             seconds=on_seconds,
+            applied_on_seconds=applied_s,
             motion=post.get("motion") or "hold",
+            regulation_phase="pulse",
+            phase_remaining_s=0.0,
+            planned_pulse_s=on_seconds,
             **post_ui,
+        )
+
+    def _pump_off_already_closed(self, store=None) -> bool:
+        """True when valve is known closed after a pump-off safe-close."""
+        st = store or self.position_store()
+        tele = st.telemetry()
+        prior = self._load(self.paths.status)
+        if prior.get("closed_waiting_pump") or prior.get("regulation_phase") == "closed_waiting_pump":
+            pct = tele.get("position_percent")
+            try:
+                return pct is not None and float(pct) <= 1.0
+            except (TypeError, ValueError):
+                return False
+        return False
+
+    def _run_pump_off_close(
+        self, *, read, registry, devices, switch, wait=time.sleep, monotonic=time.monotonic
+    ) -> dict:
+        """Full CLOSE stroke (+ reserve) after circuit pump OFF → snap 0 %.
+
+        Prevents hot AKU water dumping into the floor when the pump restarts.
+        Uses the same interlock + watchdog pattern as calibrate-close; does not
+        require a fresh floor sample (pump may already be off).
+        """
+        p = self.profile
+        store = self.position_store()
+        self._confirm_hardware(registry, devices)
+        open_e, close_e = self.open_close_entities()
+        remaining = float(p.calibration_seconds)
+        self._force_both_off(read, switch)
+        tele0 = {k: v for k, v in store.telemetry().items() if k != "motion"}
+        self._status(
+            "local_running",
+            action="closing_pump_off",
+            direction="close",
+            seconds=remaining,
+            planned_pulse_s=remaining,
+            phase_remaining_s=remaining,
+            regulation_phase="closing_pump_off",
+            regulation_state="closing_pump_off",
+            closed_waiting_pump=False,
+            relay_open="off",
+            relay_close="on",
+            motion="closing",
+            **tele0,
+        )
+        stopped = threading.Event()
+        watchdog_used = threading.Event()
+        interlock_trip = threading.Event()
+        off_errors: list = []
+
+        def watchdog():
+            if not stopped.wait(float(remaining) + 2.0):
+                watchdog_used.set()
+                self._off_both(switch, off_errors)
+
+        def interlock_watch():
+            while not stopped.is_set():
+                try:
+                    snap = self._relay_snapshot(read)
+                    if snap.get("relay_open") == "on" or snap.get("relays_both_on"):
+                        interlock_trip.set()
+                        self._off_both(switch, off_errors)
+                        stopped.set()
+                        return
+                except Exception:
+                    pass
+                if stopped.wait(0.5):
+                    return
+
+        guard = threading.Thread(
+            target=watchdog, name=p.thread_name + "-pump-off-close", daemon=True
+        )
+        lock_guard = threading.Thread(
+            target=interlock_watch,
+            name=p.thread_name + "-pump-off-interlock",
+            daemon=True,
+        )
+        guard.start()
+        lock_guard.start()
+        problem = None
+        t0 = monotonic()
+        try:
+            switch(entity_id=close_e, desired_on=True)
+            wait(float(remaining))
+        except BaseException as exc:
+            problem = exc
+        finally:
+            elapsed = max(0.0, float(monotonic() - t0))
+            stopped.set()
+            try:
+                snap = self._force_both_off(read, switch, deadline_s=5.0)
+                proven = True
+            except LocalSafetyStop as off_exc:
+                proven = False
+                snap = self._relay_snapshot(read)
+                if problem is None:
+                    problem = off_exc
+                self._off_both(switch, off_errors)
+            guard.join(timeout=2.0)
+            lock_guard.join(timeout=1.0)
+        self.require(problem is None, "pulse_on_or_wait_failed")
+        self.require(not interlock_trip.is_set(), "relay_interlock_opposite_on")
+        self.require(proven, "off_readback_unproven")
+        self.require(not off_errors, "off_command_failed")
+        self.require(not watchdog_used.is_set(), "off_watchdog_required")
+        applied = (
+            round(min(remaining, elapsed), 3)
+            if elapsed + 1e-6 >= remaining * 0.5
+            else remaining
+        )
+        pos = store.snap_closed(source="pump_off_close")
+        tele = {
+            **{k: v for k, v in store.telemetry().items() if k != "motion"},
+            **{k: v for k, v in snap.items() if k != "motion"},
+        }
+        self._status(
+            "hold",
+            action="hold_pump_off_closed",
+            reason="pump_off_valve_closed",
+            regulation_phase="closed_waiting_pump",
+            regulation_state="closed_waiting_pump",
+            closed_waiting_pump=True,
+            seconds=remaining,
+            applied_on_seconds=applied,
+            phase_remaining_s=0.0,
+            planned_pulse_s=remaining,
+            motion="hold",
+            **tele,
+        )
+        return {
+            "action": "closing_pump_off_done",
+            "seconds": remaining,
+            "applied_on_seconds": applied,
+            "regulation_phase": "closed_waiting_pump",
+            "regulation_state": "closed_waiting_pump",
+            "closed_waiting_pump": True,
+            "position_percent": pos.get("position_percent"),
+            **tele,
+        }
+
+    def _handle_pump_off_unlocked(
+        self, *, read, registry, devices, switch, wait=time.sleep, target_meta=None
+    ) -> dict:
+        """Pump OFF → ensure valve at 0 %, then wait (no regulation pulses)."""
+        store = self.position_store()
+        store.note_hold_in_band(False)
+        meta = target_meta if isinstance(target_meta, dict) else {}
+        if self._pump_off_already_closed(store):
+            tele = store.telemetry()
+            self._status(
+                "hold",
+                action="hold_pump_off_closed",
+                reason="pump_off_waiting",
+                regulation_phase="closed_waiting_pump",
+                regulation_state="closed_waiting_pump",
+                closed_waiting_pump=True,
+                phase_remaining_s=0.0,
+                **meta,
+                **tele,
+            )
+            return {
+                "action": "hold_pump_off_closed",
+                "regulation_phase": "closed_waiting_pump",
+                "regulation_state": "closed_waiting_pump",
+                "closed_waiting_pump": True,
+                **meta,
+                **tele,
+            }
+        return self._run_pump_off_close(
+            read=read, registry=registry, devices=devices, switch=switch, wait=wait
         )
 
     def _cycle_unlocked(
@@ -1023,6 +1306,19 @@ class MixingValve:
         if target is None:
             store = self.position_store()
             store.note_hold_in_band(False)
+            # Still safe-close if pump is already off (no outdoor / curve).
+            try:
+                if self._relay(read, p.pump_entity) != "on":
+                    return self._handle_pump_off_unlocked(
+                        read=read,
+                        registry=registry,
+                        devices=devices,
+                        switch=switch,
+                        wait=wait,
+                        target_meta=target_meta,
+                    )
+            except Exception:
+                pass
             self._status(
                 "hold",
                 reason="outdoor_unavailable_or_curve_incomplete",
@@ -1037,82 +1333,107 @@ class MixingValve:
         # Soft gate: refuse cycle while energized. Pulse path still force-OFFs.
         if not self._off_verified(read):
             self._force_both_off(read, switch)
-        temp, age, reported_epoch = self._supply(read)
         store = self.position_store()
+        # Pump OFF first (before floor sample): always safe-close to 0 %.
         if self._relay(read, p.pump_entity) != "on":
-            store.note_hold_in_band(False)
-            return {
-                "action": "hold_pump_off",
-                "temperature_c": temp,
-                "sensor_age_seconds": age,
-                "target_c": target,
-                **target_meta,
+            return self._handle_pump_off_unlocked(
+                read=read,
+                registry=registry,
+                devices=devices,
+                switch=switch,
+                wait=wait,
+                target_meta={**target_meta, "target_c": target},
+            )
+        # Pump back ON → clear closed-waiting latch and regulate from ~0 %.
+        prior = self._load(self.paths.status)
+        if prior.get("closed_waiting_pump") or prior.get("regulation_phase") == "closed_waiting_pump":
+            self._status(
+                "local_running",
+                reason="pump_on_resume_regulation",
+                closed_waiting_pump=False,
+                regulation_phase="pulse",
+                regulation_state="regulating",
                 **store.telemetry(),
-            }
+            )
+        temp, age, reported_epoch = self._supply(read)
         delta = temp - target
-        if abs(delta) <= p.deadband_c:
+        abs_err = abs(delta)
+        # Anti-overshoot (underfloor): when still below target but within approach band,
+        # stop opening and let residual heat arrive. Above target → always close (no hold).
+        # Far from target we never block on sample/ΔT change.
+        approach_band_c = max(float(p.deadband_c), APPROACH_HOLD_BAND_C)
+        below_near = delta < 0 and abs_err <= approach_band_c
+        in_deadband = abs_err <= float(p.deadband_c)
+        if below_near or in_deadband:
             store.note_hold_in_band(True)
             return {
                 "action": "hold_in_band",
                 "temperature_c": temp,
                 "sensor_age_seconds": age,
                 "target_c": target,
+                "regulation_phase": "target_reached",
+                "phase_remaining_s": 0.0,
+                "planned_pulse_s": None,
+                "approach_band_c": approach_band_c,
                 **target_meta,
                 **store.telemetry(),
             }
         store.note_hold_in_band(False)
-        if age > p.max_sample_age_for_pulse_seconds:
-            return {
-                "action": "hold_sensor_too_old_for_pulse",
-                "temperature_c": temp,
-                "sensor_age_seconds": age,
-                "target_c": target,
-                "max_pulse_sample_age_s": p.max_sample_age_for_pulse_seconds,
-                **target_meta,
-            }
         direction = "close" if delta > 0 else "open"
         timing = self.timing_from_config()
-        on_seconds = self.pulse_seconds_for_error(abs(delta), timing)
+        on_seconds = self.pulse_seconds_for_error(abs_err, timing)
+        settle_pause_s = self.pause_seconds_for_error(abs_err, timing)
         sample_budget = self.pulses_budget_for_step(on_seconds)
-        last = self._load(self.paths.last_pulse)
-        if self.paths.last_pulse.exists():
+        sample_stale = age > p.max_sample_age_for_pulse_seconds
+        # 0.1.214: never block on sample age / budget / direction flip — after the
+        # outer settle pause always step from |ΔT| (time-based cadence). Ledger is
+        # telemetry + soft same-sample count only.
+        last = self._load(self.paths.last_pulse) if self.paths.last_pulse.exists() else {}
+        count = 0
+        time_based = bool(sample_stale)
+        if last:
             previous = last.get("last_report_epoch")
-            self.require(
-                type(previous) in (float, int) and math.isfinite(previous),
-                "pulse_ledger_corrupt",
-            )
-            if reported_epoch < previous:
-                return {
-                    "action": "hold_owon_report_regressed",
-                    "temperature_c": temp,
-                    "sensor_age_seconds": age,
-                }
-            if reported_epoch == previous:
-                count = last.get("pulse_count", 1)
-                self.require(
-                    type(count) is int and 0 <= count <= p.max_pulses_per_reading,
-                    "pulse_ledger_count_invalid",
-                )
-                if last.get("direction") != direction:
-                    return {
-                        "action": "hold_direction_changed_wait_new_owon",
-                        "temperature_c": temp,
-                        "sensor_age_seconds": age,
-                    }
+            if type(previous) in (float, int) and math.isfinite(previous):
+                if reported_epoch < previous:
+                    # Clock regress: reset ledger, continue timed step.
+                    count = 0
+                    time_based = True
+                elif reported_epoch == previous:
+                    raw_count = last.get("pulse_count", 1)
+                    if type(raw_count) is int and 0 <= raw_count <= p.max_pulses_per_reading:
+                        count = raw_count
+                    else:
+                        count = 0
+                    if count >= sample_budget or count >= p.max_pulses_per_reading:
+                        # Soft limit exceeded → still pulse (time-based fallback).
+                        time_based = True
+                else:
+                    count = 0
             else:
+                # Corrupt epoch: do not hard-fail the loop — time-based step.
+                time_based = True
                 count = 0
-        else:
-            count = 0
-        if count >= sample_budget:
-            return {
-                "action": "hold_sample_motion_budget",
-                "temperature_c": temp,
-                "sensor_age_seconds": age,
-                "completed_pulses_on_sample": count,
-                "max_pulses_per_report": sample_budget,
-            }
         open_e, close_e = self.open_close_entities()
         entity = close_e if delta > 0 else open_e
+        # Publish intent before motor so UI can show "puls N s".
+        self._status(
+            "local_running",
+            action=direction,
+            temperature_c=temp,
+            sensor_age_seconds=age,
+            target_c=target,
+            seconds=on_seconds,
+            planned_pulse_s=on_seconds,
+            phase_remaining_s=on_seconds,
+            regulation_phase="pulse",
+            settle_pause_s=settle_pause_s,
+            time_based_step=time_based,
+            sample_stale=sample_stale,
+            completed_pulses_on_sample=count,
+            max_pulses_per_report=sample_budget,
+            **target_meta,
+            **store.telemetry(),
+        )
         self._pulse(read, switch, entity, on_seconds, wait=wait)
         new_count = count + 1
         self._atomic(
@@ -1123,6 +1444,8 @@ class MixingValve:
                 "pulse_count": new_count,
                 "last_target_c": target,
                 "last_pulse_seconds": on_seconds,
+                "time_based_step": time_based,
+                "settle_pause_s": settle_pause_s,
             },
         )
         return {
@@ -1132,12 +1455,18 @@ class MixingValve:
             "seconds": on_seconds,
             "pulse_seconds": timing["pulse_seconds"],
             "pause_seconds": timing["pause_seconds"],
+            "settle_pause_s": settle_pause_s,
             "pulse_seconds_min": timing["pulse_seconds_min"],
             "pulse_seconds_max": timing["pulse_seconds_max"],
             "pulse_error_ref_c": timing["pulse_error_ref_c"],
             "completed_pulses_on_sample": new_count,
             "max_pulses_per_report": sample_budget,
+            "time_based_step": time_based,
+            "sample_stale": sample_stale,
             "target_c": target,
+            "regulation_phase": "pulse",
+            "phase_remaining_s": 0.0,
+            "planned_pulse_s": on_seconds,
             **target_meta,
             **self.position_store().telemetry(),
         }
@@ -1701,14 +2030,50 @@ class MixingValve:
             "position_percent": pos.get("position_percent"),
         }
 
-    def _pause_interruptible(self, sleep, pause_s: float, *, store=None) -> None:
+    def _pause_interruptible(self, sleep, pause_s: float, *, store=None, reason="settle_pause") -> None:
         """Settle wait that wakes early for queued calibrate or manual enter.
 
         Decrements by requested chunk length (not wall clock) so injected
         test sleeps and real time.sleep both complete the settle window.
+        Publishes regulation_phase=pause + phase_remaining_s each second for UI.
         """
         remaining = max(0.0, float(pause_s))
         while remaining > 0:
+            try:
+                prior = self._load(self.paths.status)
+                snap = {}
+                try:
+                    # Prefer last known relays; avoid HA I/O if helpers unavailable.
+                    for key in ("relay_open", "relay_close", "relays_both_on", "relays_both_off", "motion"):
+                        if key in prior:
+                            snap[key] = prior[key]
+                except Exception:
+                    snap = {}
+                planned = prior.get("planned_pulse_s") or prior.get("last_pulse_seconds") or prior.get("seconds")
+                # Never clobber hold/locked/calibrating with a "running" paint.
+                prior_kind = str(prior.get("status") or "local_running")
+                kind = (
+                    prior_kind
+                    if prior_kind in ("hold", "locked", "calibrating", "armed")
+                    else "local_running"
+                )
+                payload = {
+                    "action": prior.get("action") or "hold_settle_pause",
+                    "reason": prior.get("reason") or reason,
+                    "regulation_phase": "pause" if kind == "local_running" else prior.get("regulation_phase"),
+                    "phase_remaining_s": round(remaining, 1),
+                    "planned_pulse_s": planned,
+                    "temperature_c": prior.get("temperature_c"),
+                    "target_c": prior.get("target_c"),
+                    **snap,
+                }
+                if kind == "local_running":
+                    payload["regulation_state"] = "pausing"
+                    payload["action"] = "hold_settle_pause"
+                    payload["reason"] = reason
+                self._status(kind, **{k: v for k, v in payload.items() if v is not None})
+            except Exception:
+                pass
             chunk = min(1.0, remaining)
             sleep(chunk)
             remaining -= chunk
@@ -1741,11 +2106,16 @@ class MixingValve:
         if read is None or registry is None or devices is None or switch is None:
             read, registry, devices, switch = self._ha()
         active = False
+        migrated_timing = False
         while True:
             try:
                 identity = load_identity()
                 store = self.position_store()
                 cal = store.read_calibration()
+                if not migrated_timing:
+                    self.ensure_persisted_timing()
+                    migrated_timing = True
+                # Default far pause for idle/safety paths; cycle uses adaptive settle.
                 pause_s = self.pause_seconds_runtime()
                 # Stale/expired calibration must never leave the portal button stuck.
                 if cal.get("active") and not self.is_armed(identity):
@@ -1969,6 +2339,23 @@ class MixingValve:
                             ),
                         }
                     self._status("local_running", **detail)
+                    # Adaptive settle: short when far, longer near target.
+                    settle = detail.get("settle_pause_s")
+                    if isinstance(settle, (int, float)) and math.isfinite(settle):
+                        pause_s = float(settle)
+                    else:
+                        try:
+                            err = abs(
+                                float(detail.get("temperature_c"))
+                                - float(detail.get("target_c"))
+                            )
+                            pause_s = self.pause_seconds_for_error(err)
+                        except (TypeError, ValueError):
+                            pause_s = self.pause_seconds_runtime()
+                    if detail.get("action") == "hold_in_band":
+                        # Near-target: short poll so crossing above target can CLOSE quickly
+                        # (underfloor residual heat). Not a sample-wait gate.
+                        pause_s = float(self.pause_seconds_runtime())
                 except LocalSafetyStop as exc:
                     reason = str(exc)
                     try:
@@ -1999,6 +2386,7 @@ class MixingValve:
                             off_commands_ok=off_ok,
                             **snap,
                         )
+                    pause_s = self.pause_seconds_runtime()
                 except Exception as exc:
                     try:
                         snap = self._force_both_off(read, switch)
@@ -2012,7 +2400,8 @@ class MixingValve:
                         off_commands_ok=off_ok,
                         **snap,
                     )
-                self._pause_interruptible(sleep, self.pause_seconds_runtime(), store=store)
+                    pause_s = self.pause_seconds_runtime()
+                self._pause_interruptible(sleep, pause_s, store=store)
             except Exception:
                 logging.exception(
                     "three_point_mixing_valve supervisor failure; no blind motion"

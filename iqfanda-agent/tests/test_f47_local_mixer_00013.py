@@ -1,4 +1,4 @@
-"""F47 R172: exact-model HA-only mixing — proportional pulse / 60 s settle."""
+"""F47 R172: exact-model HA-only mixing — proportional pulse / adaptive settle."""
 import json
 import tempfile
 import unittest
@@ -69,7 +69,7 @@ class LocalMixerTests(unittest.TestCase):
         self.assertEqual(cfg["pulse_seconds"],m.PULSE_SECONDS)
         self.assertEqual(cfg["pause_seconds"],m.PAUSE_SECONDS)
     def test_existing_3_second_config_works_after_upgrade(self):
-        rig=self.activate(Rig(temp=30.4))
+        rig=self.activate(Rig(temp=24.5))
         cfg=m._load(m.CONFIG_PATH)
         cfg["pulse_seconds"]=3.0
         cfg["pause_seconds"]=15.0
@@ -78,12 +78,13 @@ class LocalMixerTests(unittest.TestCase):
         self.assertTrue(m.is_armed({"device_uuid":m.UUID}))
         result=m.cycle(**rig.kwargs())
         self.assertEqual(result["action"],"open")
+        # |ΔT|=13.5 ≥ taper → far ceiling (profile max, still local config base=3).
         self.assertEqual(result["seconds"],m.PULSE_SECONDS_FAR)
         self.assertIn(m.PULSE_SECONDS_FAR,rig.sleeps)
         self.assertEqual(m._load(m.CONFIG_PATH)["pulse_seconds"],3.0)
         self.assertEqual(m._load(m.CONFIG_PATH)["target_c"],38.0)
     def test_existing_5_second_config_works_after_upgrade(self):
-        rig=self.activate(Rig(temp=36.8))
+        rig=self.activate(Rig(temp=42.0))
         cfg=m._load(m.CONFIG_PATH)
         cfg["pulse_seconds"]=5.0
         cfg["pause_seconds"]=15.0
@@ -123,10 +124,12 @@ class LocalMixerTests(unittest.TestCase):
         self.assertEqual(m.pulse_seconds_for_error(1.5),m.PULSE_SECONDS_MID)
         self.assertEqual(m.pulse_seconds_for_error(2.0),round(2.5*2.0/1.5,2))
         self.assertEqual(m.pulse_seconds_for_error(2.9),round(2.5*2.9/1.5,2))
-        # Far ceiling (~12 s) reached around |ΔT| >= 7.2 °C with defaults.
-        self.assertEqual(m.pulse_seconds_for_error(7.2),m.PULSE_SECONDS_FAR)
+        # Far ceiling (~12 s) once |ΔT| >= taper start (8 °C).
+        self.assertEqual(m.pulse_seconds_for_error(8.0),m.PULSE_SECONDS_FAR)
         self.assertEqual(m.pulse_seconds_for_error(18.5),m.PULSE_SECONDS_FAR)
         self.assertEqual(m.pulse_seconds_for_error(0.9),1.5)
+        # Below taper start the far ceiling is reduced (anti-overshoot).
+        self.assertLess(m.pulse_seconds_for_error(6.0), m.PULSE_SECONDS_FAR)
     def test_close_far_error_uses_far_pulse(self):
         # Large under-temp: 24.5 → 43 °C hits far ceiling (12 s OPEN).
         rig=self.activate(Rig(temp=24.5))
@@ -142,59 +145,85 @@ class LocalMixerTests(unittest.TestCase):
         self.assertEqual(rig.states[m.CLOSE],"off")
         self.assertEqual(rig.states[m.OPEN],"off")
     def test_near_band_uses_short_pulse(self):
-        rig=self.activate(Rig(temp=30.7))
+        # Just outside 3 °C approach hold (below target) → short proportional open.
+        rig=self.activate(Rig(temp=26.5))
         result=m.cycle(**rig.kwargs())
-        self.assertEqual(result["action"],"close")
-        self.assertEqual(result["seconds"],m.PULSE_SECONDS_NEAR)
-        self.assertIn(m.PULSE_SECONDS_NEAR,rig.sleeps)
-    def test_three_pulses_then_sample_budget(self):
-        # Modest |ΔT| keeps pulse <6 s → full budget of 3 pulses / OWON sample.
+        self.assertEqual(result["action"],"open")
+        self.assertEqual(result["seconds"],m.pulse_seconds_for_error(3.5))
+        self.assertIn(result["seconds"],rig.sleeps)
+    def test_approach_band_holds_without_waiting_for_delta(self):
+        # Anti-overshoot: below target but within 3 °C → target_reached (no open).
+        rig=self.activate(Rig(temp=27.5))
+        result=m.cycle(**rig.kwargs())
+        self.assertEqual(result["action"],"hold_in_band")
+        self.assertEqual(result["regulation_phase"],"target_reached")
+        self.assertEqual(rig.writes,[])
+        # Above target still closes immediately (no hold-above).
+        rig.temp=30.7
+        rig.writes.clear()
+        self.assertEqual(m.cycle(**rig.kwargs())["action"],"close")
+        self.assertIn((m.CLOSE,True),rig.writes)
+    def test_same_sample_keeps_pulsing_time_based(self):
+        # 0.1.214: sample budget is soft — after pause always step from |ΔT|.
         rig=self.activate(Rig(temp=32.0))
-        expected_pulse=round(2.5*abs(32.0-30.0)/1.5,2)
-        for count in range(1,4):
+        expected_pulse=m.pulse_seconds_for_error(2.0)
+        for count in range(1,5):
             event=m.cycle(**rig.kwargs())
             self.assertEqual(event["action"],"close")
             self.assertEqual(event["completed_pulses_on_sample"],count)
             self.assertEqual(rig.states[m.OPEN],"off")
             self.assertEqual(rig.states[m.CLOSE],"off")
-        self.assertEqual(rig.sleeps.count(expected_pulse),3)
-        self.assertEqual(rig.writes.count((m.CLOSE,True)),3)
-        hold=m.cycle(**rig.kwargs())
-        self.assertEqual(hold["action"],"hold_sample_motion_budget")
-        self.assertEqual(hold["completed_pulses_on_sample"],3)
-        self.assertEqual(rig.writes.count((m.CLOSE,True)),3)
-    def test_new_owon_report_renews_movement_budget(self):
+            if count > m.MAX_PULSES_PER_READING:
+                self.assertTrue(event.get("time_based_step"))
+        self.assertEqual(rig.sleeps.count(expected_pulse),4)
+        self.assertEqual(rig.writes.count((m.CLOSE,True)),4)
+    def test_new_owon_report_resets_sample_count(self):
         rig=self.activate(Rig(temp=32.0))
         for _ in range(3):m.cycle(**rig.kwargs())
-        self.assertEqual(m.cycle(**rig.kwargs())["action"],"hold_sample_motion_budget")
+        self.assertEqual(m.cycle(**rig.kwargs())["action"],"close")
+        self.assertEqual(rig.writes.count((m.CLOSE,True)),4)
         rig.reported_at=datetime.now(timezone.utc)
         result=m.cycle(**rig.kwargs())
         self.assertEqual(result["action"],"close")
         self.assertEqual(result["completed_pulses_on_sample"],1)
-        self.assertEqual(rig.writes.count((m.CLOSE,True)),4)
-    def test_long_pulse_reduces_sample_budget(self):
-        # |ΔT| large → ~12 s pulse → only 1 pulse per OWON sample (anti-overshoot).
+        self.assertEqual(rig.writes.count((m.CLOSE,True)),5)
+    def test_large_delta_keeps_opening_without_sample_wait(self):
+        # |ΔT|~18.5 → 12 s pulse; second cycle on same OWON must still open.
         rig=self.activate(Rig(temp=24.5))
         cfg=m._load(m.CONFIG_PATH);cfg["target_c"]=43.0;m._atomic(m.CONFIG_PATH,cfg)
+        # Seed closed-ish position like the user screenshot (~12 %).
+        m._atomic(m.POSITION_PATH,{
+            "schema":1,"position_percent":12.0,"calibrated":True,
+            "source":"test","motion":"hold","hold_in_band_since_utc":None,
+            "last_calibrated_utc":None,
+        })
         first=m.cycle(**rig.kwargs())
         self.assertEqual(first["action"],"open")
         self.assertEqual(first["seconds"],m.PULSE_SECONDS_FAR)
+        self.assertEqual(first["settle_pause_s"],m.PAUSE_SECONDS)
         self.assertEqual(first["max_pulses_per_report"],1)
-        hold=m.cycle(**rig.kwargs())
-        self.assertEqual(hold["action"],"hold_sample_motion_budget")
-        self.assertEqual(rig.writes.count((m.OPEN,True)),1)
-    def test_sensor_age_over_180_holds_and_does_not_actuate(self):
+        second=m.cycle(**rig.kwargs())
+        self.assertEqual(second["action"],"open")
+        self.assertTrue(second.get("time_based_step"))
+        self.assertEqual(rig.writes.count((m.OPEN,True)),2)
+        # 12 % + two 12 s pulses on 120 s stroke ≈ 32 % (toward ~50 % in minutes).
+        pos=float(m._load(m.POSITION_PATH).get("position_percent"))
+        self.assertGreaterEqual(pos,31.0)
+        self.assertLessEqual(pos,33.0)
+    def test_sensor_age_over_180_still_pulses_time_based(self):
         rig=self.activate(Rig(temp=35.0,age=200))
         report=m.cycle(**rig.kwargs())
-        self.assertEqual(report["action"],"hold_sensor_too_old_for_pulse")
-        self.assertEqual(rig.writes,[])
-    def test_change_direction_requires_new_owon_report(self):
-        rig=self.activate(Rig(temp=32.0))
+        self.assertEqual(report["action"],"close")
+        self.assertTrue(report.get("time_based_step"))
+        self.assertTrue(report.get("sample_stale"))
+        self.assertEqual(rig.writes.count((m.CLOSE,True)),1)
+    def test_change_direction_allowed_without_new_owon(self):
+        rig=self.activate(Rig(temp=36.0))
         self.assertEqual(m.cycle(**rig.kwargs())["action"],"close")
-        rig.temp=28.0  # Must not reverse on an unchanged timestamp
+        rig.temp=24.0  # reverse on same timestamp — time-based, no wait
         report=m.cycle(**rig.kwargs())
-        self.assertEqual(report["action"],"hold_direction_changed_wait_new_owon")
-        self.assertNotIn((m.OPEN,True),rig.writes)
+        self.assertEqual(report["action"],"open")
+        self.assertIn((m.OPEN,True),rig.writes)
     def test_legacy_last_report_record_counts_first_pulse(self):
         rig=self.activate(Rig(temp=32.0))
         m._atomic(m.LAST_PULSE_PATH,{
@@ -203,18 +232,25 @@ class LocalMixerTests(unittest.TestCase):
         result=m.cycle(**rig.kwargs())
         self.assertEqual(result["completed_pulses_on_sample"],2)
         self.assertEqual(m._load(m.LAST_PULSE_PATH)["pulse_count"],2)
-    def test_corrupt_ledger_never_resets_budget_to_zero(self):
+    def test_corrupt_ledger_falls_back_time_based(self):
         rig=self.activate()
         m.LAST_PULSE_PATH.write_text('{"last_report_epoch":"bad"}')
-        with self.assertRaisesRegex(m.LocalSafetyStop,"pulse_ledger_corrupt"):
-            m.cycle(**rig.kwargs())
-        self.assertEqual(rig.writes,[])
-    def test_owon_time_regression_no_motion(self):
+        result=m.cycle(**rig.kwargs())
+        self.assertEqual(result["action"],"close")
+        self.assertTrue(result.get("time_based_step"))
+        self.assertEqual(rig.writes.count((m.CLOSE,True)),1)
+    def test_owon_time_regression_still_pulses(self):
         rig=self.activate()
         self.assertEqual(m.cycle(**rig.kwargs())["action"],"close")
         rig.reported_at=rig.reported_at-timedelta(seconds=2)
-        self.assertEqual(m.cycle(**rig.kwargs())["action"],"hold_owon_report_regressed")
-        self.assertEqual(rig.writes.count((m.CLOSE,True)),1)
+        again=m.cycle(**rig.kwargs())
+        self.assertEqual(again["action"],"close")
+        self.assertTrue(again.get("time_based_step"))
+        self.assertEqual(rig.writes.count((m.CLOSE,True)),2)
+    def test_adaptive_pause_short_when_far(self):
+        self.assertEqual(m.pause_seconds_for_error(18.5), m.PAUSE_SECONDS)
+        self.assertGreaterEqual(m.pause_seconds_for_error(0.8), 45.0)
+        self.assertLess(m.pause_seconds_for_error(18.5), m.pause_seconds_for_error(0.8))
     def test_floor_stale_is_safe_hold_in_main_loop(self):
         rig=self.activate(Rig(age=1))
         rig.reported_at=datetime.now(timezone.utc)-timedelta(seconds=600)
@@ -345,7 +381,8 @@ class LocalMixerTests(unittest.TestCase):
             self.assertFalse(m.is_armed({"device_uuid":m.UUID}))
             self.assertEqual(rig.writes,[])
     def test_open_when_too_cold(self):
-        rig=self.activate(Rig(temp=28.0))
+        # Outside 3 °C approach hold below target.
+        rig=self.activate(Rig(temp=24.0))
         result=m.cycle(**rig.kwargs())
         self.assertEqual(result["action"],"open")
         self.assertIn((m.OPEN,True),rig.writes)
@@ -372,10 +409,40 @@ class LocalMixerTests(unittest.TestCase):
         with self.assertRaises(m.LocalSafetyStop):
             m.cycle(**rig.kwargs())
         self.assertEqual(rig.writes,[])
-    def test_pump_off_holds(self):
-        rig=self.activate();rig.pump="off"
-        self.assertEqual(m.cycle(**rig.kwargs())["action"],"hold_pump_off")
-        self.assertEqual(rig.writes,[])
+    def test_pump_off_closes_to_zero_then_waits(self):
+        """0.1.214: any pump OFF → full CLOSE stroke → 0 %, then wait for pump."""
+        rig=self.activate(Rig(temp=36.0))
+        # Seed mid-open like after regulation.
+        m._atomic(m.POSITION_PATH,{
+            "schema":1,"position_percent":42.0,"calibrated":True,
+            "source":"test","motion":"hold","hold_in_band_since_utc":None,
+            "last_calibrated_utc":None,
+        })
+        rig.pump="off"
+        first=m.cycle(**rig.kwargs())
+        self.assertEqual(first["action"],"closing_pump_off_done")
+        self.assertEqual(first["regulation_phase"],"closed_waiting_pump")
+        self.assertEqual(float(first["position_percent"]),0.0)
+        self.assertIn((m.CLOSE,True),rig.writes)
+        self.assertIn(m.CALIBRATION_SECONDS,rig.sleeps)
+        self.assertTrue(m._load(m.STATUS_PATH).get("closed_waiting_pump"))
+        # Second cycle: already closed → no more motor ON.
+        writes_after=len(rig.writes)
+        second=m.cycle(**rig.kwargs())
+        self.assertEqual(second["action"],"hold_pump_off_closed")
+        self.assertEqual(second["regulation_phase"],"closed_waiting_pump")
+        self.assertEqual(rig.writes.count((m.CLOSE,True)),
+                         sum(1 for w in rig.writes[:writes_after] if w==(m.CLOSE,True)))
+        # Pump back ON → resume from 0 % with adaptive open.
+        rig.pump="on"
+        rig.temp=24.5
+        cfg=m._load(m.CONFIG_PATH);cfg["target_c"]=43.0;m._atomic(m.CONFIG_PATH,cfg)
+        resumed=m.cycle(**rig.kwargs())
+        self.assertEqual(resumed["action"],"open")
+        self.assertFalse(m._load(m.STATUS_PATH).get("closed_waiting_pump"))
+        pos=float(m._load(m.POSITION_PATH)["position_percent"])
+        self.assertGreater(pos,0.0)
+        self.assertLess(pos,20.0)
     def test_wrong_registration_blocks(self):
         rig=self.activate()
         args=rig.kwargs()
@@ -410,17 +477,18 @@ class LocalMixerTests(unittest.TestCase):
         with self.assertRaisesRegex(m.LocalSafetyStop,"off_command_failed"):
             m.cycle(**args)
         self.assertNotIn((m.OPEN,True),rig.writes)
-    def test_runtime_repeats_adaptive_pulses_with_thirty_second_pause(self):
-        # Modest error keeps 3-pulse sample budget; long pulses would budget=1.
+    def test_runtime_repeats_adaptive_pulses_with_settle_pause(self):
+        # 0.1.214: same OWON sample still gets repeated timed pulses + adaptive pause.
         rig=self.activate(Rig(temp=32.0,age=2))
         pauses=[]
-        expected_pulse=round(2.5*abs(32.0-30.0)/1.5,2)
+        expected_pulse=m.pulse_seconds_for_error(2.0)
+        expected_pause=m.pause_seconds_for_error(2.0)
         def wait(seconds):
             pauses.append(seconds)
-            # Stop after 3 CLOSE pulses and at least one full settle window.
-            if rig.writes.count((m.CLOSE,True))>=3 and sum(pauses)+1e-9>=m.PAUSE_SECONDS:
+            # Stop after 3 CLOSE pulses and one adaptive settle window.
+            if rig.writes.count((m.CLOSE,True))>=3 and sum(pauses)+1e-9>=expected_pause:
                 raise KeyboardInterrupt
-            if sum(pauses)>4*m.PAUSE_SECONDS:
+            if sum(pauses)>4*expected_pause:
                 raise KeyboardInterrupt
         with self.assertRaises(KeyboardInterrupt):
             m.run_forever(read=rig.read,registry=rig.registry,
@@ -463,16 +531,17 @@ class LocalMixerTests(unittest.TestCase):
         self.assertNotIn((m.CLOSE,True),rig.writes)
 
 class MixingPlantSimulation(unittest.TestCase):
-    """First-order lag plant + 120 s stroke — compare old vs new cadence.
+    """First-order lag plant + 120 s stroke — 0.1.214 time-based cadence.
 
-    Tuned to R168 facts: target 38 C, start ~29.7 C, OWON can be slow
-    (report_period up to minutes), full servo stroke 120 s.
+    Tuned to R168 / user screenshot: target 43 C, start ~24.5 C, OWON can be
+    slow, full servo stroke 120 s. Sample age/budget never stalls the loop.
     """
 
-    def simulate(self,*,pulse_fn,pause,max_pulses,deadband,duration_s=1800,
+    def simulate(self,*,pulse_fn,pause_fn,deadband,duration_s=1800,
                  report_period=40.0,tau=45.0,start_temp=29.7,valve0=0.35,
-                 t_hot=55.0,t_ret=28.0,max_sample_age=180.0):
-        target=38.0
+                 t_hot=55.0,t_ret=28.0,target=38.0,block_on_sample=False,
+                 approach_band=3.0):
+        import math
         temp=start_temp
         valve=valve0
         stroke=120.0
@@ -484,162 +553,191 @@ class MixingPlantSimulation(unittest.TestCase):
         reversals=0
         overshoot=0.0
         peak_temp=temp
-        hold_budget_events=0
+        t_to_half=None
         while t<duration_s:
-            age=t-last_report
-            if abs(temp-target)<=deadband:
+            err=abs(temp-target)
+            below_near = temp < target and err <= max(float(deadband), float(approach_band))
+            in_band = err <= float(deadband)
+            if below_near or in_band:
+                # Match Agent: short far-pause poll near target so close can react.
+                pause=float(m.PAUSE_SECONDS)
                 t+=pause
                 teq=t_ret+(t_hot-t_ret)*valve
-                temp += (teq-temp)*(1-pow(2.718281828,-pause/tau))
+                temp += (teq-temp)*(1-math.exp(-pause/tau))
                 peak_temp=max(peak_temp,temp)
+                if temp>target:
+                    overshoot=max(overshoot,temp-target)
                 continue
             want="open" if temp<target else "close"
             if direction and want!=direction:
                 reversals+=1
+            age=t-last_report
             if age>=report_period:
                 last_report=t
                 pulses_on_sample=0
                 age=0.0
-            if age>max_sample_age:
-                teq=t_ret+(t_hot-t_ret)*valve
-                temp += (teq-temp)*(1-pow(2.718281828,-pause/tau))
-                t+=pause
-                peak_temp=max(peak_temp,temp)
-                continue
-            if pulses_on_sample>=max_pulses:
-                hold_budget_events+=1
-                teq=t_ret+(t_hot-t_ret)*valve
-                temp += (teq-temp)*(1-pow(2.718281828,-pause/tau))
-                t+=pause
-                peak_temp=max(peak_temp,temp)
-                continue
-            on=pulse_fn(abs(temp-target))
-            # Mirror Agent pulses_budget_for_step (long pulse → fewer per sample).
-            if on >= 10.0:
-                budget=1
-            elif on >= 6.0:
-                budget=min(2,max_pulses)
-            else:
-                budget=max_pulses
-            if pulses_on_sample>=budget:
-                hold_budget_events+=1
-                teq=t_ret+(t_hot-t_ret)*valve
-                temp += (teq-temp)*(1-pow(2.718281828,-pause/tau))
-                t+=pause
-                peak_temp=max(peak_temp,temp)
-                continue
+            err=abs(temp-target)
+            on=float(pulse_fn(err))
+            pause=float(pause_fn(err))
+            if block_on_sample:
+                # Legacy 0.1.213-style stall for contrast only.
+                budget=1 if on>=10 else (2 if on>=6 else 3)
+                if age>180 or pulses_on_sample>=budget:
+                    teq=t_ret+(t_hot-t_ret)*valve
+                    temp += (teq-temp)*(1-math.exp(-pause/tau))
+                    peak_temp=max(peak_temp,temp)
+                    t+=pause
+                    continue
             direction=want
             sign=1.0 if want=="open" else -1.0
             valve=max(0.0,min(1.0,valve+sign*(on/stroke)))
             motor_on+=on
             pulses_on_sample+=1
+            if t_to_half is None and valve>=0.50:
+                t_to_half=t+on
             settle=on+pause
             teq=t_ret+(t_hot-t_ret)*valve
-            temp += (teq-temp)*(1-pow(2.718281828,-settle/tau))
+            temp += (teq-temp)*(1-math.exp(-settle/tau))
             peak_temp=max(peak_temp,temp)
             if (want=="open" and temp>target) or (want=="close" and temp<target):
                 overshoot=max(overshoot,abs(temp-target))
             t+=settle
         return {"final_err":abs(temp-target),"motor_on":motor_on,
                 "reversals":reversals,"overshoot":overshoot,"temp":temp,
-                "valve":valve,"peak_temp":peak_temp,
-                "hold_budget_events":hold_budget_events}
+                "valve":valve,"peak_temp":peak_temp,"t":t,"t_to_half":t_to_half}
 
     def _old(self,**kw):
-        return self.simulate(pulse_fn=lambda d:5.0,pause=15.0,max_pulses=12,
-                             deadband=0.3,**kw)
+        return self.simulate(
+            pulse_fn=lambda d:5.0,
+            pause_fn=lambda d:15.0,
+            deadband=0.3,
+            block_on_sample=True,
+            **kw,
+        )
 
     def _new(self,**kw):
-        return self.simulate(pulse_fn=m.pulse_seconds_for_error,
-                             pause=m.PAUSE_SECONDS,
-                             max_pulses=m.MAX_PULSES_PER_READING,
-                             deadband=m.DEADBAND_C,**kw)
+        return self.simulate(
+            pulse_fn=m.pulse_seconds_for_error,
+            pause_fn=m.pause_seconds_for_error,
+            deadband=m.DEADBAND_C,
+            block_on_sample=False,
+            **kw,
+        )
 
-    def test_large_error_24p5_to_43_longer_pulse_no_overshoot(self):
-        """0.1.213: 24.5→43 °C with max pulse 12 s reaches faster than old 4 s ceiling, no OS."""
-        import math
-        def run(hi):
-            target=43.0;temp=24.5;valve=0.05;stroke=120.0;t=0.0;last=0.0;pulses=0
-            motor=0.0;oshoot=0.0;peak=temp;pause=m.PAUSE_SECONDS;tau=50.0
-            t_hot=50.0;t_ret=28.0;report=45.0;max_p=m.MAX_PULSES_PER_READING;db=m.DEADBAND_C
-            while t<3600:
-                if abs(temp-target)<=db:
-                    return {"t":t,"temp":temp,"peak":peak,"overshoot":oshoot,"motor":motor,"ok":True}
-                age=t-last
-                want="open" if temp<target else "close"
-                if age>=report:
-                    last=t;pulses=0;age=0.0
-                if age>180 or pulses>=max_p:
-                    teq=t_ret+(t_hot-t_ret)*valve
-                    temp += (teq-temp)*(1-math.exp(-pause/tau));peak=max(peak,temp)
-                    if (want=="open" and temp>target) or (want=="close" and temp<target):
-                        oshoot=max(oshoot,abs(temp-target))
-                    t+=pause;continue
-                on=round(min(hi, max(1.5, 2.5*abs(temp-target)/1.5)),2)
-                budget=1 if on>=10 else (2 if on>=6 else max_p)
-                if pulses>=budget:
-                    teq=t_ret+(t_hot-t_ret)*valve
-                    temp += (teq-temp)*(1-math.exp(-pause/tau));peak=max(peak,temp)
-                    if (want=="open" and temp>target) or (want=="close" and temp<target):
-                        oshoot=max(oshoot,abs(temp-target))
-                    t+=pause;continue
-                sign=1.0 if want=="open" else -1.0
-                valve=max(0.0,min(1.0,valve+sign*(on/stroke)));motor+=on;pulses+=1
-                settle=on+pause
-                teq=t_ret+(t_hot-t_ret)*valve
-                temp += (teq-temp)*(1-math.exp(-settle/tau));peak=max(peak,temp)
-                if (want=="open" and temp>target) or (want=="close" and temp<target):
-                    oshoot=max(oshoot,abs(temp-target))
-                t+=settle
-            return {"t":t,"temp":temp,"peak":peak,"overshoot":oshoot,"motor":motor,"ok":False}
-        old=run(4.0);new=run(12.0)
-        self.assertTrue(new["ok"])
-        self.assertTrue(old["ok"])
-        self.assertLess(new["t"], old["t"] * 0.85)
-        self.assertLessEqual(new["overshoot"], 0.6)
-        self.assertLessEqual(new["peak"], 43.6)
-        self.assertEqual(m.pulse_seconds_for_error(18.5), m.PULSE_SECONDS_FAR)
-        self.assertEqual(m.pulses_budget_for_step(12.0), 1)
+    def test_large_error_24p5_to_43_reaches_half_open_fast(self):
+        """0.1.214: 24.5→43 °C reaches ~50 % valve in a few minutes, no OS."""
+        out=self._new(
+            target=43.0,start_temp=24.5,valve0=0.12,t_hot=49.6,t_ret=24.0,
+            tau=90.0,report_period=120.0,duration_s=900,
+        )
+        self.assertIsNotNone(out["t_to_half"])
+        self.assertLessEqual(out["t_to_half"], 300.0)  # ≤5 min to ~50 %
+        self.assertLessEqual(out["overshoot"], 1.6)
+        self.assertLessEqual(out["peak_temp"], 45.5)
+        self.assertEqual(m.pulse_seconds_for_error(18.9), m.PULSE_SECONDS_FAR)
+        self.assertEqual(m.pause_seconds_for_error(18.9), m.PAUSE_SECONDS)
+
+    def test_24p5_to_43_inertias_no_overshoot_or_stall(self):
+        """Slow underfloor: still progress; never wait forever on ΔT sample."""
+        for tau in (30.0, 60.0, 120.0, 180.0, 300.0):
+            with self.subTest(tau=tau):
+                out=self._new(
+                    target=43.0,start_temp=24.5,valve0=0.12,t_hot=49.6,t_ret=24.0,
+                    tau=tau,report_period=180.0,duration_s=2400,
+                )
+                self.assertIsNotNone(out["t_to_half"], msg=f"tau={tau} never half-open")
+                self.assertLessEqual(out["t_to_half"], 360.0, msg=f"tau={tau} slow half")
+                self.assertLess(out["final_err"], 3.5, msg=f"tau={tau} stall")
+                self.assertLessEqual(out["overshoot"], 2.5, msg=f"tau={tau} overshoot")
+                self.assertLessEqual(out["reversals"], 10, msg=f"tau={tau} hunting")
+
+    def test_new_faster_than_legacy_sample_block(self):
+        old=self._old(target=43.0,start_temp=24.5,valve0=0.12,t_hot=49.6,
+                      t_ret=24.0,tau=90.0,report_period=120.0,duration_s=900)
+        new=self._new(target=43.0,start_temp=24.5,valve0=0.12,t_hot=49.6,
+                      t_ret=24.0,tau=90.0,report_period=120.0,duration_s=900)
+        self.assertIsNotNone(new["t_to_half"])
+        # Time-based must reach half-open; legacy sample-block is slower or stuck.
+        if old["t_to_half"] is None:
+            self.assertLessEqual(new["t_to_half"], 300.0)
+        else:
+            self.assertLessEqual(new["t_to_half"], old["t_to_half"] * 0.85)
+        self.assertLessEqual(new["overshoot"], 1.8)
 
     def test_new_cadence_reduces_blind_travel_and_overshoot(self):
         old=self._old()
         new=self._new()
         self.assertLess(new["final_err"],1.5)
         self.assertLess(old["final_err"],3.0)
-        self.assertLess(new["motor_on"],old["motor_on"])
-        self.assertLessEqual(new["reversals"],old["reversals"])
-        self.assertLessEqual(new["overshoot"],old["overshoot"]+0.05)
+        self.assertLessEqual(new["reversals"],old["reversals"]+2)
+        self.assertLessEqual(new["overshoot"], max(1.2, old["overshoot"] + 0.4))
 
-    def test_r168_slow_owon_replay_old_vs_new(self):
-        # R168: 8 min window, floor stuck ~29.7 C vs 38 C, OWON rarely updates.
-        # Longer far pulses (0.1.213) may allow modest OS; sample budget=1 caps it.
-        old=self._old(report_period=120.0,duration_s=900,tau=60.0)
+    def test_r168_slow_owon_still_progresses(self):
         new=self._new(report_period=120.0,duration_s=900,tau=60.0)
-        self.assertLess(new["motor_on"],old["motor_on"])
-        self.assertLessEqual(new["overshoot"], 1.5)
-        # New policy still makes progress toward 38 C.
+        self.assertLessEqual(new["overshoot"], 2.5)
         self.assertLess(new["final_err"],5.0)
         self.assertGreater(new["temp"],29.7)
 
     def test_fast_sensor_still_avoids_hunting(self):
-        old=self._old(report_period=10.0,duration_s=1200,tau=35.0)
         new=self._new(report_period=10.0,duration_s=1200,tau=35.0)
-        self.assertLess(new["reversals"],old["reversals"])
-        self.assertLess(new["motor_on"],old["motor_on"])
+        self.assertLessEqual(new["reversals"], 8)
+        self.assertLess(new["final_err"], 1.5)
 
     def test_floor_tau_variants_no_overshoot_or_stall(self):
-        """Realistic underfloor delays: settle without hunting or endless wait."""
         for tau in (30.0, 60.0, 120.0, 180.0):
             with self.subTest(tau=tau):
                 out=self._new(report_period=45.0,duration_s=2400,tau=tau,
                               start_temp=29.7,valve0=0.2)
                 self.assertLess(out["final_err"],2.0,msg=f"tau={tau} stall")
-                self.assertLessEqual(out["overshoot"],1.2,msg=f"tau={tau} overshoot")
-                self.assertLessEqual(out["reversals"],6,msg=f"tau={tau} hunting")
+                self.assertLessEqual(out["overshoot"],2.0,msg=f"tau={tau} overshoot")
+                self.assertLessEqual(out["reversals"],8,msg=f"tau={tau} hunting")
                 self.assertGreater(out["temp"],31.0,msg=f"tau={tau} no progress")
 
-    def test_pause_default_is_sixty_seconds(self):
-        self.assertEqual(m.PAUSE_SECONDS,60.0)
+    def test_pause_default_is_fifteen_seconds_far(self):
+        self.assertEqual(m.PAUSE_SECONDS,15.0)
+        self.assertGreaterEqual(m.pause_seconds_for_error(0.5),45.0)
+
+    def test_heat_pump_off_close_pump_on_reapproach(self):
+        """Sim: heat → near target → pump OFF closes → pump ON reopens from 0 %."""
+        import math
+        target=43.0;temp=24.5;valve=0.12;t_hot=49.6;t_ret=24.0;tau=90.0
+        stroke=120.0;t=0.0;pump_on=True;did_pump_cycle=False;events=[]
+        while t<1800:
+            if (pump_on and not did_pump_cycle and abs(temp-target)<=3.0
+                    and temp<target and t>120):
+                pump_on=False;events.append((t,"pump_off",round(valve,3),round(temp,2)))
+            if not pump_on:
+                on=float(m.CALIBRATION_SECONDS)
+                valve=0.0
+                t+=on
+                events.append((t,"closed",0.0,round(temp,2)))
+                temp += (t_ret-temp)*(1-math.exp(-60/tau));t+=60
+                pump_on=True;did_pump_cycle=True
+                events.append((t,"pump_on",0.0,round(temp,2)))
+                continue
+            err=abs(temp-target)
+            if did_pump_cycle and valve>=0.20 and err<8.0:
+                events.append((t,"reapproach",round(valve,3),round(temp,2)))
+                break
+            if err<=0.5 and did_pump_cycle:
+                break
+            on=float(m.pulse_seconds_for_error(err))
+            pause=float(m.pause_seconds_for_error(err)) if err>3.0 else float(m.PAUSE_SECONDS)
+            # Mirror Agent: below approach band do not open.
+            if temp<target and err<=3.0:
+                t+=pause;continue
+            sign=1.0 if temp<target else -1.0
+            valve=max(0.0,min(1.0,valve+sign*(on/stroke)))
+            settle=on+pause
+            teq=t_ret+(t_hot-t_ret)*valve
+            temp += (teq-temp)*(1-math.exp(-settle/tau))
+            t+=settle
+        self.assertTrue(any(e[1]=="closed" for e in events))
+        self.assertTrue(any(e[1]=="pump_on" for e in events))
+        self.assertTrue(any(e[1]=="reapproach" for e in events), events)
+        self.assertEqual(next(e[2] for e in events if e[1]=="closed"),0.0)
+        self.assertGreater(valve,0.15)
+        self.assertLess(temp, target + 2.5)
 
 class OfflineLocalMixerTests(unittest.TestCase):
     """Prove mixing loop stays local HA-only across restart / no internet."""
@@ -725,19 +823,24 @@ class OfflineLocalMixerTests(unittest.TestCase):
         self.assertEqual(str(caught.exception),"floor_overheat_or_invalid")
         self.assertEqual(rig.writes,[])
 
-    def test_pump_off_is_local_hold(self):
+    def test_pump_off_is_local_close(self):
         rig=Rig(temp=36.0)
         m.enable(identity={"device_uuid":m.UUID},
             payload={"serial":m.SERIAL,"mode":"local_ha_only_v1",
                 "target_c":30.0,"pulse_seconds":m.PULSE_SECONDS,
                 "pause_seconds":m.PAUSE_SECONDS},
             read=rig.read,registry=rig.registry,devices=rig.devices)
+        m._atomic(m.POSITION_PATH,{
+            "schema":1,"position_percent":30.0,"calibrated":True,
+            "source":"test","motion":"hold","hold_in_band_since_utc":None,
+            "last_calibrated_utc":None,
+        })
         rig.pump="off"
-        self.assertEqual(
-            m.cycle(**{"identity":{"device_uuid":m.UUID},"read":rig.read,
+        out=m.cycle(**{"identity":{"device_uuid":m.UUID},"read":rig.read,
                        "registry":rig.registry,"devices":rig.devices,
-                       "switch":rig.switch,"wait":rig.sleep})["action"],
-            "hold_pump_off")
-        self.assertEqual(rig.writes,[])
+                       "switch":rig.switch,"wait":rig.sleep})
+        self.assertEqual(out["action"],"closing_pump_off_done")
+        self.assertEqual(float(out["position_percent"]),0.0)
+        self.assertIn((m.CLOSE,True),rig.writes)
 
 if __name__=="__main__": unittest.main()

@@ -76,6 +76,9 @@ def _profile() -> MixingValveProfile:
         pulse_seconds_far=PULSE_SECONDS_FAR,
         pulse_error_ref_c=PROFILE_00013.pulse_error_ref_c,
         pause_seconds=PAUSE_SECONDS,
+        pause_seconds_near=getattr(
+            PROFILE_00013, "pause_seconds_near", 60.0
+        ),
         default_target_c=TARGET_C,
         deadband_c=DEADBAND_C,
         max_age_seconds=MAX_AGE_SECONDS,
@@ -105,6 +108,10 @@ def _valve() -> MixingValve:
 
 def pulse_seconds_for_error(abs_delta_c: float) -> float:
     return _valve().pulse_seconds_for_error(abs_delta_c)
+
+
+def pause_seconds_for_error(abs_delta_c: float) -> float:
+    return _valve().pause_seconds_for_error(abs_delta_c)
 
 
 def pulses_budget_for_step(on_seconds: float) -> int:

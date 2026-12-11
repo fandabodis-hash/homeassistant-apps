@@ -731,3 +731,33 @@ class ManualAndChannelMapTests(unittest.TestCase):
         self.assertEqual(detail["action"], "calibrated_close")
         # wait() saw full ~3 s (not ~0 after 60 s queue age)
         self.assertTrue(any(abs(s - 3.0) < 0.05 for s in self.rig.sleeps), self.rig.sleeps)
+
+    def test_ensure_persisted_timing_lifts_short_max(self):
+        """0.1.214: persisted 1 s max + 60 s pause must lift/rewrite for far ΔT."""
+        cfg = {
+            "serial": self.profile.serial,
+            "device_uuid": self.profile.device_uuid,
+            "enabled": True,
+            "target_c": 43.0,
+            "pulse_seconds": 2.5,
+            "pause_seconds": 60,
+            "pulse_seconds_min": 1.0,
+            "pulse_seconds_max": 1.0,
+            "pulse_error_ref_c": 1.5,
+            "source": "test",
+            "kind": tp.KIND,
+        }
+        self.valve.paths.config.write_text(json.dumps(cfg), encoding="utf-8")
+        timing = self.valve.ensure_persisted_timing()
+        self.assertGreaterEqual(timing["pulse_seconds_max"], 12.0)
+        self.assertLessEqual(timing["pause_seconds"], 20.0)
+        saved = json.loads(self.valve.paths.config.read_text(encoding="utf-8"))
+        self.assertGreaterEqual(float(saved["pulse_seconds_max"]), 12.0)
+        self.assertLessEqual(float(saved["pause_seconds"]), 20.0)
+        # Large ΔT must plan a long pulse after migration.
+        self.assertGreaterEqual(
+            self.valve.pulse_seconds_for_error(18.8, timing), 11.0
+        )
+        self.assertLessEqual(
+            self.valve.pause_seconds_for_error(18.8, timing), 20.0
+        )
