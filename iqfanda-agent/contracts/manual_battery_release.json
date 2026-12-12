@@ -672,11 +672,18 @@
       "revision": 96,
       "runtime_fingerprint": "746443f69048352bbbd851570106f5dd9775386a749c164571f29f0823d717f7",
       "source_fingerprint": "f03c586fc67c553e5cf9183b3132de2a9c868559c5d5cb78811dcec5bb489bf0"
+    },
+    {
+      "agent_version": "0.1.233",
+      "reason": "0.1.233: admit F106 successor allowlist for OTA store/reload",
+      "revision": 97,
+      "runtime_fingerprint": "746443f69048352bbbd851570106f5dd9775386a749c164571f29f0823d717f7",
+      "source_fingerprint": "30cc72ac5a2b87c0a5374aecd0154dc95b31390b6e7d388c072b59e572f4f66f"
     }
   ],
   "feature": "local_manual_battery",
   "files": {
-    ".github/workflows/f106-midea-00019-readonly.yml": "fe8c49c9aee751721682ac1103ea8f827329ae6389b40e54be3766f2258635af",
+    ".github/workflows/f106-midea-00019-readonly.yml": "2899b24fb300d24fb22258ed78fd7bac845ce5fbd88d556ce834ed2c3d463e84",
     ".github/workflows/f114-r72-00015-candidate.yml": "50fd24be385bfb7f85d63548ae7be04ea4360d1b97118f7d89f2e8ee9d03b5db",
     ".github/workflows/f173-r5-00019-model-tests.yml": "9ce6a6cf528e5c686e969da707647380a7d9b901f84d32040b30ba545983f405",
     ".github/workflows/f181-solareast-cumulative-0188.yml": "d4f243a3caff73f3b8b81346062a583c679bf6d92bcb0f10b954bd4366e15088",
@@ -885,5 +892,5 @@
   },
   "runtime_fingerprint": "746443f69048352bbbd851570106f5dd9775386a749c164571f29f0823d717f7",
   "schema_version": 1,
-  "source_fingerprint": "f03c586fc67c553e5cf9183b3132de2a9c868559c5d5cb78811dcec5bb489bf0"
+  "source_fingerprint": "30cc72ac5a2b87c0a5374aecd0154dc95b31390b6e7d388c072b59e572f4f66f"
 }
