@@ -166,7 +166,6 @@ def decide_three_point(
     supply_ceiling_c: float = 45.0,
     open_limit_percent: float = 99.0,
     band_edge_c: float = 0.4,
-    source_has_exceeded: bool = False,
 ) -> dict:
     """Universal three-point decision. No relays, no disk, no cloud.
 
@@ -174,11 +173,12 @@ def decide_three_point(
     closed_waiting_pump.
 
     Below the band the valve only opens, up to open_limit_percent, then waits
-    until the supply climbs. It does not close because the target is still
-    out of reach (AKU / heat pump may be colder than the setpoint even at
-    100 %). Above the setpoint, or above supply_ceiling_c, it only closes.
-    Inside [target - band, min(target, ceiling)] it holds, with a slow nudge
-    at the edges.
+    until the supply climbs — forever if needed. Sitting at 100 % without
+    reaching the target is normal (cold AKU / heat pump), not a fault: do not
+    close, calibrate, or stop the pump for that alone. Above the setpoint, or
+    above supply_ceiling_c, it only closes toward the band
+    [target − band, min(target, ceiling)]. Inside the band it holds, with a
+    slow nudge at the edges.
     """
     try:
         band = float(band_below_c)
@@ -233,15 +233,11 @@ def decide_three_point(
     if supply > high + 1e-9:
         reason = "supply_ceiling" if supply > ceiling + 1e-9 else "above_target"
         return pack("closing_to_band", "close", reason)
-    # Short of the band. A source that has already run above the band is hot
-    # enough: inch open. Driving back to 100 % is what hunted when AKU sat
-    # just above the 45 °C ceiling. Full-open-and-wait stays for a source
-    # that has not exceeded the band (it cannot reach the target).
+    # Short of the band: open to the stop, then wait. No close, no timeout,
+    # no "short of heat" fault — Fanda: 100 % without the target is OK.
     if supply < low - 1e-9:
         if at_open_limit:
             return pack("waiting_for_target", "hold", "open_limit_waiting")
-        if source_has_exceeded:
-            return pack("holding", "open", "ease_after_hot")
         return pack("opening", "open", "below_band")
     # In band. Nudge the edges slowly; stay quiet in the middle.
     # At the mechanical stop, do not open further and do not close off a
@@ -1716,7 +1712,6 @@ class MixingValve:
             )
         except (TypeError, ValueError):
             position_percent = None
-        source_has_exceeded = bool(pos_row.get("source_has_exceeded"))
         decision = decide_three_point(
             supply_c=temp,
             target_c=target,
@@ -1726,14 +1721,7 @@ class MixingValve:
             supply_ceiling_c=p.supply_ceiling_c,
             open_limit_percent=p.open_limit_percent,
             band_edge_c=p.band_edge_c,
-            source_has_exceeded=source_has_exceeded,
         )
-        exceeded = source_has_exceeded
-        if temp > float(decision["band_high_c"]) + 1e-9:
-            exceeded = True
-        elif decision["state"] == "waiting_for_target":
-            exceeded = False
-        store.note_source_exceeded(exceeded)
         if decision["action"] == "hold":
             waiting = decision["state"] == "waiting_for_target"
             store.note_hold_in_band(not waiting)

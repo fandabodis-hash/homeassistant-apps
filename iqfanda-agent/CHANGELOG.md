@@ -1,5 +1,12 @@
 # TNG IQ FANDA Agent – poznámky k vydání
 
+## 0.1.232 – F47 ventil na 100 % čeká (není chyba) (00013)
+
+- **Spec (Fanda):** 100 % bez dosažení cíle není porucha — nezavírat, nekalibrovat, nevypínat `_5`. Po překročení cíle pomalu ubírat do pásma cíl−2…cíl.
+- Zachováno z 0.1.230/231: latch 48 °C/60 s, návrat 46,5 °C, settle před kalibrací, žádné OPEN při pump off.
+- Odstraněn `ease_after_hot`: pod pásmem vždy otevřít k 100 % a čekat.
+- **Nenasazovat bez schválení.**
+
 ## 0.1.231 – F47 směšovač při vypnutém čerpadle vždy na 0 % (00013)
 
 - **Příčina v 0.1.230:** při vypnutém `_5` a přívodu pod pásmem cíl−2 °C ventil otevíral a čekal. To pomáhalo u sticky off (snímek 26,9 °C), ale po legitímním vypnutí čerpadla (místnost na cíli) a ochlazení přívodu ventil znovu otevíral bez průtoku — proti zadání „čerpadlo off → servo na 0 %“.
