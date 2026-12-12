@@ -1,5 +1,14 @@
 # TNG IQ FANDA Agent – poznámky k vydání
 
+## 0.1.224 – F47 R87 auto-arm z program sync + mixer exhausted close (00013)
+
+- **Příčina stuck ON po 223:** Cloud poslal jen `zigbee_pumps_local_program_v1`; Agent odmítl `not_armed` (nikdy nepřišel `enable` / žádný disk config). Instalace 223 sama R87 nearmuje.
+- `update_program`: při not_armed **auto-arm** z platného program payloadu (handoff jako enable, hardware preflight, bez zápisu na relé) → hned platí dům ±h a krb.
+- `enable`: idempotentní když už armed; neplatný zbytek configu lze přepsat.
+- Mixer: po `lock_recovery_exhausted` + pumpa OFF → pump-off CLOSE → **0 %**. Stuck-ON beze změny.
+- Replay: diagnóza room 22.0 / 21.5±0.2 / `_5` on → OFF; room 21.3 → ON; exhausted 88 % → 0 %.
+- **Nenasazovat bez schválení.**
+
 ## 0.1.223 – F47 R87 floor pump ± room hysteresis (00013)
 
 - Domovní poptávka: **ON** při `target − h`, **OFF** při `target + h`, hold v pásmu ±h (default `h=0.2` z `house_thermostat_v1`).

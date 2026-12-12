@@ -922,6 +922,73 @@ class LocalMixerTests(unittest.TestCase):
         self.assertIn("kalibraci",alarm.lower())
         self.assertNotIn((m.CLOSE,True),rig.writes)
         self.assertNotIn((m.OPEN,True),rig.writes)
+    def test_exhausted_pump_off_still_closes_to_zero(self):
+        """0.1.224: exhausted alarm + R87 pump OFF → CLOSE to 0 %, no OPEN."""
+        import three_point_mixing_valve as tp
+        rig=self.activate(Rig(temp=28.0))
+        rig.pump="off"
+        m._atomic(m.POSITION_PATH,{
+            "schema":1,"position_percent":88.0,"calibrated":True,
+            "source":"test","motion":"hold","hold_in_band_since_utc":None,
+            "last_calibrated_utc":None,
+        })
+        valve=m._valve()
+        # Must use valve path helper: test STATUS_PATH is state.json (not *_status.json).
+        m._atomic(valve._lock_recovery_path(),{
+            "attempts":10,"exhausted":True,"last_reason":"off_command_failed",
+            "alarm_cs":tp.LOCK_RECOVERY_ALARM_CS,"next_attempt_utc":None,
+        })
+        m._status("locked",reason="lock_recovery_exhausted",
+                  lock_recovery_exhausted=True,off_commands_ok=False,
+                  relay_open="off",relay_close="off")
+        store=valve.position_store()
+        hint=valve._handle_locked_recovery(
+            state=m._load(m.STATUS_PATH),
+            read=rig.read,registry=rig.registry,devices=rig.devices,
+            switch=rig.switch,store=store,sleep=rig.sleep,pause_s=1.0,
+        )
+        self.assertEqual(hint,"continue")
+        st=m._load(m.STATUS_PATH)
+        self.assertEqual(st.get("status"),"locked")
+        self.assertEqual(st.get("reason"),"lock_recovery_exhausted")
+        self.assertEqual(float(m._load(m.POSITION_PATH)["position_percent"]),0.0)
+        self.assertTrue(st.get("closed_waiting_pump"))
+        self.assertIn((m.CLOSE,True),rig.writes)
+        self.assertNotIn((m.OPEN,True),rig.writes)
+        # Second pass: already closed → no extra CLOSE ON.
+        writes_after=len(rig.writes)
+        valve._handle_locked_recovery(
+            state=m._load(m.STATUS_PATH),
+            read=rig.read,registry=rig.registry,devices=rig.devices,
+            switch=rig.switch,store=store,sleep=rig.sleep,pause_s=1.0,
+        )
+        self.assertEqual(
+            sum(1 for w in rig.writes[writes_after:] if w==(m.CLOSE,True)),0)
+    def test_house_cycle_pump_off_close_then_pump_on_regulates(self):
+        """User cycle: pump OFF → 0 % wait → pump ON → OPEN toward floor target."""
+        rig=self.activate(Rig(temp=24.5))
+        m._atomic(m.POSITION_PATH,{
+            "schema":1,"position_percent":100.0,"calibrated":True,
+            "source":"test","motion":"hold","hold_in_band_since_utc":None,
+            "last_calibrated_utc":None,
+        })
+        cfg=m._load(m.CONFIG_PATH);cfg["target_c"]=42.0;m._atomic(m.CONFIG_PATH,cfg)
+        # Indoor satisfied → R87 turns pump OFF; mixer must close to 0 %.
+        rig.pump="off"
+        closed=m.cycle(**rig.kwargs())
+        self.assertEqual(closed["action"],"closing_pump_off_done")
+        self.assertEqual(float(closed["position_percent"]),0.0)
+        self.assertEqual(closed["regulation_phase"],"closed_waiting_pump")
+        # Still waiting while indoor in ±h / above restart.
+        waiting=m.cycle(**rig.kwargs())
+        self.assertEqual(waiting["action"],"hold_pump_off_closed")
+        self.assertEqual(rig.writes.count((m.OPEN,True)),0)
+        # Indoor dropped ≤ target−h → R87 pump ON → regulate floor water.
+        rig.pump="on"
+        resumed=m.cycle(**rig.kwargs())
+        self.assertEqual(resumed["action"],"open")
+        self.assertFalse(m._load(m.STATUS_PATH).get("closed_waiting_pump"))
+        self.assertGreater(float(m._load(m.POSITION_PATH)["position_percent"]),0.0)
     def test_lock_recovery_completes_calibrate_and_resumes(self):
         """Pump-off-style lock: recovery CLOSE calibrate then regulate again."""
         import three_point_mixing_valve as tp

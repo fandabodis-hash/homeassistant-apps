@@ -88,6 +88,7 @@ MANUAL_MODE_TIMEOUT_MAX_S = 900.0
 CHANNEL1_ROLES = ("open", "close")
 MANUAL_MODE = "local_manual_v1"
 # 0.1.222: any mixer lock → settle → prove OFF → CLOSE calibrate → resume.
+# 0.1.224: exhausted + floor pump OFF → pump-off CLOSE to 0 % (no OPEN).
 # Cap attempts so a stuck Zigbee channel cannot loop motor forever.
 LOCK_RECOVERY_MAX_ATTEMPTS = 10
 LOCK_RECOVERY_SETTLE_S = 5.0
@@ -2232,6 +2233,8 @@ class MixingValve:
         *,
         state: dict,
         read,
+        registry,
+        devices,
         switch,
         store,
         sleep,
@@ -2240,7 +2243,10 @@ class MixingValve:
         """Any mixer lock → settle/backoff → prove OFF → CLOSE calibrate → resume.
 
         Returns loop hint: 'continue'. Never touches floor/fireplace pumps (R87).
-        After LOCK_RECOVERY_MAX_ATTEMPTS: fail-safe locked alarm, no motor ON.
+        After LOCK_RECOVERY_MAX_ATTEMPTS: fail-safe locked alarm — no OPEN
+        regulation. If the circuit pump is already OFF and both servo relays
+        can be proven OFF, still run pump-off CLOSE → 0 % (hot-floor safety);
+        stuck-ON (OFF unproven) keeps the prior no-motor behavior.
         """
         reason = str(state.get("reason") or "") or "locked"
         rec = self._lock_recovery_load()
@@ -2260,6 +2266,50 @@ class MixingValve:
                     "next_attempt_utc": None,
                 }
                 self._lock_recovery_save(rec)
+            # 0.1.224: exhausted must not leave the valve mid-open while R87
+            # already stopped the floor pump (house satisfied / fire cold).
+            pump_off = False
+            try:
+                pump_off = self._relay(read, self.profile.pump_entity) != "on"
+            except Exception:
+                pump_off = False
+            if pump_off and not self._pump_off_already_closed(store):
+                try:
+                    detail = self._run_pump_off_close(
+                        read=read,
+                        registry=registry,
+                        devices=devices,
+                        switch=switch,
+                        wait=sleep,
+                    )
+                except Exception:
+                    detail = None
+                if isinstance(detail, dict):
+                    try:
+                        snap = self._relay_snapshot(read)
+                    except Exception:
+                        snap = {}
+                    skip = {"motion", "position_percent"}
+                    self._status(
+                        "locked",
+                        reason="lock_recovery_exhausted",
+                        regulation_state="locked_alarm",
+                        off_commands_ok=True,
+                        closed_waiting_pump=True,
+                        regulation_phase="closed_waiting_pump",
+                        action="hold_pump_off_closed",
+                        **self._lock_recovery_telemetry(rec),
+                        **{
+                            k: v
+                            for k, v in store.telemetry().items()
+                            if k not in skip
+                        },
+                        **{k: v for k, v in snap.items() if k not in skip},
+                        motion=snap.get("motion") or "hold",
+                        position_percent=detail.get("position_percent"),
+                    )
+                    self._pause_interruptible(sleep, pause_s, store=store)
+                    return "continue"
             try:
                 snap = self._relay_snapshot(read)
             except Exception:
@@ -2411,6 +2461,14 @@ class MixingValve:
                     for k in prior
                     if str(k).startswith("lock_recovery_")
                 }
+                # Keep pump-off / exhausted close markers across settle paints.
+                for key in (
+                    "closed_waiting_pump",
+                    "off_commands_ok",
+                    "action",
+                ):
+                    if key in prior and prior[key] is not None:
+                        preserved[key] = prior[key]
                 payload = {
                     "action": prior.get("action") or "hold_settle_pause",
                     "reason": prior.get("reason") or reason,
@@ -2650,9 +2708,12 @@ class MixingValve:
                 if state.get("status") == "locked":
                     # 0.1.222: any lock → OFF prove → CLOSE calibrate → resume
                     # (max LOCK_RECOVERY_MAX_ATTEMPTS). Pumps/R87 untouched.
+                    # 0.1.224: exhausted + pump OFF → still CLOSE to 0 %.
                     self._handle_locked_recovery(
                         state=state,
                         read=read,
+                        registry=registry,
+                        devices=devices,
                         switch=switch,
                         store=store,
                         sleep=sleep,
