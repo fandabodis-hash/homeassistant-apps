@@ -1,5 +1,13 @@
 # TNG IQ FANDA Agent – poznámky k vydání
 
+## 0.1.233 – OTA: Supervisor store/reload před update (portál)
+
+- **Příčina:** portálový `agent_update` na čerstvý tip (např. 0.1.229→0.1.232) selhával, protože Agent jen volal Core `update_entity` a HA často nechal stale `latest_version`. Publish na GitHub `main` přitom byl v pořádku.
+- Před validací cíle volá `POST /store/reload`, pak teprve `update_entity` a čeká na přesnou cílovou verzi.
+- Meziverzi (`current < latest < target`) už neinstaluje — dřív by pending marker čekal na final a po 15 min timeoutnul.
+- Zachováno řízení 0.1.232 (ventil 100 % čeká, pump-off close, latch 48 °C).
+- **Nenasazovat bez schválení.** Pro jednotky ještě na 0.1.229: jednou v HA Obchod → Zkontrolovat aktualizace, pak portál (nebo počkat na claim 0.1.233 po store refresh).
+
 ## 0.1.232 – F47 ventil na 100 % čeká (není chyba) (00013)
 
 - **Spec (Fanda):** 100 % bez dosažení cíle není porucha — nezavírat, nekalibrovat, nevypínat `_5`. Po překročení cíle pomalu ubírat do pásma cíl−2…cíl.

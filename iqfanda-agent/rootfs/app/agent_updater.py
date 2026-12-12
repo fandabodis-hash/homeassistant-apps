@@ -22,6 +22,15 @@ HOME_ASSISTANT_API_BASE_URL = (
     .rstrip("/")
 )
 
+SUPERVISOR_API_BASE_URL = (
+    os.getenv(
+        "IQF_SUPERVISOR_API_BASE_URL",
+        "http://supervisor",
+    )
+    .strip()
+    .rstrip("/")
+)
+
 VERSION_PATH = Path(
     os.getenv(
         "IQF_VERSION_PATH",
@@ -105,12 +114,14 @@ def _supervisor_token() -> str:
     return token
 
 
-def home_assistant_request(
+def _http_json_request(
     *,
+    base_url: str,
     method: str,
     path: str,
     payload: dict[str, Any] | None = None,
     timeout: int = DEFAULT_TIMEOUT_SECONDS,
+    api_label: str,
 ) -> Any:
     data = None
 
@@ -135,8 +146,7 @@ def home_assistant_request(
         ] = "application/json"
 
     http_request = request.Request(
-        HOME_ASSISTANT_API_BASE_URL
-        + path,
+        base_url + path,
         data=data,
         method=method,
         headers=headers,
@@ -156,7 +166,7 @@ def home_assistant_request(
         )
 
         raise AgentUpdateError(
-            "Home Assistant Core API "
+            f"{api_label} "
             f"vratilo HTTP {exc.code}: "
             f"{body}"
         ) from exc
@@ -167,7 +177,7 @@ def home_assistant_request(
         OSError,
     ) as exc:
         raise AgentUpdateTransportError(
-            "Home Assistant Core API "
+            f"{api_label} "
             f"transport selhal: {exc}"
         ) from exc
 
@@ -184,9 +194,80 @@ def home_assistant_request(
         json.JSONDecodeError,
     ) as exc:
         raise AgentUpdateError(
-            "Home Assistant Core API "
+            f"{api_label} "
             "vratilo neplatny JSON."
         ) from exc
+
+
+def home_assistant_request(
+    *,
+    method: str,
+    path: str,
+    payload: dict[str, Any] | None = None,
+    timeout: int = DEFAULT_TIMEOUT_SECONDS,
+) -> Any:
+    return _http_json_request(
+        base_url=HOME_ASSISTANT_API_BASE_URL,
+        method=method,
+        path=path,
+        payload=payload,
+        timeout=timeout,
+        api_label="Home Assistant Core API",
+    )
+
+
+def supervisor_request(
+    *,
+    method: str,
+    path: str,
+    payload: dict[str, Any] | None = None,
+    timeout: int = DEFAULT_TIMEOUT_SECONDS,
+) -> Any:
+    return _http_json_request(
+        base_url=SUPERVISOR_API_BASE_URL,
+        method=method,
+        path=path,
+        payload=payload,
+        timeout=timeout,
+        api_label="Home Assistant Supervisor API",
+    )
+
+
+def reload_addon_store() -> str | None:
+    """Force Supervisor to re-read git addon repositories.
+
+    Core ``update_entity`` alone often keeps a stale ``latest_version``.
+    Without ``POST /store/reload``, portal OTA to a just-published tip
+    fails with ``nevidi verzi <target>`` while GitHub already has it.
+    Soft-fail: return an error string and let the caller keep waiting.
+    """
+
+    try:
+        response = supervisor_request(
+            method="POST",
+            path="/store/reload",
+            payload=None,
+            timeout=120,
+        )
+    except AgentUpdateTransportError as exc:
+        return str(exc)
+    except AgentUpdateError as exc:
+        return str(exc)
+
+    if response is None:
+        return None
+
+    if (
+        isinstance(response, dict)
+        and str(response.get("result") or "").lower()
+        not in {"", "ok"}
+    ):
+        return (
+            "Supervisor store reload "
+            f"vratil: {response!r}"
+        )
+
+    return None
 
 
 def _get_update_states() -> list[dict[str, Any]]:
@@ -480,23 +561,14 @@ def wait_for_update_entity(
         #
         # current == latest znamena,
         # ze Core jeste stale vidi
-        # predchozi metadata.
+        # predchozi metadata — cekame dal
+        # po store/reload.
         #
-
-        if _phase28_r145_is_forward_intermediate_latest(
-            current_version=current_version,
-            latest_version=latest,
-            target_version=target_version,
-        ):
-            candidate["requested_target_version"] = target_version
-            candidate["target_version"] = latest
-            candidate["effective_target_version"] = latest
-            candidate["final_target_version"] = target_version
-            candidate["staged_update"] = True
-            candidate["staged_reason"] = (
-                "ha_update_entity_reports_intermediate_latest"
-            )
-            return candidate
+        # Meziverze (current < latest < target)
+        # NEinstalujeme: pending marker by
+        # cekal na final target a po 15 min
+        # timeoutnul i kdyz mezikrok uspel.
+        #
 
         if (
             latest
@@ -505,6 +577,11 @@ def wait_for_update_entity(
                 current_version,
                 target_version,
             }
+            and not _phase28_r145_is_forward_intermediate_latest(
+                current_version=current_version,
+                latest_version=latest,
+                target_version=target_version,
+            )
         ):
             raise AgentUpdateError(
                 "Cilova verze jiz neni "
@@ -521,8 +598,19 @@ def wait_for_update_entity(
 
             if refresh_error:
                 detail += (
-                    " Refresh transport: "
+                    " Refresh/store: "
                     + refresh_error
+                )
+
+            if _phase28_r145_is_forward_intermediate_latest(
+                current_version=current_version,
+                latest_version=last_latest,
+                target_version=target_version,
+            ):
+                detail += (
+                    " HA stale hlasi meziverzi; "
+                    "po store/reload opakujte az "
+                    f"uvidi {target_version}."
                 )
 
             raise AgentUpdateError(
@@ -579,23 +667,36 @@ def validate_update_target(
     )
 
     #
-    # Zadne prime /store/reload.
+    # Nejdrive Supervisor store/reload
+    # (git pull addon repo), pak Core
+    # update_entity. Samotny update_entity
+    # casto necha stale latest_version.
     #
-    # Core si pri update_entity
-    # sam synchronizuje Hassio
-    # add-on coordinator.
-    #
+    store_reload_error = reload_addon_store()
+
     refresh_error = (
         refresh_update_entity_metadata(
             entity_id=entity_id
         )
     )
 
+    combined_refresh_error = None
+    notes = [
+        note
+        for note in (
+            store_reload_error,
+            refresh_error,
+        )
+        if note
+    ]
+    if notes:
+        combined_refresh_error = " | ".join(notes)
+
     entity = wait_for_update_entity(
         entity_id=entity_id,
         current_version=current,
         target_version=target,
-        refresh_error=refresh_error,
+        refresh_error=combined_refresh_error,
     )
 
     supported_features = (
