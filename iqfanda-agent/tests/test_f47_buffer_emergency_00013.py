@@ -1,9 +1,9 @@
-"""0.1.227 AKU emergency and valve ceiling.
+"""0.1.229 AKU emergency and floor overheat.
 
-With a known valve target, floor ON (house, fireplace dump, emergency)
-stops above that target. Deadband is 0.5 °C. Without a valve the old
-45 °C fireplace dump stays. Emergency does not raise the valve target
-toward 45 °C. Hard cap remains 45 °C.
+House demand and the fireplace dump keep _5 on so the mixer can hold
+its target. They stop at 48 °C (mixer hard limit), not at 45 °C.
+Emergency may add ON only at or under the valve target and returns at
+target−0.5 °C. Emergency does not raise the valve target.
 
 Replay uses 00013 entities: buffer sensor.sonoff_snzb_02ld, floor/supply
 sensor.owon_ths317_et_4, fireplace sensor.sonoff_snzb_02ld_3, pumps _5/_6.
@@ -103,15 +103,16 @@ class BufferEmergencyDecision(unittest.TestCase):
         self.assertTrue(released["supply_allows_emergency"])
         self.assertTrue(released["floor_pump"])
 
-    def test_fireplace_dump_above_valve_target_turns_floor_off(self):
-        """00013: supply 43 °C must not keep _5 on above a 42 °C valve target."""
+    def test_fireplace_dump_above_valve_target_keeps_floor_on(self):
+        """Supply 43 °C above a 42 °C target still runs _5 so the valve can mix."""
         d = decide(buffer_c=70.0, fire_c=44.8, floor_c=43.0, valve_target_c=42, previous_fire_on=True)
         self.assertTrue(d["fire_pump"])
         self.assertTrue(d["fire_demand"])
         self.assertEqual(d["valve_target_c"], 42)
         self.assertTrue(d["valve_ceiling"])
-        self.assertFalse(d["floor_pump"])
-        self.assertEqual(d["floor_reason"], "floor_above_valve_target")
+        self.assertFalse(d["supply_allows_emergency"])
+        self.assertTrue(d["floor_pump"])
+        self.assertEqual(d["floor_reason"], "floor_demand")
 
     def test_fireplace_dump_at_or_below_valve_target_stays_on(self):
         d = decide(buffer_c=70.0, fire_c=44.8, floor_c=41.0, valve_target_c=42, previous_fire_on=True)
@@ -128,10 +129,11 @@ class BufferEmergencyDecision(unittest.TestCase):
         self.assertTrue(d["floor_pump"])
         self.assertEqual(d["floor_reason"], "floor_demand")
 
-    def test_house_demand_also_stops_above_valve_target(self):
+    def test_house_demand_stays_on_above_valve_target(self):
         hot_supply = decide(room_c=19.0, floor_c=43.0, valve_target_c=42, previous_house_demand=True)
         self.assertTrue(hot_supply["house_demand"])
-        self.assertFalse(hot_supply["floor_pump"])
+        self.assertTrue(hot_supply["floor_pump"])
+        self.assertEqual(hot_supply["floor_reason"], "floor_demand")
         cool_supply = decide(room_c=19.0, floor_c=41.0, valve_target_c=42, previous_house_demand=True)
         self.assertTrue(cool_supply["floor_pump"])
 
@@ -150,39 +152,58 @@ class BufferEmergencyDecision(unittest.TestCase):
         )
         self.assertTrue(d["floor_pump"])
         self.assertEqual(d["floor_reason"], "buffer_emergency_dump")
-        capped = decide(
+        at_old_cap = decide(
             buffer_c=88.0, floor_c=45.0, room_c=22.0,
+            valve_present=False, valve_target_c=None,
+        )
+        self.assertTrue(at_old_cap["floor_pump"])
+        self.assertEqual(at_old_cap["floor_reason"], "buffer_emergency_dump")
+        capped = decide(
+            buffer_c=88.0, floor_c=48.0, room_c=22.0,
             valve_present=False, valve_target_c=None,
         )
         self.assertFalse(capped["floor_pump"])
         self.assertEqual(capped["floor_reason"], "floor_hot_limit")
 
-    def test_supply_noise_around_target_does_not_chatter(self):
-        """Edges only when crossing the target and the 0.5 °C return band.
+    def test_supply_noise_around_target_does_not_chatter_emergency(self):
+        """Emergency add still returns only at target−0.5. House/fire do not.
 
-        The mixer is not commanded here. Its own loop closes once when the
-        pump stays off and then holds, so these edges are not a 12 s pulse.
+        Fireplace dump across the same samples stays ON: the valve mixes,
+        the pump does not drop out and make the mixer wait closed.
         """
         samples = [43.0, 42.2, 41.8, 41.5, 41.7, 42.0, 42.1]
         previous = True
         pumps = []
         for supply in samples:
             d = decide(
-                buffer_c=70.0, fire_c=44.8, floor_c=supply, valve_target_c=42,
-                previous_fire_on=True, previous_supply_allows=previous,
+                buffer_c=88.0, fire_c=30.0, floor_c=supply, valve_target_c=42,
+                room_c=22.0, previous_supply_allows=previous,
             )
             self.assertEqual(d["valve_target_c"], 42)
+            self.assertFalse(d["house_demand"])
+            self.assertFalse(d["fire_demand"])
             pumps.append(d["floor_pump"])
             previous = d["supply_allows_emergency"]
         self.assertEqual(pumps, [False, False, False, True, True, True, False])
         edges = sum(1 for a, b in zip(pumps, pumps[1:]) if a != b)
         self.assertEqual(edges, 2)
+        dump = []
+        for supply in samples:
+            d = decide(
+                buffer_c=70.0, fire_c=44.8, floor_c=supply, valve_target_c=42,
+                previous_fire_on=True,
+            )
+            dump.append(d["floor_pump"])
+        self.assertEqual(dump, [True] * len(samples))
 
-    def test_floor_45_still_blocks_fire_dump_and_emergency(self):
-        d = decide(buffer_c=90.0, fire_c=50.0, floor_c=45.0, previous_fire_on=True)
+    def test_floor_48_blocks_fire_dump_and_emergency(self):
+        d = decide(buffer_c=90.0, fire_c=50.0, floor_c=48.0, previous_fire_on=True)
         self.assertTrue(d["floor_hot_limit"])
         self.assertFalse(d["floor_pump"])
         self.assertTrue(d["fire_pump"])
+        legal = decide(buffer_c=90.0, fire_c=50.0, floor_c=45.0, previous_fire_on=True)
+        self.assertFalse(legal["floor_hot_limit"])
+        self.assertTrue(legal["floor_pump"])
 
     def test_missing_floor_sensor_emergency_does_not_force_on(self):
         d = decide(buffer_c=90.0, floor_c=None, floor_ok=False)
@@ -242,18 +263,23 @@ class BufferEmergencyCycle(unittest.TestCase):
         self.assertFalse(report["decision"]["fire_pump"])
         self.assertTrue(all(entity in (p.FLOOR_PUMP, p.FIRE_PUMP) for entity, _on in rig.writes))
 
-    def test_replay_supply_above_valve_target_releases_floor(self):
-        """Hot fireplace, supply 43 °C, valve target 42 °C → _5 off, _6 on."""
-        rig = Rig(room=22.0, fire=44.8, floor=43.0)
-        rig.values[p.BUFFER_SENSOR] = 30.0
-        rig.states[p.FLOOR_PUMP] = "on"
+    def test_replay_portal_room_22_target_23_supply_45_9(self):
+        """Portal: room 22 / target 23 / h 0.2, fire 44 on, valve 45, AKU and supply 45.9.
+
+        _5 was off and the mixer showed closed_waiting_pump. House demand
+        is already ON (22 <= 22.8). The valve ceiling must not hold _5 off.
+        """
+        rig = Rig(room=22.0, fire=44.0, floor=45.9)
+        rig.values[p.BUFFER_SENSOR] = 45.9
+        rig.states[p.FLOOR_PUMP] = "off"
+        rig.states[p.FIRE_PUMP] = "on"
         payload = {
             "serial": p.SERIAL,
             "mode": "local_r87_program_sync",
             "heating_allowed": True,
-            "house": house_cfg(),
-            "fireplace": fire_cfg(on_c=43.0, off_c=38.0),
-            "buffer_emergency": emergency_block(target=42),
+            "house": house_cfg(constant_target_c=23.0, hysteresis_c=0.2),
+            "fireplace": fire_cfg(on_c=44.0, off_c=39.0),
+            "buffer_emergency": emergency_block(target=45),
         }
         p.update_program(
             identity={"device_uuid": p.UUID},
@@ -264,17 +290,22 @@ class BufferEmergencyCycle(unittest.TestCase):
             identity={"device_uuid": p.UUID},
             read=rig.read, registry=rig.registry, devices=rig.devices, switch=rig.switch,
         )
-        self.assertIn((p.FLOOR_PUMP, False), rig.writes)
-        self.assertIn((p.FIRE_PUMP, True), rig.writes)
-        self.assertEqual(report["decision"]["floor_reason"], "floor_above_valve_target")
-        self.assertEqual(report["decision"]["valve_target_c"], 42)
+        self.assertIn((p.FLOOR_PUMP, True), rig.writes)
+        self.assertNotIn((p.FIRE_PUMP, False), rig.writes)
+        self.assertTrue(report["decision"]["house_demand"])
+        self.assertEqual(report["decision"]["house_reason"], "house_demand")
+        self.assertTrue(report["decision"]["fire_pump"])
+        self.assertTrue(report["decision"]["floor_pump"])
+        self.assertEqual(report["decision"]["floor_reason"], "floor_demand")
+        self.assertEqual(report["decision"]["valve_target_c"], 45)
+        self.assertFalse(report["decision"]["supply_allows_emergency"])
         rig.writes.clear()
         again = p.cycle(
             identity={"device_uuid": p.UUID},
             read=rig.read, registry=rig.registry, devices=rig.devices, switch=rig.switch,
         )
         self.assertEqual(rig.writes, [])
-        self.assertFalse(again["decision"]["floor_pump"])
+        self.assertTrue(again["decision"]["floor_pump"])
         self.assertTrue(again["decision"]["fire_pump"])
 
 
