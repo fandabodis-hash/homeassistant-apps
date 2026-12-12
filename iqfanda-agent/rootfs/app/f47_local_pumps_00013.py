@@ -12,6 +12,10 @@
   (Cloud often queues program without a prior enable after Agent install).
 - 0.1.225: hardware preflight accepts IEEE-anchored bind when HA device_reg_id
   for _5/_6 drifts from the pinned REGISTRY (diagnose 08:21–08:26 UTC).
+- 0.1.226: _5/_6 may live on a second SONOFF MINI-ZB2GS. The mixer node
+  (IEEE 08:fd:52:ff:fe:07:87:d9, spinac_3/_4) still matches the pinned
+  REGISTRY while it regulates, so 0.1.225 still raises pump_registry_drift
+  for the pump pair (diagnose 16:11 UTC).
 """
 from __future__ import annotations
 
@@ -255,57 +259,93 @@ def _sensor(read, entity: str):
     return float(value), round(age, 1)
 
 
+def _sonoff_mini(device: dict) -> bool:
+    """True for a ZHA node that is the 00013 dual-relay SONOFF."""
+    if not isinstance(device, dict):
+        return False
+    sig = device.get("signature") or {}
+    if not isinstance(sig, dict):
+        return False
+    model = str(sig.get("model") or device.get("model") or "")
+    manufacturer = str(
+        sig.get("manufacturer") or device.get("manufacturer") or ""
+    ).upper()
+    return model == "MINI-ZB2GS" and manufacturer == "SONOFF"
+
+
+def _zha_entity_ids(device: dict) -> set[str]:
+    """HA entity_ids from a raw `zha/devices` row (HA 2025.12 list of dicts)."""
+    raw = device.get("entities") or []
+    if isinstance(raw, dict):
+        raw = list(raw.values())
+    found: set[str] = set()
+    if not isinstance(raw, list):
+        return found
+    for item in raw:
+        if isinstance(item, str) and item.strip():
+            found.add(item.strip())
+        elif isinstance(item, dict):
+            eid = item.get("entity_id") or item.get("entityId")
+            if isinstance(eid, str) and eid.strip():
+                found.add(eid.strip())
+    return found
+
+
 def _confirm_hardware(registry, devices) -> None:
-    """Prove _5/_6 still belong to the 00013 SONOFF MINI-ZB2GS.
+    """Prove _5 and _6 are the two channels of one SONOFF MINI-ZB2GS.
 
-    `REGISTRY` is the historical HA device_registry id
-    (`ac89cb802d360fa4d08b89ea31673f76`). HA may refresh that id after
-    restore/rebuild while Zigbee IEEE `08:fd:52:ff:fe:07:87:d9` stays
-    stable — a hard equality check then raises `pump_registry_drift` and
-    blocks enable/program arm (diagnose 2026-12-12 08:21–08:26 UTC) even
-    though entity_ids `spinac_5`/`spinac_6` are still the dual endpoints
-    of the same physical relay.
+    00013 has more than one MINI-ZB2GS. The mixer (spinac_3 / spinac_4)
+    stays on IEEE `08:fd:52:ff:fe:07:87:d9` and the pinned REGISTRY — its
+    regulate cycle still passes `servo_registry_drift` while it is opening.
+    Floor/fireplace pumps are the next pair (spinac_5 / spinac_6) on their
+    own HA device. 0.1.225 only accepted the mixer node, so the same
+    `pump_registry_drift` remains on 0.1.225 (diagnose 2026-12-12 16:11 UTC).
 
-    Accept, without user remapping:
-    1. both entity device_ids equal the pinned REGISTRY, or
-    2. both equal the live ZHA `device_reg_id` for the unique IEEE, or
-    3. ZHA inventory lists both pump entity_ids on that unique IEEE device
-       (covers incomplete `device_id()` template results after rebuild).
-    Split device_ids (left != right) always reject.
+    Accept, without remapping:
+    1. both `device_id()` values equal one SONOFF MINI-ZB2GS `device_reg_id`, or
+    2. that node's raw ZHA `entities` list both pump entity_ids
+       (HA `zha/devices` shape: `{entity_id, name}`), or
+    3. both still equal the historical pin and the pinned IEEE node is that SONOFF
+       (0.1.224 install, no `device_reg_id` / entities in the payload).
+    Split device_ids (left != right, both set) still reject.
     """
-    matches = [
-        d for d in devices()
-        if isinstance(d, dict) and str(d.get("ieee") or "").lower() == IEEE
+    catalog = [d for d in devices() if isinstance(d, dict)]
+    ieee_matches = [
+        d for d in catalog if str(d.get("ieee") or "").lower() == IEEE
     ]
-    require(len(matches) == 1, "pump_ieee_not_unique")
-    d = matches[0]
-    sig = d.get("signature") or {}
-    require(isinstance(sig, dict), "pump_signature_missing")
-    require(
-        str(sig.get("model") or d.get("model") or "") == "MINI-ZB2GS"
-        and str(sig.get("manufacturer") or d.get("manufacturer") or "").upper()
-        == "SONOFF",
-        "pump_device_not_sonoff",
-    )
-    live_reg = str(d.get("device_reg_id") or "").strip() or None
-    allowed = {REGISTRY}
-    if live_reg:
-        allowed.add(live_reg)
+    require(len(ieee_matches) <= 1, "pump_ieee_not_unique")
+    if len(ieee_matches) == 1:
+        require(isinstance(ieee_matches[0].get("signature") or {}, dict), "pump_signature_missing")
     left = registry(FLOOR_PUMP)
     right = registry(FIRE_PUMP)
-    if left and right and left == right and left in allowed:
-        return
     if left and right and left != right:
         raise LocalSafetyStop("pump_registry_drift")
-    entity_ids = {
-        str(item.get("entity_id") or "").strip()
-        for item in (d.get("entities") or [])
-        if isinstance(item, dict)
-    }
-    require(
-        FLOOR_PUMP in entity_ids and FIRE_PUMP in entity_ids,
-        "pump_registry_drift",
+    owners = []
+    seen = set()
+    for device in catalog:
+        if not _sonoff_mini(device):
+            continue
+        reg = str(device.get("device_reg_id") or "").strip()
+        ents = _zha_entity_ids(device)
+        owns_entities = FLOOR_PUMP in ents and FIRE_PUMP in ents
+        owns_reg = bool(left and right and reg and left == reg)
+        if not (owns_entities or owns_reg):
+            continue
+        key = str(device.get("ieee") or reg or id(device)).lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        owners.append(device)
+    if len(owners) == 1:
+        return
+    if len(owners) > 1:
+        raise LocalSafetyStop("pump_ieee_not_unique")
+    pinned_ok = (
+        left and right and left == right == REGISTRY
+        and len(ieee_matches) == 1
+        and _sonoff_mini(ieee_matches[0])
     )
+    require(pinned_ok, "pump_registry_drift")
 
 
 def active_house_target(house: dict, now_local: datetime | None = None):

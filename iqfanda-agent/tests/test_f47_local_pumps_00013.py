@@ -940,5 +940,255 @@ class RegistryDrift225(unittest.TestCase):
         self.assertNotIn((p.FIRE_PUMP, True), rig.writes)
 
 
+def _confirm_hardware_0_1_225(registry, devices) -> None:
+    """0.1.225 predicate, copied so the 16:11 layout is shown to still drift."""
+    matches = [
+        d for d in devices()
+        if isinstance(d, dict) and str(d.get("ieee") or "").lower() == p.IEEE
+    ]
+    p.require(len(matches) == 1, "pump_ieee_not_unique")
+    device = matches[0]
+    sig = device.get("signature") or {}
+    p.require(isinstance(sig, dict), "pump_signature_missing")
+    p.require(
+        str(sig.get("model") or device.get("model") or "") == "MINI-ZB2GS"
+        and str(sig.get("manufacturer") or device.get("manufacturer") or "").upper()
+        == "SONOFF",
+        "pump_device_not_sonoff",
+    )
+    live_reg = str(device.get("device_reg_id") or "").strip() or None
+    allowed = {p.REGISTRY}
+    if live_reg:
+        allowed.add(live_reg)
+    left = registry(p.FLOOR_PUMP)
+    right = registry(p.FIRE_PUMP)
+    if left and right and left == right and left in allowed:
+        return
+    if left and right and left != right:
+        raise p.LocalSafetyStop("pump_registry_drift")
+    entity_ids = {
+        str(item.get("entity_id") or "").strip()
+        for item in (device.get("entities") or [])
+        if isinstance(item, dict)
+    }
+    p.require(
+        p.FLOOR_PUMP in entity_ids and p.FIRE_PUMP in entity_ids,
+        "pump_registry_drift",
+    )
+
+
+def _ha_zha_node(*, ieee, device_reg_id, entity_ids, name):
+    """Raw HA 2025.12 `zha/devices` row (helpers.ZHADeviceProxy.zha_device_info)."""
+    return {
+        "ieee": ieee,
+        "nwk": 6699,
+        "manufacturer": "SONOFF",
+        "model": "MINI-ZB2GS",
+        "name": name,
+        "quirk_applied": True,
+        "manufacturer_code": 4742,
+        "power_source": "Mains",
+        "lqi": 180,
+        "rssi": -48,
+        "last_seen": "2026-12-12T16:35:35",
+        "available": True,
+        "device_type": "Router",
+        "active_coordinator": False,
+        "signature": {
+            "manufacturer": "SONOFF",
+            "model": "MINI-ZB2GS",
+            "endpoints": {
+                "1": {
+                    "profile_id": 260,
+                    "device_type": "0x0100",
+                    "input_clusters": [0, 3, 4, 5, 6],
+                    "output_clusters": [],
+                },
+                "2": {
+                    "profile_id": 260,
+                    "device_type": "0x0100",
+                    "input_clusters": [0, 3, 4, 5, 6],
+                    "output_clusters": [],
+                },
+            },
+        },
+        "entities": [
+            {"entity_id": entity_id, "name": name} for entity_id in entity_ids
+        ],
+        "neighbors": [],
+        "routes": [],
+        "endpoint_names": [{"name": "ON_OFF_LIGHT"}, {"name": "ON_OFF_LIGHT"}],
+        "user_given_name": None,
+        "device_reg_id": device_reg_id,
+        "area_id": None,
+    }
+
+
+class PumpModuleNotMixerIeee226(unittest.TestCase):
+    """16:11 UTC on Agent 0.1.225: pumps are not the mixer SONOFF.
+
+    Diagnose 16:35 Prague-day: software 0.1.225, mixer still opening, so
+    device_id(spinac_3)==device_id(spinac_4)==pinned REGISTRY. Enable and
+    program created together at 16:11:01 UTC (Cloud queue_local_r87_program,
+    fireplace 43/38) failed pump_registry_drift. 0.1.225 only searched IEEE
+    08:fd:52:ff:fe:07:87:d9, whose entities are spinac_3/_4.
+    """
+
+    # Stand-in. The cloud diagnose does not print the pump node's IEEE.
+    # Bind is by entity_id + device_reg_id, not by this address.
+    PUMP_IEEE = "28:6d:97:ff:fe:11:22:33"
+    PUMP_REG = "c0ffee01c0ffee01c0ffee01c0ffee01"
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        root = Path(self.tmp.name)
+        for path_name, attr in (
+            (root / "cfg.json", "CONFIG_PATH"),
+            (root / "status.json", "STATUS_PATH"),
+            (root / "state.json", "STATE_PATH"),
+        ):
+            patcher = patch.object(p, attr, path_name)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.house = house_cfg(constant_target_c=21.5, hysteresis_c=0.2)
+        self.fire = fire_cfg(43.0, 38.0)
+
+    def catalog(self):
+        mixer = _ha_zha_node(
+            ieee=p.IEEE,
+            device_reg_id=p.REGISTRY,
+            entity_ids=(
+                "switch.sonoff_mini_zb2gs_spinac_3",
+                "switch.sonoff_mini_zb2gs_spinac_4",
+            ),
+            name="SONOFF MINI-ZB2GS",
+        )
+        pumps = _ha_zha_node(
+            ieee=self.PUMP_IEEE,
+            device_reg_id=self.PUMP_REG,
+            entity_ids=(p.FLOOR_PUMP, p.FIRE_PUMP),
+            name="SONOFF MINI-ZB2GS",
+        )
+        return [mixer, pumps]
+
+    def registry(self, entity):
+        if entity in ("switch.sonoff_mini_zb2gs_spinac_3",
+                      "switch.sonoff_mini_zb2gs_spinac_4"):
+            return p.REGISTRY
+        if entity in (p.FLOOR_PUMP, p.FIRE_PUMP):
+            return self.PUMP_REG
+        return None
+
+    def enable_payload(self):
+        return {
+            "serial": p.SERIAL,
+            "mode": "local_r87_ha_only_v1",
+            "handoff": "vps_r87_stopped",
+            "heating_allowed": True,
+            "house": self.house,
+            "fireplace": self.fire,
+        }
+
+    def program_payload(self):
+        return {
+            "serial": p.SERIAL,
+            "mode": "local_r87_program_sync",
+            "heating_allowed": True,
+            "house": self.house,
+            "fireplace": self.fire,
+        }
+
+    def test_0_1_225_still_raises_on_second_sonoff(self):
+        with self.assertRaises(p.LocalSafetyStop) as ctx:
+            _confirm_hardware_0_1_225(self.registry, self.catalog)
+        self.assertEqual(str(ctx.exception), "pump_registry_drift")
+
+    def test_0_1_226_confirm_accepts_pump_module(self):
+        p._confirm_hardware(self.registry, self.catalog)
+
+    def test_16_11_enable_program_then_fireplace_on(self):
+        """Replay 16:11 payload + 17:35 telemetry through enable, program, cycle.
+
+        Room 21.7 / target 21.5 / h 0.2 → house satisfied.
+        Water 44.8 ≥ on 43 → fireplace pump _6 ON.
+        Floor _5 stays ON: fire heat-dump OR, floor 30 °C < 45 °C.
+        """
+        rig = Rig(room=21.7, fire=44.8, floor=30.0, age=12)
+        rig.states[p.FLOOR_PUMP] = "on"
+        rig.states[p.FIRE_PUMP] = "off"
+        armed = p.enable(
+            identity={"device_uuid": p.UUID},
+            payload=self.enable_payload(),
+            read=rig.read, registry=self.registry, devices=self.catalog,
+        )
+        self.assertEqual(armed["status"], "armed")
+        self.assertFalse(armed["actuation"])
+        self.assertEqual(rig.writes, [])
+        saved = p.update_program(
+            identity={"device_uuid": p.UUID},
+            payload=self.program_payload(),
+            read=rig.read, registry=self.registry, devices=self.catalog,
+        )
+        self.assertEqual(saved["action"], "local_program_saved")
+        self.assertEqual(saved["fireplace"], {"on_c": 43.0, "off_c": 38.0})
+        report = p.cycle(
+            identity={"device_uuid": p.UUID},
+            read=rig.read, registry=self.registry, devices=self.catalog,
+            switch=rig.switch,
+        )
+        decision = report["decision"]
+        self.assertFalse(decision["house_demand"])
+        self.assertEqual(decision["house_reason"], "house_satisfied")
+        self.assertEqual(decision["room_c"], 21.7)
+        self.assertEqual(decision["target_c"], 21.5)
+        self.assertTrue(decision["fire_demand"])
+        self.assertTrue(decision["fire_pump"])
+        self.assertEqual(decision["fire_reason"], "fire_on_threshold")
+        self.assertEqual(decision["fire_c"], 44.8)
+        self.assertTrue(decision["floor_pump"])
+        self.assertEqual(decision["floor_reason"], "floor_demand")
+        self.assertIn((p.FIRE_PUMP, True), rig.writes)
+        self.assertNotIn((p.FLOOR_PUMP, False), rig.writes)
+        self.assertEqual(rig.states[p.FIRE_PUMP], "on")
+        self.assertEqual(rig.states[p.FLOOR_PUMP], "on")
+
+    def test_program_auto_arms_when_device_id_template_is_empty(self):
+        """device_id() missing: ZHA entities on the pump node are enough."""
+        def registry(_entity):
+            return None
+
+        rig = Rig(room=21.7, fire=44.8, floor=30.0)
+        rig.states[p.FLOOR_PUMP] = "on"
+        rig.states[p.FIRE_PUMP] = "off"
+        result = p.update_program(
+            identity={"device_uuid": p.UUID},
+            payload=self.program_payload(),
+            read=rig.read, registry=registry, devices=self.catalog,
+        )
+        self.assertTrue(result["auto_armed"])
+        self.assertTrue(p.is_armed({"device_uuid": p.UUID}))
+
+    def test_wrong_model_on_pump_node_still_drifts(self):
+        nodes = self.catalog()
+        nodes[1]["model"] = "ZBMINIR2"
+        nodes[1]["signature"]["model"] = "ZBMINIR2"
+        with self.assertRaises(p.LocalSafetyStop) as ctx:
+            p._confirm_hardware(self.registry, lambda: nodes)
+        self.assertEqual(str(ctx.exception), "pump_registry_drift")
+
+    def test_two_sonoffs_listing_both_pumps_not_unique(self):
+        extra = _ha_zha_node(
+            ieee="aa:bb:cc:dd:ee:ff:00:11",
+            device_reg_id="dddddddddddddddddddddddddddddddd",
+            entity_ids=(p.FLOOR_PUMP, p.FIRE_PUMP),
+            name="SONOFF MINI-ZB2GS",
+        )
+        nodes = self.catalog() + [extra]
+        with self.assertRaises(p.LocalSafetyStop) as ctx:
+            p._confirm_hardware(self.registry, lambda: nodes)
+        self.assertEqual(str(ctx.exception), "pump_ieee_not_unique")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,5 +1,13 @@
 # TNG IQ FANDA Agent – poznámky k vydání
 
+## 0.1.226 – F47 R87 čerpadla na vlastním SONOFF (00013)
+
+- **Příčina po 0.1.225:** preflight hledal jen IEEE směšovače `08:fd:52:ff:fe:07:87:d9`. Ten uzel pořád sedí na pinu `REGISTRY` (směšovač v 16:35 reguluje, `spinac_3`/`_4`). Podlaha `_5` a krb `_6` jsou druhý MINI-ZB2GS, takže 0.1.225 na tom zapojení dál vyhodí `pump_registry_drift` (příkazy 16:11 UTC).
+- Bind: obě entity na `device_reg_id` jednoho SONOFF MINI-ZB2GS, nebo je má jeho ZHA `entities`. Pin IEEE zůstává jako záloha. Split device_id dál reject.
+- Obraz: `Dockerfile` dělá `COPY rootfs /`, takže hlášená VERSION a `f47_local_pumps_00013.py` jedou spolu. 0.1.225 v jednotce tenhle kód opravdu měla.
+- Replay 16:11: room 21.7 / 21.5±0.2, voda 44.8, on 43 / off 38, `_6` off → po armu `_6` ON. `_5` zůstane ON, dokud krb odvádí teplo (ne kvůli místnosti).
+- **Nenasazovat bez schválení.**
+
 ## 0.1.225 – F47 R87 pump_registry_drift IEEE bind (00013)
 
 - **Příčina:** `_confirm_hardware` vyžadovalo `device_id(_5)` i `device_id(_6)` == pin `REGISTRY=ac89cb80…`. Po obnovení HA device_registry id Cloud #91 enable/program padaly na `pump_registry_drift` (08:21–08:26 UTC), R87 nearmed, `_5` stuck ON.
