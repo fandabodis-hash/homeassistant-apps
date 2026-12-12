@@ -20,4 +20,8 @@ Hystereze to není. Zapnutí domu je při `≤ cíl − h`, tedy `≤ 22,8 °C`.
 
 Místnost 22 / cíl 23 / h 0,2, krb 44 (zapnout 44), přívod 45,0 a 45,9, cíl ventilu 45, strop už jednou sražený: `_5` ON, `_6` ON. Přívod 48 °C: `_5` OFF, `_6` ON.
 
+## Vůči 0.1.228
+
+Rebase na main `42eb6fe`. Zákon ventilu nad 45 °C jen zavírá. Čerpadlo zůstává zapnuté do 48 °C, aby to zavření proběhlo.
+
 **Nenasazovat bez schválení.**
