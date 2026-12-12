@@ -1,5 +1,12 @@
 # TNG IQ FANDA Agent – poznámky k vydání
 
+## 0.1.222 – F47 mixer lock auto-calibrate recovery (00013)
+
+- Jakýkoli `status=locked` → krátký settle → prove both-OFF → fronta CLOSE kalibrace → obnovení řízení dle programu/setpointu.
+- Limit **10** pokusů, exponenciální backoff/cooldown (20–300 s). Po vyčerpání: fail-safe alarm, **bez** vypnutí čerpadel/vytápění (R87 nedotčen), bez dalšího motor ON.
+- Replay: off_command_failed → calibrate; stuck ON → exhausted po 10; úspěšná cal resetuje počítadlo. 94 mixer/valve testů OK.
+- **Nenasazovat bez schválení.**
+
 ## 0.1.221 – F47 mixing unlock off_command_failed (00013)
 
 - `_force_both_off`: když jsou obě relé **prokazatelně OFF**, přechodná výjimka HA/Zigbee `turn_off` už nezpůsobí sticky `off_command_failed` (typicky po krbu → pump-off close).
