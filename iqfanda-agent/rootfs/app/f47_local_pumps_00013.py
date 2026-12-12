@@ -1,9 +1,11 @@
 """F47 R87 local port: 00013 fireplace/floor pumps on Agent HA only.
 
-1:1 with documented R87/R87R1 decision contract:
+1:1 with documented R87/R87R1 decision contract (+ 0.1.223 thermostat ±h):
 - Floor pump _5: (house_demand OR fire_heat_dump) AND not floor_hot (>=45 C)
+- House demand: ON at target−h, OFF at target+h, hold inside ±h (default h=0.2)
 - Fireplace pump _6: on_c / off_c hysteresis; between limits hold previous
-- Missing floor sensor → no ON/OFF for _5; missing fire sensor → hold _6
+- Missing floor sensor → no ON; proven idle (no house/fire) still OFF
+- Missing fire sensor → hold _6
 - Cycle 12 s. No cloud import in the control loop.
 - When armed, cloud/VPS zigbee_switch_set on _5/_6 is refused by command_worker.
 """
@@ -148,10 +150,14 @@ def is_armed(identity: dict) -> bool:
 
 
 def owns_outputs(identity: dict) -> bool:
-    """Hard ownership: armed OR residual config file for this exact model."""
+    """Cloud zigbee_switch_set on _5/_6 is refused only while locally armed.
+
+    A residual/invalid config file must not block both local and cloud control
+    (stuck relay). run_forever still no-ops until is_armed().
+    """
     if identity.get("device_uuid") != UUID:
         return False
-    return is_armed(identity) or CONFIG_PATH.exists()
+    return is_armed(identity)
 
 
 def _status(**data) -> None:
@@ -290,14 +296,18 @@ def decide_house_demand(
     sensor_ok: bool,
     configured: bool,
 ):
-    """R87 house demand with 0.2 C-class hysteresis (default from house_thermostat_v1)."""
+    """R87 house demand: ON ≤ target−h, OFF ≥ target+h, hold in ±h band.
+
+    Default hysteresis 0.2 °C from house_thermostat_v1 (UI 0.1–1.0 °C).
+    Matches portal floor shadow (±) and user thermostat contract.
+    """
     if not configured:
         return None, "house_not_configured"
     if not sensor_ok or room_c is None or target_c is None:
         return None, "house_sensor_unavailable"
     if room_c <= target_c - hysteresis_c:
         return True, "house_demand"
-    if room_c >= target_c:
+    if room_c >= target_c + hysteresis_c:
         return False, "house_satisfied"
     if previous_demand is None:
         return False, "house_hysteresis_default_off"
@@ -333,12 +343,21 @@ def decide_floor_pump(
     heating_allowed: bool,
     sensor_ok: bool,
 ):
-    """R87 floor: (house OR fire dump) and not hot; missing sensor → no command."""
-    if not sensor_ok or floor_c is None:
-        return None, "floor_sensor_hold", False
-    floor_hot = floor_c >= floor_hot_limit_c
+    """R87 floor: (house OR fire dump) and not hot.
+
+    Missing floor sensor: never command ON (cannot prove floor-hot limit).
+    Proven idle (house+fire both False) still commands OFF — safe stop when
+    room/fire no longer need heat, so a stale floor probe cannot stick _5 ON.
+    """
     house = bool(house_demand) if house_demand is not None else False
     fire = bool(fire_demand) if fire_demand is not None else False
+    if not sensor_ok or floor_c is None:
+        if house_demand is False and fire_demand is False:
+            return False, "floor_idle_without_sensor", False
+        if heating_allowed is False:
+            return False, "floor_heating_blocked", False
+        return None, "floor_sensor_hold", False
+    floor_hot = floor_c >= floor_hot_limit_c
     want = bool(heating_allowed) and (not floor_hot) and (house or fire)
     reason = (
         "floor_hot_limit" if floor_hot

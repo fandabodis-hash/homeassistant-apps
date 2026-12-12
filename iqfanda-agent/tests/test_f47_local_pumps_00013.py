@@ -105,13 +105,48 @@ class R87DecisionParity(unittest.TestCase):
         self.assertFalse(d["fire_pump"])
 
     def test_03_house_hysteresis_holds_previous_on(self):
-        d = self.decide(room_c=20.9, previous_house_demand=True)  # target 21, band
+        # target 21, h 0.2 → band (20.8, 21.2); below target still in ± band
+        d = self.decide(room_c=20.9, previous_house_demand=True)
         self.assertTrue(d["house_demand"])
         self.assertEqual(d["house_reason"], "house_hysteresis_hold")
 
     def test_04_house_hysteresis_holds_previous_off(self):
         d = self.decide(room_c=20.9, previous_house_demand=False)
         self.assertFalse(d["house_demand"])
+
+    def test_04b_house_hysteresis_holds_above_target_until_plus_h(self):
+        # 21.1 is above target but below target+h → keep previous ON
+        d = self.decide(room_c=21.1, previous_house_demand=True)
+        self.assertTrue(d["house_demand"])
+        self.assertEqual(d["house_reason"], "house_hysteresis_hold")
+        self.assertTrue(d["floor_pump"])
+
+    def test_04c_house_satisfied_at_target_plus_hysteresis(self):
+        d = self.decide(room_c=21.2, previous_house_demand=True)
+        self.assertFalse(d["house_demand"])
+        self.assertEqual(d["house_reason"], "house_satisfied")
+        self.assertFalse(d["floor_pump"])
+
+    def test_04d_screenshot_22_2_vs_21_5_floor_off(self):
+        """Live 12.12 portal: indoor 22.2 / target 21.5 / h 0.2 / fire cold → _5 OFF."""
+        d = self.decide(
+            room_c=22.2, fire_c=24.9, floor_c=25.6,
+            house=house_cfg(constant_target_c=21.5, hysteresis_c=0.2),
+            previous_house_demand=True, previous_fire_on=False,
+        )
+        self.assertFalse(d["house_demand"])
+        self.assertFalse(d["fire_demand"])
+        self.assertFalse(d["floor_pump"])
+        self.assertEqual(d["floor_reason"], "floor_idle")
+
+    def test_04e_missing_floor_sensor_still_offs_when_idle(self):
+        d = self.decide(
+            room_c=22.2, fire_c=24.9, floor_c=None, floor_ok=False,
+            house=house_cfg(constant_target_c=21.5),
+            previous_house_demand=False, previous_fire_on=False,
+        )
+        self.assertFalse(d["floor_pump"])
+        self.assertEqual(d["floor_reason"], "floor_idle_without_sensor")
 
     def test_05_fireplace_on_at_threshold_dumps_to_floor(self):
         d = self.decide(room_c=22.0, fire_c=55.0)
