@@ -105,6 +105,13 @@ LOCK_RECOVERY_ALARM_CS = (
     "Regulace zamčená — vyčerpány pokusy o automatickou kalibraci. "
     "Čerpadla a vytápění běží dál. Zkontrolujte Zigbee ventil / Speciální → Kalibrace."
 )
+# A one-cycle pump dropout (48 °C sample, or a Zigbee read that is not "on")
+# must not start the 150 s close-to-zero. That close is for a pump that
+# stays off. Until then the valve holds its position.
+PUMP_OFF_CLOSE_DELAY_S = 60.0
+# Readings at the 48 °C control stop are real water, so the valve can close
+# them. Only an absurd sensor value is a fault that freezes motion.
+SENSOR_FAULT_C = 70.0
 
 
 def _finite_temp(value, lo, hi):
@@ -159,6 +166,7 @@ def decide_three_point(
     supply_ceiling_c: float = 45.0,
     open_limit_percent: float = 99.0,
     band_edge_c: float = 0.4,
+    source_has_exceeded: bool = False,
 ) -> dict:
     """Universal three-point decision. No relays, no disk, no cloud.
 
@@ -225,10 +233,15 @@ def decide_three_point(
     if supply > high + 1e-9:
         reason = "supply_ceiling" if supply > ceiling + 1e-9 else "above_target"
         return pack("closing_to_band", "close", reason)
-    # Short of the band: open to the stop, then wait. No close, no timeout.
+    # Short of the band. A source that has already run above the band is hot
+    # enough: inch open. Driving back to 100 % is what hunted when AKU sat
+    # just above the 45 °C ceiling. Full-open-and-wait stays for a source
+    # that has not exceeded the band (it cannot reach the target).
     if supply < low - 1e-9:
         if at_open_limit:
             return pack("waiting_for_target", "hold", "open_limit_waiting")
+        if source_has_exceeded:
+            return pack("holding", "open", "ease_after_hot")
         return pack("opening", "open", "below_band")
     # In band. Nudge the edges slowly; stay quiet in the middle.
     # At the mechanical stop, do not open further and do not close off a
@@ -295,7 +308,10 @@ class MixingValveProfile:
     # Soft telemetry only in 0.1.214 — never blocks the next timed step.
     max_sample_age_for_pulse_seconds: float = 180.0
     # Hard overheat stop must sit above target_max_c (UI allows up to 45 °C).
+    # Regulation may still read up to sensor_fault_c so a real 48 °C sample
+    # closes the valve instead of freezing it.
     max_supply_c: float = 48.0
+    sensor_fault_c: float = SENSOR_FAULT_C
     stroke_seconds: float = 120.0
     calibration_seconds: float = 150.0
     auto_calibrate_interval_s: float = 7 * 24 * 3600
@@ -914,6 +930,10 @@ class MixingValve:
             return "opening"
         if phase in ("target_reached", "holding") or action == "hold_in_band":
             return "holding_target"
+        if action == "hold_pump_off_pending" or phase == "pump_off_settling":
+            return "holding"
+        if action == "hold_pump_state_unknown" or phase == "pump_state_unknown":
+            return "holding"
         if action.startswith("hold") or kind in ("hold", "calibrated", "armed"):
             return "holding"
         if kind in ("local_running", "pulse_active") or phase == "pulse":
@@ -1052,8 +1072,9 @@ class MixingValve:
         self.require(
             stamp.tzinfo is not None and 0 <= age <= p.max_age_seconds, "floor_stale"
         )
+        fault_c = float(getattr(p, "sensor_fault_c", SENSOR_FAULT_C) or SENSOR_FAULT_C)
         self.require(
-            math.isfinite(value) and 0 <= value < p.max_supply_c,
+            math.isfinite(value) and 0 <= value < fault_c,
             "floor_overheat_or_invalid",
         )
         return value, round(age, 1), stamp.timestamp()
@@ -1520,8 +1541,82 @@ class MixingValve:
             read=read, registry=registry, devices=devices, switch=switch, wait=wait
         )
 
+    def _read_pump(self, read) -> str:
+        """on, off, or unknown. Unknown must not be treated as off."""
+        try:
+            return self._relay(read, self.profile.pump_entity)
+        except LocalSafetyStop as exc:
+            if str(exc) == "relay_state_unknown":
+                return "unknown"
+            raise
+
+    def _maybe_hold_for_pump(
+        self, *, read, registry, devices, switch, wait, pump_off_for_s, target_meta=None,
+    ):
+        """None when the pump is on and regulation should continue.
+
+        Unknown relay state holds. Off for less than PUMP_OFF_CLOSE_DELAY_S
+        holds when the caller timed it. pump_off_for_s is None for a direct
+        cycle() that already knows the pump is off (existing safe-close).
+        """
+        state = self._read_pump(read)
+        if state == "on":
+            return None
+        if state == "unknown":
+            return self._hold_pump_not_closed(
+                reason="pump_state_unknown",
+                action="hold_pump_state_unknown",
+                phase="pump_state_unknown",
+                target_meta=target_meta,
+            )
+        if (
+            pump_off_for_s is not None
+            and float(pump_off_for_s) + 1e-9 < PUMP_OFF_CLOSE_DELAY_S
+        ):
+            return self._hold_pump_not_closed(
+                reason="pump_off_settling",
+                action="hold_pump_off_pending",
+                phase="pump_off_settling",
+                target_meta=target_meta,
+            )
+        return self._handle_pump_off_unlocked(
+            read=read,
+            registry=registry,
+            devices=devices,
+            switch=switch,
+            wait=wait,
+            target_meta=target_meta,
+        )
+
+    def _hold_pump_not_closed(self, *, reason: str, action: str, phase: str, target_meta=None) -> dict:
+        """Pump is off or unreadable, but not long enough to drive the valve to 0 %."""
+        store = self.position_store()
+        meta = target_meta if isinstance(target_meta, dict) else {}
+        tele = store.telemetry()
+        self._status(
+            "hold",
+            action=action,
+            reason=reason,
+            regulation_phase=phase,
+            regulation_state="holding",
+            closed_waiting_pump=False,
+            phase_remaining_s=0.0,
+            **meta,
+            **tele,
+        )
+        return {
+            "action": action,
+            "reason": reason,
+            "regulation_phase": phase,
+            "regulation_state": "holding",
+            "closed_waiting_pump": False,
+            **meta,
+            **tele,
+        }
+
     def _cycle_unlocked(
-        self, *, identity: dict, read, registry, devices, switch, wait=time.sleep
+        self, *, identity: dict, read, registry, devices, switch, wait=time.sleep,
+        pump_off_for_s=None,
     ) -> dict:
         p = self.profile
         target, target_meta = self._effective_target(identity, read=read)
@@ -1530,15 +1625,17 @@ class MixingValve:
             store.note_hold_in_band(False)
             # Still safe-close if pump is already off (no outdoor / curve / setpoint).
             try:
-                if self._relay(read, p.pump_entity) != "on":
-                    return self._handle_pump_off_unlocked(
-                        read=read,
-                        registry=registry,
-                        devices=devices,
-                        switch=switch,
-                        wait=wait,
-                        target_meta=target_meta,
-                    )
+                held = self._maybe_hold_for_pump(
+                    read=read,
+                    registry=registry,
+                    devices=devices,
+                    switch=switch,
+                    wait=wait,
+                    pump_off_for_s=pump_off_for_s,
+                    target_meta=target_meta,
+                )
+                if held is not None:
+                    return held
             except Exception:
                 pass
             missing = not bool(target_meta.get("setpoint_accepted"))
@@ -1571,16 +1668,35 @@ class MixingValve:
         if not self._off_verified(read):
             self._force_both_off(read, switch)
         store = self.position_store()
-        # Pump OFF first (before floor sample): always safe-close to 0 %.
-        if self._relay(read, p.pump_entity) != "on":
-            return self._handle_pump_off_unlocked(
+        # Pump off while the supply is already short of the band must open
+        # and wait. The 150 s close does not read the temperature, so a
+        # relay that is off at 26.9 °C with a 40 °C target slams a valve
+        # that should be opening. A brief off still holds. A sustained off
+        # closes only when the water is in or above the band.
+        pump_state = self._read_pump(read)
+        short_of_heat = False
+        if pump_state == "off":
+            try:
+                peeked, _peek_age, _peek_epoch = self._supply(read)
+            except LocalSafetyStop:
+                peeked = None
+            if (
+                peeked is not None
+                and float(peeked) + 1e-9 < float(target) - float(p.hold_band_below_c)
+            ):
+                short_of_heat = True
+        if not short_of_heat:
+            held = self._maybe_hold_for_pump(
                 read=read,
                 registry=registry,
                 devices=devices,
                 switch=switch,
                 wait=wait,
+                pump_off_for_s=pump_off_for_s,
                 target_meta={**target_meta, "target_c": target},
             )
+            if held is not None:
+                return held
         # Pump back ON → clear closed-waiting latch and regulate from ~0 %.
         prior = self._load(self.paths.status)
         if prior.get("closed_waiting_pump") or prior.get("regulation_phase") == "closed_waiting_pump":
@@ -1610,6 +1726,7 @@ class MixingValve:
             )
         except (TypeError, ValueError):
             position_percent = None
+        source_has_exceeded = bool(pos_row.get("source_has_exceeded"))
         decision = decide_three_point(
             supply_c=temp,
             target_c=target,
@@ -1619,7 +1736,14 @@ class MixingValve:
             supply_ceiling_c=p.supply_ceiling_c,
             open_limit_percent=p.open_limit_percent,
             band_edge_c=p.band_edge_c,
+            source_has_exceeded=source_has_exceeded,
         )
+        exceeded = source_has_exceeded
+        if temp > float(decision["band_high_c"]) + 1e-9:
+            exceeded = True
+        elif decision["state"] == "waiting_for_target":
+            exceeded = False
+        store.note_source_exceeded(exceeded)
         if decision["action"] == "hold":
             waiting = decision["state"] == "waiting_for_target"
             store.note_hold_in_band(not waiting)
@@ -1767,7 +1891,8 @@ class MixingValve:
         }
 
     def cycle(
-        self, *, identity: dict, read, registry, devices, switch, wait=time.sleep
+        self, *, identity: dict, read, registry, devices, switch, wait=time.sleep,
+        pump_off_for_s=None,
     ) -> dict:
         with self.lock:
             return self._cycle_unlocked(
@@ -1777,6 +1902,7 @@ class MixingValve:
                 devices=devices,
                 switch=switch,
                 wait=wait,
+                pump_off_for_s=pump_off_for_s,
             )
 
     def set_local_target(self, *, identity: dict, payload: dict, read=None) -> dict:
@@ -2698,6 +2824,7 @@ class MixingValve:
             read, registry, devices, switch = self._ha()
         active = False
         migrated_timing = False
+        pump_off_since = None
         while True:
             try:
                 identity = load_identity()
@@ -2900,6 +3027,21 @@ class MixingValve:
                     )
                     active = True
                 try:
+                    pump_state = "unknown"
+                    try:
+                        pump_state = self._read_pump(read)
+                    except LocalSafetyStop:
+                        pump_state = "unknown"
+                    if pump_state == "off":
+                        if pump_off_since is None:
+                            pump_off_since = time.monotonic()
+                        off_for = time.monotonic() - pump_off_since
+                    elif pump_state == "on":
+                        pump_off_since = None
+                        off_for = None
+                    else:
+                        pump_off_since = None
+                        off_for = 0.0
                     detail = self.cycle(
                         identity=identity,
                         read=read,
@@ -2907,6 +3049,7 @@ class MixingValve:
                         devices=devices,
                         switch=switch,
                         wait=pulse_wait,
+                        pump_off_for_s=off_for,
                     )
                     if store.should_auto_calibrate(
                         action=detail.get("action"),
@@ -2929,6 +3072,8 @@ class MixingValve:
                     if detail.get("action") in (
                         "hold_in_band",
                         "hold_waiting_for_target",
+                        "hold_pump_off_pending",
+                        "hold_pump_state_unknown",
                     ):
                         # Quiet hold or waiting at 100 %: short poll only.
                         # Never run settle-pause UI without a pulse

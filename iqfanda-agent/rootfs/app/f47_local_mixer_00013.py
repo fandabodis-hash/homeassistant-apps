@@ -206,7 +206,7 @@ def _pulse(read, switch, entity, seconds, wait=None, monotonic=None) -> None:
     )
 
 
-def _cycle_unlocked(*, identity: dict, read, registry, devices, switch, wait=None) -> dict:
+def _cycle_unlocked(*, identity: dict, read, registry, devices, switch, wait=None, pump_off_for_s=None) -> dict:
     import time as _time
 
     return _valve()._cycle_unlocked(
@@ -216,10 +216,11 @@ def _cycle_unlocked(*, identity: dict, read, registry, devices, switch, wait=Non
         devices=devices,
         switch=switch,
         wait=_time.sleep if wait is None else wait,
+        pump_off_for_s=pump_off_for_s,
     )
 
 
-def cycle(*, identity: dict, read, registry, devices, switch, wait=None) -> dict:
+def cycle(*, identity: dict, read, registry, devices, switch, wait=None, pump_off_for_s=None) -> dict:
     import time as _time
 
     return _valve().cycle(
@@ -229,6 +230,7 @@ def cycle(*, identity: dict, read, registry, devices, switch, wait=None) -> dict
         devices=devices,
         switch=switch,
         wait=_time.sleep if wait is None else wait,
+        pump_off_for_s=pump_off_for_s,
     )
 
 

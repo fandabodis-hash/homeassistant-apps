@@ -737,11 +737,17 @@ class LocalMixerTests(unittest.TestCase):
             m.cycle(**rig.kwargs())
         self.assertEqual(rig.writes,[])
     def test_high_temp_stops(self):
+        # 48 °C is a real supply: close while the pump is on. Only an absurd
+        # reading freezes the valve.
         rig=self.activate(Rig(temp=35))
         rig.temp=float(m.MAX_FLOOR_C)
+        out=m.cycle(**rig.kwargs())
+        self.assertEqual(out["action"],"close")
+        self.assertIn((m.CLOSE,True),rig.writes)
+        rig.temp=70.0
+        rig.writes=[]
         with self.assertRaises(m.LocalSafetyStop):
             m.cycle(**rig.kwargs())
-        self.assertEqual(rig.writes,[])
     def test_pump_off_closes_to_zero_then_waits(self):
         """0.1.214: any pump OFF → full CLOSE stroke → 0 %, then wait for pump."""
         rig=self.activate(Rig(temp=36.0))
@@ -973,15 +979,14 @@ class LocalMixerTests(unittest.TestCase):
         self.assertEqual(
             sum(1 for w in rig.writes[writes_after:] if w==(m.CLOSE,True)),0)
     def test_house_cycle_pump_off_close_then_pump_on_regulates(self):
-        """User cycle: pump OFF → 0 % wait → pump ON → OPEN toward floor target."""
-        rig=self.activate(Rig(temp=24.5))
+        """Pump off closes to 0 % only once the supply is in or above the band."""
+        rig=self.activate(Rig(temp=43.0))
         m._atomic(m.POSITION_PATH,{
             "schema":1,"position_percent":100.0,"calibrated":True,
             "source":"test","motion":"hold","hold_in_band_since_utc":None,
             "last_calibrated_utc":None,
         })
         cfg=m._load(m.CONFIG_PATH);cfg["target_c"]=42.0;m._atomic(m.CONFIG_PATH,cfg)
-        # Indoor satisfied → R87 turns pump OFF; mixer must close to 0 %.
         rig.pump="off"
         closed=m.cycle(**rig.kwargs())
         self.assertEqual(closed["action"],"closing_pump_off_done")
@@ -991,8 +996,9 @@ class LocalMixerTests(unittest.TestCase):
         waiting=m.cycle(**rig.kwargs())
         self.assertEqual(waiting["action"],"hold_pump_off_closed")
         self.assertEqual(rig.writes.count((m.OPEN,True)),0)
-        # Indoor dropped ≤ target−h → R87 pump ON → regulate floor water.
+        # Pump back on and the supply is short of the band → open, do not stay closed.
         rig.pump="on"
+        rig.temp=24.5
         resumed=m.cycle(**rig.kwargs())
         self.assertEqual(resumed["action"],"open")
         self.assertFalse(m._load(m.STATUS_PATH).get("closed_waiting_pump"))
@@ -1394,7 +1400,13 @@ class OfflineLocalMixerTests(unittest.TestCase):
         m.set_local_target(identity={"device_uuid":m.UUID},
             payload={"serial":m.SERIAL,"mode":"local_setpoint_only",
                      "old_target_c":30.0,"target_c":30.0},read=rig.read)
-        rig.temp=float(m.MAX_FLOOR_C)  # at/above hard stop (48 °C after 0.1.213)
+        rig.temp=float(m.MAX_FLOOR_C)  # 48 °C is closable, not a frozen fault
+        out=m.cycle(**{"identity":{"device_uuid":m.UUID},"read":rig.read,
+                       "registry":rig.registry,"devices":rig.devices,
+                       "switch":rig.switch,"wait":rig.sleep})
+        self.assertEqual(out["action"],"close")
+        rig.temp=70.0
+        rig.writes=[]
         with self.assertRaises(m.LocalSafetyStop) as caught:
             m.cycle(**{"identity":{"device_uuid":m.UUID},"read":rig.read,
                        "registry":rig.registry,"devices":rig.devices,

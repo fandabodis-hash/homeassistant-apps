@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -158,9 +159,17 @@ class BufferEmergencyDecision(unittest.TestCase):
         )
         self.assertTrue(at_old_cap["floor_pump"])
         self.assertEqual(at_old_cap["floor_reason"], "buffer_emergency_dump")
+        spike = decide(
+            buffer_c=88.0, floor_c=48.0, room_c=22.0,
+            valve_present=False, valve_target_c=None,
+        )
+        self.assertTrue(spike["floor_pump"])
+        self.assertEqual(spike["floor_overheat_reason"], "floor_hot_confirming")
+        hot_now = datetime.now(timezone.utc)
         capped = decide(
             buffer_c=88.0, floor_c=48.0, room_c=22.0,
             valve_present=False, valve_target_c=None,
+            now_utc=hot_now, floor_hot_since=hot_now - timedelta(seconds=61),
         )
         self.assertFalse(capped["floor_pump"])
         self.assertEqual(capped["floor_reason"], "floor_hot_limit")
@@ -197,10 +206,29 @@ class BufferEmergencyDecision(unittest.TestCase):
         self.assertEqual(dump, [True] * len(samples))
 
     def test_floor_48_blocks_fire_dump_and_emergency(self):
-        d = decide(buffer_c=90.0, fire_c=50.0, floor_c=48.0, previous_fire_on=True)
+        spike = decide(buffer_c=90.0, fire_c=50.0, floor_c=48.0, previous_fire_on=True)
+        self.assertFalse(spike["floor_hot_limit"])
+        self.assertTrue(spike["floor_pump"])
+        hot_now = datetime.now(timezone.utc)
+        d = decide(
+            buffer_c=90.0, fire_c=50.0, floor_c=48.0, previous_fire_on=True,
+            now_utc=hot_now, floor_hot_since=hot_now - timedelta(seconds=61),
+        )
         self.assertTrue(d["floor_hot_limit"])
         self.assertFalse(d["floor_pump"])
         self.assertTrue(d["fire_pump"])
+        held = decide(
+            buffer_c=90.0, fire_c=50.0, floor_c=47.0, previous_fire_on=True,
+            now_utc=hot_now, previous_overheat_latched=True,
+            floor_hot_since=hot_now - timedelta(seconds=90),
+        )
+        self.assertFalse(held["floor_pump"])
+        self.assertEqual(held["floor_overheat_reason"], "floor_overheat_hysteresis")
+        released = decide(
+            buffer_c=90.0, fire_c=50.0, floor_c=46.5, previous_fire_on=True,
+            previous_overheat_latched=True,
+        )
+        self.assertTrue(released["floor_pump"])
         legal = decide(buffer_c=90.0, fire_c=50.0, floor_c=45.0, previous_fire_on=True)
         self.assertFalse(legal["floor_hot_limit"])
         self.assertTrue(legal["floor_pump"])

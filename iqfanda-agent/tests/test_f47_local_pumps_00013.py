@@ -179,9 +179,19 @@ class R87DecisionParity(unittest.TestCase):
         self.assertFalse(at_valve_max["floor_hot_limit"])
         self.assertTrue(at_valve_max["floor_pump"])
         self.assertTrue(at_valve_max["fire_pump"])
-        d = self.decide(room_c=18.0, fire_c=60.0, floor_c=48.0)
+        spike = self.decide(room_c=18.0, fire_c=60.0, floor_c=48.0)
+        self.assertFalse(spike["floor_hot_limit"])
+        self.assertTrue(spike["floor_pump"])
+        self.assertEqual(spike["floor_overheat_reason"], "floor_hot_confirming")
+        sustained_at = datetime.now(timezone.utc)
+        d = self.decide(
+            room_c=18.0, fire_c=60.0, floor_c=48.0,
+            now_utc=sustained_at,
+            floor_hot_since=sustained_at - timedelta(seconds=61),
+        )
         self.assertTrue(d["floor_hot_limit"])
         self.assertFalse(d["floor_pump"])
+        self.assertEqual(d["floor_overheat_reason"], "floor_hot_sustained")
         self.assertTrue(d["fire_pump"])  # fireplace still protected
 
     def test_09_missing_floor_sensor_no_floor_command(self):
@@ -342,13 +352,25 @@ class LocalPumpsRuntime(unittest.TestCase):
         _, rig = self.arm(Rig(room=18.0, fire=60.0, floor=48.0))
         rig.states[p.FLOOR_PUMP] = "on"
         rig.states[p.FIRE_PUMP] = "off"
+        first = p.cycle(
+            identity={"device_uuid": p.UUID},
+            read=rig.read, registry=rig.registry, devices=rig.devices,
+            switch=rig.switch,
+        )
+        self.assertNotIn((p.FLOOR_PUMP, False), rig.writes)
+        self.assertIn((p.FIRE_PUMP, True), rig.writes)
+        self.assertTrue(first["decision"]["floor_pump"])
+        self.assertEqual(first["decision"]["floor_overheat_reason"], "floor_hot_confirming")
+        started = datetime.now(timezone.utc) - timedelta(seconds=61)
+        p._save_state(floor_hot_since=started.isoformat(), floor_overheat_latched=False)
+        rig.writes.clear()
         report = p.cycle(
             identity={"device_uuid": p.UUID},
             read=rig.read, registry=rig.registry, devices=rig.devices,
             switch=rig.switch,
         )
         self.assertIn((p.FLOOR_PUMP, False), rig.writes)
-        self.assertIn((p.FIRE_PUMP, True), rig.writes)
+        self.assertTrue(report["decision"]["fire_pump"])
         self.assertFalse(report["decision"]["floor_pump"])
 
     def test_portal_22_vs_23_keeps_floor_on_at_45(self):
@@ -540,7 +562,7 @@ class OfflineReplayFireplaceBurn(unittest.TestCase):
             (1, 50.0, 29.0, 22.0),  # hysteresis unknown → hold fire
             (2, 55.0, 30.0, 22.0),  # ON fire + floor dump
             (3, 60.0, 34.0, 22.0),
-            (4, 58.0, 48.0, 22.0),  # floor overheat → floor OFF, fire stays
+            (4, 58.0, 48.0, 22.0),  # one sample at 48 °C confirms, floor stays ON
             (5, 50.0, 40.0, 22.0),  # fire hold ON, floor dump resumes
             (6, 45.0, 36.0, 22.0),  # fire OFF
             (7, 44.0, 34.0, 22.0),

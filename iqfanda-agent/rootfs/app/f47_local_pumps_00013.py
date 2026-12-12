@@ -25,6 +25,11 @@
   valve maximum of 45 °C. The stored floor_hot_limit_c key stays 45 so an
   already-armed config does not disarm. A supply of 45 °C (the user's
   valve target, AKU 45.9) must not kill _5.
+- 0.1.230: a single sample at 48 °C no longer drops _5. The stop latches
+  only after 60 s continuously at or above 48 °C and releases at 46.5 °C.
+  That keeps the pump on while the valve mixes an AKU of about 46 °C
+  back under the 45 °C ceiling, instead of a 12 s off that makes the
+  mixer run a 150 s close to 0 %.
 """
 from __future__ import annotations
 
@@ -63,6 +68,12 @@ FLOOR_HOT_LIMIT_C = 45.0
 # Cutting _5 at 45 made the valve close (closed_waiting_pump) the moment
 # supply reached a legal target, so the room got no heat.
 FLOOR_OVERHEAT_C = 48.0
+# One sample at the hard stop must not drop _5. The mixer needs the pump
+# running so it can close a hot mix. Cut only after the supply has stayed
+# at or above the stop for this long, and come back only 1.5 °C lower,
+# so a slug around 48 °C cannot toggle the relay every 12 s cycle.
+FLOOR_OVERHEAT_CONFIRM_S = 60.0
+FLOOR_OVERHEAT_HYSTERESIS_C = 1.5
 MAX_SENSOR_AGE_S = 300.0
 PRAGUE = ZoneInfo("Europe/Prague")
 MODEL_LOCK = threading.Lock()
@@ -239,6 +250,8 @@ def _state() -> dict:
         "fire_pump_on": raw.get("fire_pump_on"),
         "buffer_emergency": raw.get("buffer_emergency"),
         "supply_allows_emergency": raw.get("supply_allows_emergency"),
+        "floor_overheat_latched": bool(raw.get("floor_overheat_latched")),
+        "floor_hot_since": raw.get("floor_hot_since"),
     }
 
 
@@ -491,6 +504,58 @@ def pump_overheat_c(floor_hot_limit_c: float) -> float:
     return configured
 
 
+def _as_utc(value):
+    if isinstance(value, datetime):
+        if value.tzinfo is None:
+            return value.replace(tzinfo=timezone.utc)
+        return value.astimezone(timezone.utc)
+    if isinstance(value, str) and value.strip():
+        try:
+            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        if parsed.tzinfo is None:
+            return parsed.replace(tzinfo=timezone.utc)
+        return parsed.astimezone(timezone.utc)
+    return None
+
+
+def resolve_floor_overheat(
+    *,
+    floor_c,
+    sensor_ok: bool,
+    floor_hot_limit_c: float,
+    previous_latched: bool,
+    hot_since,
+    now: datetime,
+):
+    """Latch _5 off only after a sustained overheat, with a return gap.
+
+    A single sample at the stop used to drop the relay. The mixer then
+    treated that as pump-off and drove the valve to 0 % for 150 s. Supply
+    fell, the pump came back, and the valve opened from closed. AKU near
+    46 °C with a 45 °C valve target made that loop.
+    """
+    line = pump_overheat_c(floor_hot_limit_c)
+    release = line - FLOOR_OVERHEAT_HYSTERESIS_C
+    since = _as_utc(hot_since)
+    now_utc = _as_utc(now) or datetime.now(timezone.utc)
+    if not sensor_ok or floor_c is None:
+        return bool(previous_latched), since, "floor_overheat_sensor_hold"
+    supply = float(floor_c)
+    if supply >= line:
+        started = since or now_utc
+        elapsed = (now_utc - started).total_seconds()
+        if elapsed >= FLOOR_OVERHEAT_CONFIRM_S:
+            return True, started, "floor_hot_sustained"
+        return False, started, "floor_hot_confirming"
+    if supply <= release:
+        return False, None, "floor_overheat_released"
+    if previous_latched:
+        return True, since, "floor_overheat_hysteresis"
+    return False, None, "floor_below_stop"
+
+
 def supply_allows_emergency(
     *,
     valve_present: bool,
@@ -534,6 +599,7 @@ def decide_floor_pump(
     emergency: bool = False,
     supply_allows: bool = True,
     valve_ceiling: bool = False,
+    overheat_latched: bool | None = None,
 ):
     """R87 floor pump.
 
@@ -552,7 +618,14 @@ def decide_floor_pump(
         if heating_allowed is False:
             return False, "floor_heating_blocked", False
         return None, "floor_sensor_hold", False
-    floor_hot = floor_c >= pump_overheat_c(floor_hot_limit_c)
+    if overheat_latched is None:
+        floor_hot = (
+            sensor_ok
+            and floor_c is not None
+            and floor_c >= pump_overheat_c(floor_hot_limit_c)
+        )
+    else:
+        floor_hot = bool(overheat_latched)
     above_valve = bool(valve_ceiling) and not bool(supply_allows)
     existing_want = (
         bool(heating_allowed) and (not floor_hot) and (house or fire)
@@ -599,6 +672,9 @@ def decide_r87(
     valve_target_c=None,
     valve_deadband_c: float = VALVE_DEADBAND_C,
     previous_supply_allows=None,
+    now_utc: datetime | None = None,
+    previous_overheat_latched: bool = False,
+    floor_hot_since=None,
 ) -> dict:
     """Pure R87 decision snapshot — comparable to VPS worker wants[].
 
@@ -639,6 +715,15 @@ def decide_r87(
         deadband_c=valve_deadband_c,
         previous_allows=previous_supply_allows,
     )
+    clock = _as_utc(now_utc) or datetime.now(timezone.utc)
+    overheat_latched, hot_since, overheat_reason = resolve_floor_overheat(
+        floor_c=floor_c,
+        sensor_ok=floor_ok,
+        floor_hot_limit_c=floor_hot_limit_c,
+        previous_latched=bool(previous_overheat_latched),
+        hot_since=floor_hot_since,
+        now=clock,
+    )
     valve_ceiling = bool(valve_present) and valve_target_c is not None
     floor_on, floor_reason, floor_hot = decide_floor_pump(
         house_demand=house_demand,
@@ -650,6 +735,7 @@ def decide_r87(
         emergency=emergency,
         supply_allows=allows,
         valve_ceiling=valve_ceiling,
+        overheat_latched=overheat_latched,
     )
     return {
         "house_demand": house_demand,
@@ -660,6 +746,9 @@ def decide_r87(
         "floor_pump": floor_on,
         "floor_reason": floor_reason,
         "floor_hot_limit": floor_hot,
+        "floor_overheat_reason": overheat_reason,
+        "floor_overheat_latched": overheat_latched,
+        "floor_hot_since": hot_since.isoformat() if hot_since is not None else None,
         "buffer_emergency": emergency,
         "buffer_emergency_reason": emergency_reason,
         "supply_allows_emergency": allows,
@@ -913,6 +1002,8 @@ def cycle(*, identity: dict, read, registry, devices, switch, now_local=None) ->
             valve_target_c=valve_target,
             valve_deadband_c=VALVE_DEADBAND_C,
             previous_supply_allows=st.get("supply_allows_emergency"),
+            previous_overheat_latched=bool(st.get("floor_overheat_latched")),
+            floor_hot_since=st.get("floor_hot_since"),
         )
         floor_relay = _relay(read, FLOOR_PUMP)
         fire_relay = _relay(read, FIRE_PUMP)
@@ -932,6 +1023,8 @@ def cycle(*, identity: dict, read, registry, devices, switch, now_local=None) ->
             fire_pump_on=(fire_relay == "on"),
             buffer_emergency=decision.get("buffer_emergency"),
             supply_allows_emergency=decision.get("supply_allows_emergency"),
+            floor_overheat_latched=bool(decision.get("floor_overheat_latched")),
+            floor_hot_since=decision.get("floor_hot_since"),
             last_decision=decision,
             room_meta=room_meta,
             fire_meta=fire_meta,

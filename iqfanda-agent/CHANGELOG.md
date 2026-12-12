@@ -1,5 +1,14 @@
 # TNG IQ FANDA Agent – poznámky k vydání
 
+## 0.1.230 – F47 R87 čerpadlo a ventil nekmitají na AKU ~46 °C (00013)
+
+- **Příčina po nasazení 0.1.229:** strop 48 °C čerpadlo shodí hned na prvním vzorku, bez hystereze a bez potvrzení. Směšovač 0.1.228 při vypnutém čerpadle jede 150 s zavírací kalibraci na 0 %. Přívod bez průtoku spadne, čerpadlo znovu naskočí a ventil z 0 % otevírá k 100 %, protože pod pásmem cíl−2 °C zákon jen otevírá. AKU ~46 °C při cíli 45 °C ten přeběh opakuje. Čtení ≥ 48 °C navíc směšovač zmrazilo (`floor_overheat_or_invalid`) místo zavření.
+- Čerpadlo `_5` se vypne až když přívod vydrží ≥ 48 °C celých 60 s. Návrat při ≤ 46,5 °C. Jeden výstřel na 48 °C čerpadlo nechá zapnuté.
+- Neznámý stav relé čerpadlo nezavírá ventil a nespouští lock recovery. Skutečné vypnutí čeká 60 s, teprve pak běží kalibrace na 0 %.
+- Když zdroj už jednou pásmo překročil a přívod znovu spadne pod něj, ventil otevírá krátkým krokem, ne jízdou na 100 %. Čtení do 70 °C se bere jako teplota a zavírá; 70 °C a víc je pořád porucha čidla.
+- Přívod pod pásmem (cíl−2 °C) nespouští 150 s kalibraci, ani když relé `_5` zrovna čte vypnuto. Ventil otevírá a čeká. Kalibrace na 0 % zůstává jen když je přívod v pásmu nebo nad ním a čerpadlo je opravdu vypnuté.
+- **Nenasazovat bez schválení.**
+
 ## 0.1.229 – F47 R87 čerpadlo podlahy nezhasíná na cíli ventilu (00013)
 
 - **Příčina:** `_5` padalo při přívodu `>= 45 °C`. Cíl ventilu smí být právě 45 °C a tvrdý strop směšovače je 48 °C. Jakmile přívod došel na cíl, R87 čerpadlo vypnulo a směšovač přešel do `closed_waiting_pump` („Zavřeno (čeká na čerpadlo)“). Místnost 22 °C při cíli 23 °C a hysterezi 0,2 °C už poptávku má (zapnutí při `≤ 22,8`). Krb přitom může dál běžet.
