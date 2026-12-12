@@ -790,17 +790,113 @@ class LocalMixerTests(unittest.TestCase):
             m.cycle(**args)
         self.assertNotIn((m.CLOSE,True),rig.writes)
         self.assertNotIn((m.OPEN,True),rig.writes)
-    def test_failed_off_latches(self):
-        rig=self.activate()
-        def fail_off(*,entity_id,desired_on):
+    def test_transient_off_exception_with_proven_off_continues(self):
+        """HA may raise on turn_off while Zigbee already OFF — must not sticky-lock."""
+        rig=self.activate(Rig(temp=24.5))
+        def flake_off(*,entity_id,desired_on):
             rig.writes.append((entity_id,desired_on))
             if not desired_on:
                 rig.states[entity_id]="off"
                 raise RuntimeError("ha_off_refused")
             rig.states[entity_id]="on"
-        args=rig.kwargs();args["switch"]=fail_off
-        with self.assertRaisesRegex(m.LocalSafetyStop,"off_command_failed"):
+        args=rig.kwargs();args["switch"]=flake_off
+        out=m.cycle(**args)
+        self.assertEqual(out["action"],"open")
+        self.assertEqual(rig.states[m.OPEN],"off")
+        self.assertEqual(rig.states[m.CLOSE],"off")
+        self.assertNotEqual(m._load(m.STATUS_PATH).get("status"),"locked")
+    def test_failed_off_stuck_on_still_latches(self):
+        """Real stuck ON (OFF ignored) still stops regulation after pulse ON."""
+        rig=self.activate(Rig(temp=24.5))
+        def sticky_off(*,entity_id,desired_on):
+            rig.writes.append((entity_id,desired_on))
+            if desired_on:
+                rig.states[entity_id]="on"
+                return
+            if entity_id==m.CLOSE:
+                rig.states[entity_id]="off"
+            # OPEN ignores OFF after first ON (no exception → readback path).
+        args=rig.kwargs();args["switch"]=sticky_off
+        with self.assertRaisesRegex(m.LocalSafetyStop,"off_readback_unproven"):
             m.cycle(**args)
+        self.assertEqual(rig.states[m.OPEN],"on")
+        self.assertEqual(rig.writes.count((m.OPEN,True)),1)
+    def test_pump_off_close_tolerates_transient_off_exception(self):
+        """Fireplace/end-of-fire: pump OFF close must not lock when OFF proves."""
+        rig=self.activate(Rig(temp=28.0))
+        m._atomic(m.POSITION_PATH,{
+            "position_percent":40.0,"calibrated":True,
+            "updated_utc":datetime.now(timezone.utc).isoformat(),
+        })
+        def flake_off(*,entity_id,desired_on):
+            rig.writes.append((entity_id,desired_on))
+            if desired_on:
+                rig.states[entity_id]="on"
+                return
+            rig.states[entity_id]="off"
+            if rig.writes.count((entity_id,False))<=2:
+                raise RuntimeError("zigbee_timeout")
+        rig.pump="off"
+        args=rig.kwargs();args["switch"]=flake_off
+        args["wait"]=lambda _s: None
+        out=m.cycle(**args)
+        self.assertEqual(out["action"],"closing_pump_off_done")
+        st=m._load(m.STATUS_PATH)
+        self.assertNotEqual(st.get("status"),"locked")
+        self.assertEqual(st.get("regulation_phase"),"closed_waiting_pump")
+        self.assertEqual(rig.states[m.OPEN],"off")
+        self.assertEqual(rig.states[m.CLOSE],"off")
+    def test_off_command_failed_lock_auto_recovers_when_both_off(self):
+        """Sticky lock bug: off_command_failed must recover once both OFF proven."""
+        rig=self.activate(Rig(temp=24.5))
+        m._status("locked",reason="off_command_failed",off_commands_ok=False,
+                  relay_open="off",relay_close="off")
+        ticks={"n":0}
+        def sleep(s):
+            ticks["n"]+=1
+            st=m._load(m.STATUS_PATH)
+            # After unlock the same loop iteration may already regulate/settle.
+            if st.get("status")!="locked" and ticks["n"]>=1:
+                raise KeyboardInterrupt
+            if ticks["n"]>40:
+                raise KeyboardInterrupt
+        with self.assertRaises(KeyboardInterrupt):
+            m.run_forever(
+                read=rig.read,registry=rig.registry,devices=rig.devices,
+                switch=rig.switch,sleep=sleep,pulse_wait=rig.sleep,
+                load_identity=lambda:{"device_uuid":m.UUID},
+            )
+        st=m._load(m.STATUS_PATH)
+        self.assertNotEqual(st.get("status"),"locked",st)
+        self.assertNotEqual(st.get("reason"),"off_command_failed")
+        self.assertIn((m.OPEN,True),rig.writes)
+    def test_off_command_failed_stays_locked_while_relay_stuck_on(self):
+        """Safety: do not unlock while a channel stays ON (idle may re-tag reason)."""
+        rig=self.activate(Rig(temp=28.0))
+        rig.states[m.OPEN]="on"
+        m._status("locked",reason="off_command_failed",off_commands_ok=False,
+                  relay_open="on",relay_close="off")
+        def sticky(*,entity_id,desired_on):
+            rig.writes.append((entity_id,desired_on))
+            if desired_on:
+                rig.states[entity_id]="on"
+            elif entity_id!=m.OPEN:
+                rig.states[entity_id]="off"
+        ticks={"n":0}
+        def sleep(s):
+            ticks["n"]+=1
+            if ticks["n"]>=6:
+                raise KeyboardInterrupt
+        with self.assertRaises(KeyboardInterrupt):
+            m.run_forever(
+                read=rig.read,registry=rig.registry,devices=rig.devices,
+                switch=sticky,sleep=sleep,pulse_wait=lambda _s: None,
+                load_identity=lambda:{"device_uuid":m.UUID},
+            )
+        st=m._load(m.STATUS_PATH)
+        self.assertEqual(st.get("status"),"locked")
+        self.assertIn("off_",str(st.get("reason") or ""))
+        self.assertNotIn((m.CLOSE,True),rig.writes)
         self.assertNotIn((m.OPEN,True),rig.writes)
     def test_runtime_repeats_adaptive_pulses_with_settle_pause(self):
         # 0.1.214: same OWON sample still gets repeated timed pulses + adaptive pause.
