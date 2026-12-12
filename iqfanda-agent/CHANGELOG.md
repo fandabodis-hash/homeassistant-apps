@@ -1,5 +1,14 @@
 # TNG IQ FANDA Agent – poznámky k vydání
 
+## 0.1.227 – F47 R87 havarijní odvod z AKU a strop ventilu (00013)
+
+- Volitelný blok `buffer_emergency` v programu R87. Bez známého cíle ventilu je rozhodování podlahy stejné jako v 0.1.226 (strop 45 °C).
+- Když je cíl ventilu známý, strop čerpadla okruhu je tento cíl, ne 45 °C. Platí pro dům, odvod z krbu i havárii AKU. Přívod 43 °C při cíli 42 °C vypne `spinac_5`, i když krb hřeje. Bez ventilu odvod z krbu do 45 °C zůstává.
+- Havárie AKU (práh 70–90, výchozí 80, hystereze 2 °C) může zapnout `spinac_5`, i když je dům nad cílem termostatu. Cíl ventilu se kvůli havárii nezvedá k 45 °C. Tvrdý strop 45 °C zůstává.
+- Návrat čerpadla po překročení cíle až při cíli−0,5 °C, ať relé a směšovač nekmitají každý cyklus. Směšovač dál reguluje na svůj cíl; tahle změna mu nepíše pulzy.
+- Chybějící čidlo podlahy nedovolí ZAP. Čerpadlo krbu `spinac_6` havárie nespíná.
+- **Nenasazovat bez schválení.**
+
 ## 0.1.226 – F47 R87 čerpadla na vlastním SONOFF (00013)
 
 - **Příčina po 0.1.225:** preflight hledal jen IEEE směšovače `08:fd:52:ff:fe:07:87:d9`. Ten uzel pořád sedí na pinu `REGISTRY` (směšovač v 16:35 reguluje, `spinac_3`/`_4`). Podlaha `_5` a krb `_6` jsou druhý MINI-ZB2GS, takže 0.1.225 na tom zapojení dál vyhodí `pump_registry_drift` (příkazy 16:11 UTC).

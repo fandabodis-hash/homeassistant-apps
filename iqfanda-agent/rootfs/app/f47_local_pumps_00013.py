@@ -16,6 +16,11 @@
   (IEEE 08:fd:52:ff:fe:07:87:d9, spinac_3/_4) still matches the pinned
   REGISTRY while it regulates, so 0.1.225 still raises pump_registry_drift
   for the pump pair (diagnose 16:11 UTC).
+- 0.1.227: optional buffer_emergency. AKU above the threshold can add floor
+  ON even when the house is satisfied. If a valve target is known, every
+  floor ON (house, fireplace dump, emergency) stops above that target.
+  Without a valve target the old 45 °C fireplace dump stays. Emergency
+  never raises the valve target toward 45 °C. Hard cap remains 45 °C.
 """
 from __future__ import annotations
 
@@ -37,7 +42,10 @@ FLOOR_PUMP = "switch.sonoff_mini_zb2gs_spinac_5"
 FIRE_PUMP = "switch.sonoff_mini_zb2gs_spinac_6"
 FLOOR_SENSOR = "sensor.owon_ths317_et_4"
 FIRE_SENSOR = "sensor.sonoff_snzb_02ld_3"
+BUFFER_SENSOR = "sensor.sonoff_snzb_02ld"
 ROOM_SENSOR = "sensor.ewelink_snzb_02p_teplota"
+EMERGENCY_HYSTERESIS_C = 2.0
+VALVE_DEADBAND_C = 0.5
 ROOM_IEEE = "f0:44:d3:ff:fe:bf:48:ae"
 CONFIG_PATH = Path("/config/f47_00013_local_pumps_r87.json")
 STATUS_PATH = Path("/config/f47_00013_local_pumps_r87_status.json")
@@ -128,6 +136,36 @@ def _valid_fire(fire: dict) -> bool:
     return float(fire["on_c"]) > float(fire["off_c"])
 
 
+def _valid_emergency(block) -> bool:
+    """Optional AKU dump. Absent block keeps the 0.1.226 floor rule."""
+    if not isinstance(block, dict):
+        return False
+    needed = {
+        "threshold_c", "hysteresis_c", "buffer_entity",
+        "valve_present", "valve_target_c", "valve_deadband_c",
+    }
+    if set(block) != needed:
+        return False
+    if type(block["threshold_c"]) is not int or not 70 <= block["threshold_c"] <= 90:
+        return False
+    if float(block["hysteresis_c"]) != EMERGENCY_HYSTERESIS_C:
+        return False
+    if type(block["valve_present"]) is not bool:
+        return False
+    if float(block["valve_deadband_c"]) != VALVE_DEADBAND_C:
+        return False
+    entity = block["buffer_entity"]
+    if not isinstance(entity, str) or not entity.startswith("sensor."):
+        return False
+    target = block["valve_target_c"]
+    if block["valve_present"]:
+        if target is not None and not _valid_threshold(target, 20.0, 45.0):
+            return False
+    elif target is not None:
+        return False
+    return True
+
+
 def _valid_config(data: dict, identity: dict) -> bool:
     if identity.get("device_uuid") != UUID or not isinstance(data, dict):
         return False
@@ -136,7 +174,10 @@ def _valid_config(data: dict, identity: dict) -> bool:
         "floor_hot_limit_c", "heating_allowed", "house", "fireplace",
         "cycle_seconds",
     }
-    if set(data) != expected_keys:
+    present = set(data)
+    if not expected_keys <= present <= expected_keys | {"buffer_emergency"}:
+        return False
+    if "buffer_emergency" in data and not _valid_emergency(data.get("buffer_emergency")):
         return False
     if data.get("serial") != SERIAL or data.get("device_uuid") != UUID:
         return False
@@ -185,6 +226,8 @@ def _state() -> dict:
         "fire_demand": raw.get("fire_demand"),
         "floor_pump_on": raw.get("floor_pump_on"),
         "fire_pump_on": raw.get("fire_pump_on"),
+        "buffer_emergency": raw.get("buffer_emergency"),
+        "supply_allows_emergency": raw.get("supply_allows_emergency"),
     }
 
 
@@ -411,6 +454,55 @@ def decide_fireplace_pump(
     return bool(previous_on), "fire_hysteresis_hold"
 
 
+def decide_buffer_emergency(*, buffer_c, buffer_ok: bool, threshold_c, previous):
+    """AKU dump. Starts only above the threshold. Clears at threshold−2 °C."""
+    if threshold_c is None:
+        return False, "buffer_emergency_off"
+    if not buffer_ok or buffer_c is None:
+        if previous is None:
+            return False, "buffer_sensor_unknown"
+        return bool(previous), "buffer_sensor_hold"
+    limit = float(threshold_c)
+    if float(buffer_c) > limit:
+        return True, "buffer_emergency_on"
+    if float(buffer_c) <= limit - EMERGENCY_HYSTERESIS_C:
+        return False, "buffer_emergency_off"
+    if previous is None:
+        return False, "buffer_emergency_hysteresis_unknown"
+    return bool(previous), "buffer_emergency_hysteresis_hold"
+
+
+def supply_allows_emergency(
+    *,
+    valve_present: bool,
+    supply_c,
+    supply_ok: bool,
+    valve_target_c,
+    deadband_c: float,
+    previous_allows,
+):
+    """Supply gate used whenever a valve target is known. No valve → allow.
+
+    Above the target every floor ON is refused, including the fireplace
+    dump. It returns only at target−deadband, so a reading that jitters
+    around the target does not toggle the pump (and therefore does not
+    make the mixer close and reopen) on every 12 s cycle.
+    """
+    if not valve_present:
+        return True, "no_valve"
+    if not supply_ok or supply_c is None or valve_target_c is None:
+        return False, "supply_unproven"
+    target = float(valve_target_c)
+    supply = float(supply_c)
+    if supply > target:
+        return False, "supply_above_target"
+    if supply <= target - float(deadband_c):
+        return True, "supply_below_deadband"
+    if previous_allows is False:
+        return False, "supply_deadband_hold"
+    return True, "supply_at_or_below_target"
+
+
 def decide_floor_pump(
     *,
     house_demand,
@@ -419,29 +511,47 @@ def decide_floor_pump(
     floor_hot_limit_c: float,
     heating_allowed: bool,
     sensor_ok: bool,
+    emergency: bool = False,
+    supply_allows: bool = True,
+    valve_ceiling: bool = False,
 ):
-    """R87 floor: (house OR fire dump) and not hot.
+    """R87 floor pump.
 
-    Missing floor sensor: never command ON (cannot prove floor-hot limit).
-    Proven idle (house+fire both False) still commands OFF — safe stop when
-    room/fire no longer need heat, so a stale floor probe cannot stick _5 ON.
+    Without a known valve target the old rule stays: house or fireplace
+    dump, off at 45 °C. With a known valve target those demands are also
+    off while supply is above that target. Emergency may add ON only
+    inside the same ceiling. It does not lift the target up to 45 °C.
+    A missing floor sensor never commands ON.
     """
     house = bool(house_demand) if house_demand is not None else False
     fire = bool(fire_demand) if fire_demand is not None else False
     if not sensor_ok or floor_c is None:
-        if house_demand is False and fire_demand is False:
+        if house_demand is False and fire_demand is False and not emergency:
             return False, "floor_idle_without_sensor", False
         if heating_allowed is False:
             return False, "floor_heating_blocked", False
         return None, "floor_sensor_hold", False
     floor_hot = floor_c >= floor_hot_limit_c
-    want = bool(heating_allowed) and (not floor_hot) and (house or fire)
-    reason = (
-        "floor_hot_limit" if floor_hot
-        else "floor_heating_blocked" if not heating_allowed
-        else "floor_demand" if want
-        else "floor_idle"
+    above_valve = bool(valve_ceiling) and not bool(supply_allows)
+    existing_want = (
+        bool(heating_allowed) and (not floor_hot) and (house or fire) and (not above_valve)
     )
+    emergency_add = (
+        bool(emergency) and bool(supply_allows) and bool(heating_allowed) and (not floor_hot)
+    )
+    want = existing_want or emergency_add
+    if floor_hot:
+        reason = "floor_hot_limit"
+    elif not heating_allowed:
+        reason = "floor_heating_blocked"
+    elif existing_want:
+        reason = "floor_demand"
+    elif emergency_add:
+        reason = "buffer_emergency_dump"
+    elif above_valve:
+        reason = "floor_above_valve_target"
+    else:
+        reason = "floor_idle"
     return want, reason, floor_hot
 
 
@@ -460,8 +570,21 @@ def decide_r87(
     previous_house_demand,
     previous_fire_on,
     now_local: datetime | None = None,
+    buffer_c=None,
+    buffer_ok: bool = False,
+    buffer_threshold_c=None,
+    previous_buffer_emergency=None,
+    valve_present: bool = False,
+    valve_target_c=None,
+    valve_deadband_c: float = VALVE_DEADBAND_C,
+    previous_supply_allows=None,
 ) -> dict:
-    """Pure R87 decision snapshot — comparable to VPS worker wants[]."""
+    """Pure R87 decision snapshot — comparable to VPS worker wants[].
+
+    valve_present with a numeric target caps every floor ON at that
+    target (deadband 0.5 °C). No valve, or no target, keeps the 45 °C
+    fireplace dump. Emergency does not raise the valve target.
+    """
     target, phase = active_house_target(house, now_local)
     house_demand, house_reason = decide_house_demand(
         room_c=room_c,
@@ -480,6 +603,21 @@ def decide_r87(
     )
     # Heat-dump demand for floor OR follows fireplace pump demand when known.
     fire_demand = True if fire_on is True else False if fire_on is False else None
+    emergency, emergency_reason = decide_buffer_emergency(
+        buffer_c=buffer_c,
+        buffer_ok=buffer_ok,
+        threshold_c=buffer_threshold_c,
+        previous=previous_buffer_emergency,
+    )
+    allows, allows_reason = supply_allows_emergency(
+        valve_present=valve_present,
+        supply_c=floor_c,
+        supply_ok=floor_ok,
+        valve_target_c=valve_target_c,
+        deadband_c=valve_deadband_c,
+        previous_allows=previous_supply_allows,
+    )
+    valve_ceiling = bool(valve_present) and valve_target_c is not None
     floor_on, floor_reason, floor_hot = decide_floor_pump(
         house_demand=house_demand,
         fire_demand=fire_demand,
@@ -487,6 +625,9 @@ def decide_r87(
         floor_hot_limit_c=floor_hot_limit_c,
         heating_allowed=heating_allowed,
         sensor_ok=floor_ok,
+        emergency=emergency,
+        supply_allows=allows,
+        valve_ceiling=valve_ceiling,
     )
     return {
         "house_demand": house_demand,
@@ -497,13 +638,30 @@ def decide_r87(
         "floor_pump": floor_on,
         "floor_reason": floor_reason,
         "floor_hot_limit": floor_hot,
+        "buffer_emergency": emergency,
+        "buffer_emergency_reason": emergency_reason,
+        "supply_allows_emergency": allows,
+        "supply_allows_reason": allows_reason,
+        "valve_ceiling": valve_ceiling,
+        "valve_target_c": valve_target_c,
         "heating_allowed": heating_allowed,
         "target_c": target,
         "active_program": phase,
         "room_c": room_c,
         "fire_c": fire_c,
         "floor_c": floor_c,
+        "buffer_c": buffer_c,
     }
+
+
+def _emergency_from_payload(payload: dict):
+    if "buffer_emergency" not in payload:
+        return None
+    block = payload.get("buffer_emergency")
+    if block is None:
+        return None
+    require(_valid_emergency(block), "buffer_emergency_invalid")
+    return block
 
 
 def _arm_config(
@@ -516,6 +674,7 @@ def _arm_config(
     registry,
     devices,
     note: str,
+    buffer_emergency=None,
 ) -> dict:
     """Write a valid armed config after hardware preflight. No relay writes."""
     _confirm_hardware(registry, devices)
@@ -533,6 +692,8 @@ def _arm_config(
         "fireplace": fireplace,
         "cycle_seconds": CYCLE_SECONDS,
     }
+    if buffer_emergency is not None:
+        cfg["buffer_emergency"] = buffer_emergency
     require(_valid_config(cfg, identity), "config_invalid")
     _atomic(CONFIG_PATH, cfg)
     _save_state(
@@ -585,6 +746,7 @@ def enable(*, identity: dict, payload: dict, read=None, registry=None, devices=N
     require(_valid_fire(fireplace), "fireplace_thresholds_invalid")
     heating_allowed = payload.get("heating_allowed", True)
     require(type(heating_allowed) is bool, "heating_allowed_invalid")
+    emergency = _emergency_from_payload(payload)
     if read is None or registry is None or devices is None:
         read, registry, devices, _ = _ha()
     return _arm_config(
@@ -596,6 +758,7 @@ def enable(*, identity: dict, payload: dict, read=None, registry=None, devices=N
         registry=registry,
         devices=devices,
         note="read_only_preflight_complete_no_pump_command",
+        buffer_emergency=emergency,
     )
 
 
@@ -626,6 +789,7 @@ def update_program(
     require(_valid_fire(fireplace), "fireplace_thresholds_invalid")
     heating_allowed = payload.get("heating_allowed")
     require(type(heating_allowed) is bool, "heating_allowed_invalid")
+    emergency = _emergency_from_payload(payload)
     with MODEL_LOCK:
         if not is_armed(identity):
             if read is None or registry is None or devices is None:
@@ -639,6 +803,7 @@ def update_program(
                 registry=registry,
                 devices=devices,
                 note="auto_armed_from_program_sync_no_pump_command",
+                buffer_emergency=emergency,
             )
             return {
                 "action": "local_armed_and_program_saved",
@@ -655,6 +820,11 @@ def update_program(
         cfg["house"] = house
         cfg["fireplace"] = fireplace
         cfg["heating_allowed"] = heating_allowed
+        if "buffer_emergency" in payload:
+            if emergency is None:
+                cfg.pop("buffer_emergency", None)
+            else:
+                cfg["buffer_emergency"] = emergency
         require(_valid_config(cfg, identity), "config_invalid")
         _atomic(CONFIG_PATH, cfg)
         _status(status="program_synced", heating_allowed=heating_allowed)
@@ -687,6 +857,18 @@ def cycle(*, identity: dict, read, registry, devices, switch, now_local=None) ->
         fire_ok = fire_c is not None
         floor_ok = floor_c is not None
         st = _state()
+        block = cfg.get("buffer_emergency")
+        buffer_c = None
+        buffer_ok = False
+        threshold = None
+        valve_present = False
+        valve_target = None
+        if isinstance(block, dict) and _valid_emergency(block):
+            buffer_c, _buffer_meta = _sensor(read, str(block["buffer_entity"]))
+            buffer_ok = buffer_c is not None
+            threshold = block["threshold_c"]
+            valve_present = bool(block["valve_present"])
+            valve_target = block["valve_target_c"]
         decision = decide_r87(
             room_c=room_c,
             room_ok=room_ok,
@@ -701,6 +883,14 @@ def cycle(*, identity: dict, read, registry, devices, switch, now_local=None) ->
             previous_house_demand=st.get("house_demand"),
             previous_fire_on=st.get("fire_pump_on"),
             now_local=now_local,
+            buffer_c=buffer_c,
+            buffer_ok=buffer_ok,
+            buffer_threshold_c=threshold,
+            previous_buffer_emergency=st.get("buffer_emergency"),
+            valve_present=valve_present,
+            valve_target_c=valve_target,
+            valve_deadband_c=VALVE_DEADBAND_C,
+            previous_supply_allows=st.get("supply_allows_emergency"),
         )
         floor_relay = _relay(read, FLOOR_PUMP)
         fire_relay = _relay(read, FIRE_PUMP)
@@ -718,6 +908,8 @@ def cycle(*, identity: dict, read, registry, devices, switch, now_local=None) ->
             fire_demand=decision["fire_demand"],
             floor_pump_on=(floor_relay == "on"),
             fire_pump_on=(fire_relay == "on"),
+            buffer_emergency=decision.get("buffer_emergency"),
+            supply_allows_emergency=decision.get("supply_allows_emergency"),
             last_decision=decision,
             room_meta=room_meta,
             fire_meta=fire_meta,
