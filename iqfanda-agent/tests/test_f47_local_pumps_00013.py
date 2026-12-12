@@ -846,8 +846,19 @@ class RegistryDrift225(unittest.TestCase):
         return rig
 
     def test_confirm_accepts_live_zha_device_reg_id(self):
-        rig = self.drifted_rig()
+        # Path 2 only: no ZHA entity inventory, so live device_reg_id must win.
+        rig = self.drifted_rig(include_entities=False)
         p._confirm_hardware(rig.registry, rig.devices)
+
+    def test_diagnose_enable_arms_via_live_reg_without_entity_inventory(self):
+        rig = self.drifted_rig(room=21.9, include_entities=False)
+        result = p.enable(
+            identity={"device_uuid": p.UUID},
+            payload=self.enable_payload(),
+            read=rig.read, registry=rig.registry, devices=rig.devices,
+        )
+        self.assertEqual(result["status"], "armed")
+        self.assertTrue(p.is_armed({"device_uuid": p.UUID}))
 
     def test_confirm_accepts_ieee_entity_inventory_when_device_id_missing(self):
         rig = self.drifted_rig(map_reg=None)
