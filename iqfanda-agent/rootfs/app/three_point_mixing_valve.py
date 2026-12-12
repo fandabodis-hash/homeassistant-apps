@@ -15,7 +15,7 @@ import os
 import threading
 import time
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable, Mapping, Optional, Sequence, Tuple
 
@@ -87,6 +87,16 @@ MANUAL_MODE_TIMEOUT_MIN_S = 60.0
 MANUAL_MODE_TIMEOUT_MAX_S = 900.0
 CHANNEL1_ROLES = ("open", "close")
 MANUAL_MODE = "local_manual_v1"
+# 0.1.222: any mixer lock → settle → prove OFF → CLOSE calibrate → resume.
+# Cap attempts so a stuck Zigbee channel cannot loop motor forever.
+LOCK_RECOVERY_MAX_ATTEMPTS = 10
+LOCK_RECOVERY_SETTLE_S = 5.0
+LOCK_RECOVERY_COOLDOWN_BASE_S = 20.0
+LOCK_RECOVERY_COOLDOWN_CAP_S = 300.0
+LOCK_RECOVERY_ALARM_CS = (
+    "Regulace zamčená — vyčerpány pokusy o automatickou kalibraci. "
+    "Čerpadla a vytápění běží dál. Zkontrolujte Zigbee ventil / Speciální → Kalibrace."
+)
 
 
 def _finite_temp(value, lo, hi):
@@ -2167,6 +2177,208 @@ class MixingValve:
             "position_percent": pos.get("position_percent"),
         }
 
+    def _lock_recovery_path(self) -> Path:
+        """Durable attempt counter beside status (survives calibrate_requested paint)."""
+        name = self.paths.status.name
+        if name.endswith("_status.json"):
+            return self.paths.status.with_name(
+                name[: -len("_status.json")] + "_lock_recovery.json"
+            )
+        return self.paths.status.with_name(self.paths.status.stem + "_lock_recovery.json")
+
+    def _lock_recovery_load(self) -> dict:
+        raw = self._load(self._lock_recovery_path())
+        return raw if isinstance(raw, dict) else {}
+
+    def _lock_recovery_save(self, data: dict) -> None:
+        blob = dict(data or {})
+        blob["updated_utc"] = datetime.now(timezone.utc).isoformat()
+        self._atomic(self._lock_recovery_path(), blob)
+
+    def _lock_recovery_reset(self) -> None:
+        self._lock_recovery_save(
+            {
+                "attempts": 0,
+                "exhausted": False,
+                "last_reason": None,
+                "next_attempt_utc": None,
+                "alarm_cs": None,
+            }
+        )
+
+    def _lock_recovery_cooldown_s(self, attempts_after: int) -> float:
+        """Exponential backoff after attempt N (1-based), capped."""
+        n = max(1, int(attempts_after))
+        delay = float(LOCK_RECOVERY_COOLDOWN_BASE_S) * (2.0 ** (n - 1))
+        return min(float(LOCK_RECOVERY_COOLDOWN_CAP_S), delay)
+
+    def _lock_recovery_telemetry(self, rec: dict | None = None) -> dict:
+        data = rec if isinstance(rec, dict) else self._lock_recovery_load()
+        attempts = int(data.get("attempts") or 0)
+        exhausted = bool(data.get("exhausted"))
+        return {
+            "lock_recovery_attempts": attempts,
+            "lock_recovery_max_attempts": int(LOCK_RECOVERY_MAX_ATTEMPTS),
+            "lock_recovery_exhausted": exhausted,
+            "lock_recovery_next_attempt_utc": data.get("next_attempt_utc"),
+            "lock_recovery_alarm_cs": (
+                LOCK_RECOVERY_ALARM_CS if exhausted else data.get("alarm_cs")
+            ),
+            "lock_recovery_last_reason": data.get("last_reason"),
+        }
+
+    def _handle_locked_recovery(
+        self,
+        *,
+        state: dict,
+        read,
+        switch,
+        store,
+        sleep,
+        pause_s: float,
+    ) -> str:
+        """Any mixer lock → settle/backoff → prove OFF → CLOSE calibrate → resume.
+
+        Returns loop hint: 'continue'. Never touches floor/fireplace pumps (R87).
+        After LOCK_RECOVERY_MAX_ATTEMPTS: fail-safe locked alarm, no motor ON.
+        """
+        reason = str(state.get("reason") or "") or "locked"
+        rec = self._lock_recovery_load()
+        tele = self._lock_recovery_telemetry(rec)
+        now = datetime.now(timezone.utc)
+
+        if bool(rec.get("exhausted")) or int(rec.get("attempts") or 0) >= int(
+            LOCK_RECOVERY_MAX_ATTEMPTS
+        ):
+            if not rec.get("exhausted"):
+                rec = {
+                    **rec,
+                    "exhausted": True,
+                    "attempts": int(LOCK_RECOVERY_MAX_ATTEMPTS),
+                    "last_reason": reason,
+                    "alarm_cs": LOCK_RECOVERY_ALARM_CS,
+                    "next_attempt_utc": None,
+                }
+                self._lock_recovery_save(rec)
+            try:
+                snap = self._relay_snapshot(read)
+            except Exception:
+                snap = {}
+            self._status(
+                "locked",
+                reason="lock_recovery_exhausted",
+                regulation_state="locked_alarm",
+                off_commands_ok=False,
+                **self._lock_recovery_telemetry(rec),
+                **{k: v for k, v in store.telemetry().items() if k != "motion"},
+                **{k: v for k, v in snap.items() if k != "motion"},
+                motion=snap.get("motion") or "hold",
+            )
+            self._pause_interruptible(sleep, pause_s, store=store)
+            return "continue"
+
+        next_raw = rec.get("next_attempt_utc")
+        next_at = None
+        if next_raw:
+            try:
+                next_at = datetime.fromisoformat(str(next_raw).replace("Z", "+00:00"))
+            except (TypeError, ValueError):
+                next_at = None
+        if next_at is not None and next_at.tzinfo is None:
+            next_at = next_at.replace(tzinfo=timezone.utc)
+        if next_at is not None and now < next_at:
+            wait_s = min(
+                float(pause_s),
+                max(1.0, (next_at - now).total_seconds()),
+            )
+            try:
+                snap = self._relay_snapshot(read)
+            except Exception:
+                snap = {}
+            self._status(
+                "locked",
+                reason=reason,
+                regulation_state="locked_recovery_wait",
+                **tele,
+                **{k: v for k, v in snap.items() if k != "motion"},
+                motion=snap.get("motion") or "hold",
+            )
+            self._pause_interruptible(sleep, wait_s, store=store)
+            return "continue"
+
+        # First attempt: short settle so Zigbee can settle after the fault.
+        if int(rec.get("attempts") or 0) == 0 and float(LOCK_RECOVERY_SETTLE_S) > 0:
+            sleep(float(LOCK_RECOVERY_SETTLE_S))
+
+        attempts = int(rec.get("attempts") or 0) + 1
+        cooldown = self._lock_recovery_cooldown_s(attempts)
+        next_attempt = datetime.now(timezone.utc) + timedelta(seconds=cooldown)
+
+        try:
+            snap = self._force_both_off(read, switch)
+            off_ok = True
+        except LocalSafetyStop:
+            snap = self._relay_snapshot(read)
+            off_ok = False
+
+        if not off_ok:
+            exhausted = attempts >= int(LOCK_RECOVERY_MAX_ATTEMPTS)
+            rec = {
+                "attempts": attempts,
+                "exhausted": exhausted,
+                "last_reason": reason,
+                "last_outcome": "off_unproven",
+                "next_attempt_utc": None if exhausted else next_attempt.isoformat(),
+                "alarm_cs": LOCK_RECOVERY_ALARM_CS if exhausted else None,
+            }
+            self._lock_recovery_save(rec)
+            self._status(
+                "locked",
+                reason=reason if not exhausted else "lock_recovery_exhausted",
+                regulation_state=(
+                    "locked_alarm" if exhausted else "locked_recovery_off_failed"
+                ),
+                off_commands_ok=False,
+                **self._lock_recovery_telemetry(rec),
+                **{k: v for k, v in snap.items() if k != "motion"},
+                motion=snap.get("motion") or "hold",
+            )
+            wait_s = min(float(pause_s), max(1.0, float(cooldown)))
+            self._pause_interruptible(sleep, wait_s, store=store)
+            return "continue"
+
+        # Both OFF proven — queue CLOSE calibration; loop executes it next.
+        # Still count this attempt; if calibrate later fails, cooldown applies.
+        rec = {
+            "attempts": attempts,
+            "exhausted": False,
+            "last_reason": reason,
+            "last_outcome": "calibrate_queued",
+            "next_attempt_utc": next_attempt.isoformat(),
+            "alarm_cs": None,
+        }
+        self._lock_recovery_save(rec)
+        store.request_calibration(mode="auto")
+        tele_pos = {
+            k: v
+            for k, v in store.telemetry().items()
+            if k not in ("motion", "calibration_mode", "calibration_phase")
+        }
+        self._status(
+            "calibrate_requested",
+            reason="lock_recovery_calibrate",
+            calibration_mode="auto",
+            calibration_seconds=self.profile.calibration_seconds,
+            calibration_phase="requested",
+            lock_recovery_trigger_reason=reason,
+            regulation_state="calibrating",
+            **self._lock_recovery_telemetry(rec),
+            **tele_pos,
+            **{k: v for k, v in snap.items() if k != "motion"},
+            motion="calibrating",
+        )
+        return "continue"
+
     def _pause_interruptible(self, sleep, pause_s: float, *, store=None, reason="settle_pause") -> None:
         """Settle wait that wakes early for queued calibrate or manual enter.
 
@@ -2194,6 +2406,11 @@ class MixingValve:
                     if prior_kind in ("hold", "locked", "calibrating", "armed")
                     else "local_running"
                 )
+                preserved = {
+                    k: prior[k]
+                    for k in prior
+                    if str(k).startswith("lock_recovery_")
+                }
                 payload = {
                     "action": prior.get("action") or "hold_settle_pause",
                     "reason": prior.get("reason") or reason,
@@ -2201,6 +2418,7 @@ class MixingValve:
                     "planned_pulse_s": planned,
                     "temperature_c": prior.get("temperature_c"),
                     "target_c": prior.get("target_c"),
+                    **preserved,
                     **snap,
                 }
                 if kind == "local_running":
@@ -2281,16 +2499,25 @@ class MixingValve:
                     sleep(2.0)
                     continue
                 # Idle watchdog: any stuck ON outside an active pulse/cal → force OFF.
+                # Skip while locked / calibrate queued — 0.1.222 lock recovery owns that.
                 status_now = self._load(self.paths.status)
+                status_kind = str(status_now.get("status") or "")
                 try:
                     idle_snap = self._relay_snapshot(read)
-                    if idle_snap.get("relays_both_on") or (
-                        not cal.get("active")
-                        and (
-                            idle_snap.get("relay_open") == "on"
-                            or idle_snap.get("relay_close") == "on"
+                    if status_kind not in (
+                        "pulse_active",
+                        "locked",
+                        "calibrating",
+                        "calibrate_requested",
+                    ) and (
+                        idle_snap.get("relays_both_on")
+                        or (
+                            not cal.get("active")
+                            and (
+                                idle_snap.get("relay_open") == "on"
+                                or idle_snap.get("relay_close") == "on"
+                            )
                         )
-                        and str(status_now.get("status") or "") != "pulse_active"
                     ):
                         try:
                             idle_snap = self._force_both_off(read, switch)
@@ -2373,12 +2600,14 @@ class MixingValve:
                         # Post-cal: both OFF proven inside _run_calibration_close.
                         # Re-verify before advertising regulate (dead-time).
                         snap = self._force_both_off(read, switch)
+                        self._lock_recovery_reset()
                         resume = {
                             **detail,
                             **snap,
                             "reason": "post_calibrate_regulate",
                             "regulation_state": "regulating",
                             "motion": snap.get("motion") or "hold",
+                            **self._lock_recovery_telemetry(),
                         }
                         self._status("local_running", **resume)
                         active = True
@@ -2419,38 +2648,18 @@ class MixingValve:
                     self._pause_interruptible(sleep, pause_s, store=store)
                     continue
                 if state.get("status") == "locked":
-                    # Recoverable lock: once both OFF proven, resume local loop.
-                    reason = str(state.get("reason") or "")
-                    recoverable = reason.startswith(
-                        ("calibrate_", "previous_pulse", "unclassified_", "relay_off", "idle_")
-                    ) or reason in (
-                        "off_readback_unproven",
-                        "off_command_failed",
-                        "pulse_on_or_wait_failed",
-                        "previous_pulse_interrupted",
-                        "relay_interlock_opposite_on",
-                        "off_watchdog_required",
-                        "relays_both_on_interlock",
+                    # 0.1.222: any lock → OFF prove → CLOSE calibrate → resume
+                    # (max LOCK_RECOVERY_MAX_ATTEMPTS). Pumps/R87 untouched.
+                    self._handle_locked_recovery(
+                        state=state,
+                        read=read,
+                        switch=switch,
+                        store=store,
+                        sleep=sleep,
+                        pause_s=pause_s,
                     )
-                    if recoverable:
-                        try:
-                            snap = self._force_both_off(read, switch)
-                            recovered = {**store.telemetry(), **snap}
-                            motion = recovered.pop("motion", None) or "hold"
-                            self._status(
-                                "local_running",
-                                reason="locked_recovered_" + reason,
-                                regulation_state="regulating",
-                                motion=motion,
-                                **recovered,
-                            )
-                            active = True
-                        except Exception:
-                            self._pause_interruptible(sleep, pause_s, store=store)
-                            continue
-                    else:
-                        self._pause_interruptible(sleep, pause_s, store=store)
-                        continue
+                    active = False
+                    continue
                 if not active:
                     snap = self._relay_snapshot(read)
                     boot = {**store.telemetry(), **snap}

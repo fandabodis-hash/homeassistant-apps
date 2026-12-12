@@ -846,32 +846,41 @@ class LocalMixerTests(unittest.TestCase):
         self.assertEqual(st.get("regulation_phase"),"closed_waiting_pump")
         self.assertEqual(rig.states[m.OPEN],"off")
         self.assertEqual(rig.states[m.CLOSE],"off")
-    def test_off_command_failed_lock_auto_recovers_when_both_off(self):
-        """Sticky lock bug: off_command_failed must recover once both OFF proven."""
+    def test_off_command_failed_lock_queues_calibrate_when_both_off(self):
+        """0.1.222: any lock → prove OFF → queue CLOSE calibrate (then resume)."""
+        import three_point_mixing_valve as tp
         rig=self.activate(Rig(temp=24.5))
         m._status("locked",reason="off_command_failed",off_commands_ok=False,
                   relay_open="off",relay_close="off")
+        seen={"cal_queued":False}
         ticks={"n":0}
         def sleep(s):
             ticks["n"]+=1
             st=m._load(m.STATUS_PATH)
-            # After unlock the same loop iteration may already regulate/settle.
-            if st.get("status")!="locked" and ticks["n"]>=1:
+            cal=m._load(m.CALIBRATION_PATH)
+            if (st.get("reason")=="lock_recovery_calibrate"
+                    or cal.get("active")
+                    or st.get("reason")=="post_calibrate_regulate"
+                    or st.get("last_calibrated_utc")):
+                seen["cal_queued"]=True
                 raise KeyboardInterrupt
             if ticks["n"]>40:
                 raise KeyboardInterrupt
-        with self.assertRaises(KeyboardInterrupt):
-            m.run_forever(
-                read=rig.read,registry=rig.registry,devices=rig.devices,
-                switch=rig.switch,sleep=sleep,pulse_wait=rig.sleep,
-                load_identity=lambda:{"device_uuid":m.UUID},
-            )
-        st=m._load(m.STATUS_PATH)
-        self.assertNotEqual(st.get("status"),"locked",st)
-        self.assertNotEqual(st.get("reason"),"off_command_failed")
-        self.assertIn((m.OPEN,True),rig.writes)
-    def test_off_command_failed_stays_locked_while_relay_stuck_on(self):
-        """Safety: do not unlock while a channel stays ON (idle may re-tag reason)."""
+        with patch.object(tp,"LOCK_RECOVERY_SETTLE_S",0.0), patch.object(
+            tp,"LOCK_RECOVERY_COOLDOWN_BASE_S",0.01
+        ), patch.object(tp,"LOCK_RECOVERY_COOLDOWN_CAP_S",0.01):
+            with self.assertRaises(KeyboardInterrupt):
+                m.run_forever(
+                    read=rig.read,registry=rig.registry,devices=rig.devices,
+                    switch=rig.switch,sleep=sleep,pulse_wait=lambda _s: None,
+                    load_identity=lambda:{"device_uuid":m.UUID},
+                )
+        self.assertTrue(seen["cal_queued"])
+        self.assertIn((m.CLOSE,True),rig.writes)
+        self.assertNotEqual(m._load(m.STATUS_PATH).get("status"),"locked")
+    def test_lock_recovery_exhausts_after_ten_stuck_on(self):
+        """After N=10 failed OFF proves, fail-safe alarm — no motor ON, pumps untouched."""
+        import three_point_mixing_valve as tp
         rig=self.activate(Rig(temp=28.0))
         rig.states[m.OPEN]="on"
         m._status("locked",reason="off_command_failed",off_commands_ok=False,
@@ -885,19 +894,67 @@ class LocalMixerTests(unittest.TestCase):
         ticks={"n":0}
         def sleep(s):
             ticks["n"]+=1
-            if ticks["n"]>=6:
+            st=m._load(m.STATUS_PATH)
+            if st.get("lock_recovery_exhausted") or st.get("reason")=="lock_recovery_exhausted":
                 raise KeyboardInterrupt
-        with self.assertRaises(KeyboardInterrupt):
-            m.run_forever(
-                read=rig.read,registry=rig.registry,devices=rig.devices,
-                switch=sticky,sleep=sleep,pulse_wait=lambda _s: None,
-                load_identity=lambda:{"device_uuid":m.UUID},
-            )
+            if ticks["n"]>400:
+                raise KeyboardInterrupt
+        with patch.object(tp,"LOCK_RECOVERY_SETTLE_S",0.0), patch.object(
+            tp,"LOCK_RECOVERY_COOLDOWN_BASE_S",0.0
+        ), patch.object(tp,"LOCK_RECOVERY_COOLDOWN_CAP_S",0.0), patch.object(
+            tp,"LOCK_RECOVERY_MAX_ATTEMPTS",10
+        ):
+            with self.assertRaises(KeyboardInterrupt):
+                m.run_forever(
+                    read=rig.read,registry=rig.registry,devices=rig.devices,
+                    switch=sticky,sleep=sleep,pulse_wait=lambda _s: None,
+                    load_identity=lambda:{"device_uuid":m.UUID},
+                )
         st=m._load(m.STATUS_PATH)
+        rec=m._load(Path(m.STATUS_PATH).with_name(
+            m.STATUS_PATH.name.replace("_status.json","_lock_recovery.json")
+        ))
         self.assertEqual(st.get("status"),"locked")
-        self.assertIn("off_",str(st.get("reason") or ""))
+        self.assertTrue(st.get("lock_recovery_exhausted") or rec.get("exhausted"),(st,rec))
+        self.assertEqual(int(rec.get("attempts") or st.get("lock_recovery_attempts") or 0),10)
+        self.assertEqual(st.get("lock_recovery_max_attempts") or 10,10)
+        alarm=str(st.get("lock_recovery_alarm_cs") or rec.get("alarm_cs") or "")
+        self.assertIn("kalibraci",alarm.lower())
         self.assertNotIn((m.CLOSE,True),rig.writes)
         self.assertNotIn((m.OPEN,True),rig.writes)
+    def test_lock_recovery_completes_calibrate_and_resumes(self):
+        """Pump-off-style lock: recovery CLOSE calibrate then regulate again."""
+        import three_point_mixing_valve as tp
+        rig=self.activate(Rig(temp=24.5))
+        m._status("locked",reason="off_command_failed",off_commands_ok=False,
+                  relay_open="off",relay_close="off")
+        ticks={"n":0}
+        def sleep(s):
+            ticks["n"]+=1
+            st=m._load(m.STATUS_PATH)
+            if (st.get("status")=="local_running"
+                    and st.get("reason")=="post_calibrate_regulate"):
+                raise KeyboardInterrupt
+            if (st.get("status")=="local_running"
+                    and st.get("lock_recovery_attempts")==0
+                    and ticks["n"]>5):
+                raise KeyboardInterrupt
+            if ticks["n"]>60:
+                raise KeyboardInterrupt
+        with patch.object(tp,"LOCK_RECOVERY_SETTLE_S",0.0), patch.object(
+            tp,"LOCK_RECOVERY_COOLDOWN_BASE_S",0.01
+        ), patch.object(tp,"LOCK_RECOVERY_COOLDOWN_CAP_S",0.01):
+            with self.assertRaises(KeyboardInterrupt):
+                m.run_forever(
+                    read=rig.read,registry=rig.registry,devices=rig.devices,
+                    switch=rig.switch,sleep=sleep,pulse_wait=lambda _s: None,
+                    load_identity=lambda:{"device_uuid":m.UUID},
+                )
+        st=m._load(m.STATUS_PATH)
+        self.assertNotEqual(st.get("status"),"locked",st)
+        self.assertFalse(st.get("lock_recovery_exhausted"))
+        self.assertEqual(st.get("lock_recovery_attempts"),0)
+        self.assertIn((m.CLOSE,True),rig.writes)
     def test_runtime_repeats_adaptive_pulses_with_settle_pause(self):
         # 0.1.214: same OWON sample still gets repeated timed pulses + adaptive pause.
         rig=self.activate(Rig(temp=32.0,age=2))
