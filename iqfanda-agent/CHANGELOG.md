@@ -1,5 +1,12 @@
 # TNG IQ FANDA Agent – poznámky k vydání
 
+## 0.1.221 – F47 mixing unlock off_command_failed (00013)
+
+- `_force_both_off`: když jsou obě relé **prokazatelně OFF**, přechodná výjimka HA/Zigbee `turn_off` už nezpůsobí sticky `off_command_failed` (typicky po krbu → pump-off close).
+- Supervisor: `off_command_failed` je **auto-recoverable** po opětovném prove both-OFF (stejně jako `off_readback_unproven`). Stuck ON zůstává zamčený.
+- Replay: flake OFF při pump-off close; sticky lock → recover; stuck OPEN bez unlock. Ostatní funkce beze změny.
+- **Nenasazovat bez schválení.** Okamžité odblokování bez nové verze: portál Speciální → Kalibrace (CLOSE).
+
 ## 0.1.220 – F47 R87 fireplace sensor freshness (00013)
 
 - R87 `_sensor`: bere **nejčerstvější** z `last_reported` / `last_updated` (≤300 s). Samotné chybějící/stale `last_reported` u SNZB krbu už nezpůsobí `fire_sensor_hold`, když HA drží aktuální hodnotu.

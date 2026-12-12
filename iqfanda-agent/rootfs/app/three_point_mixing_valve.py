@@ -1076,9 +1076,12 @@ class MixingValve:
                     ok = False
                     break
                 time.sleep(0.15)
-            if ok and not errors:
+            if ok:
+                # Proven both-OFF is the safety invariant. Transient switch()
+                # exceptions (Zigbee/HA flake) must not sticky-lock when relays
+                # already read OFF — common after fireplace → pump-off close.
                 return last_snap
-            # OFF raised (optimistic HA) or readback not yet both OFF — keep retrying.
+            # Readback not yet both OFF — keep retrying (and re-issue OFF).
         if errors:
             raise LocalSafetyStop("off_command_failed")
         raise LocalSafetyStop("off_readback_unproven")
@@ -1199,7 +1202,8 @@ class MixingValve:
         if off_problem is not None:
             raise off_problem
         self.require(proven, "off_readback_unproven")
-        self.require(not off_errors, "off_command_failed")
+        # off_errors during watchdog/interlock are advisory once both OFF proven;
+        # sticky off_command_failed after a proven OFF caused false fireplace locks.
         self.require(not watchdog_used.is_set(), "off_watchdog_required")
         # Position follows real ON time when the clock advanced; injected test waits
         # that do not move monotonic still credit the commanded pulse length.
@@ -1324,7 +1328,6 @@ class MixingValve:
         self.require(problem is None, "pulse_on_or_wait_failed")
         self.require(not interlock_trip.is_set(), "relay_interlock_opposite_on")
         self.require(proven, "off_readback_unproven")
-        self.require(not off_errors, "off_command_failed")
         self.require(not watchdog_used.is_set(), "off_watchdog_required")
         applied = (
             round(min(remaining, elapsed), 3)
@@ -2139,7 +2142,7 @@ class MixingValve:
         if interlock_trip.is_set():
             store.abort_calibration("relay_interlock_opposite_on")
             raise LocalSafetyStop("relay_interlock_opposite_on")
-        if not proven or off_errors or watchdog_used.is_set():
+        if not proven or watchdog_used.is_set():
             store.abort_calibration("off_unproven_during_calibrate")
             raise LocalSafetyStop(
                 "off_watchdog_required" if watchdog_used.is_set() else "off_readback_unproven"
@@ -2422,6 +2425,7 @@ class MixingValve:
                         ("calibrate_", "previous_pulse", "unclassified_", "relay_off", "idle_")
                     ) or reason in (
                         "off_readback_unproven",
+                        "off_command_failed",
                         "pulse_on_or_wait_failed",
                         "previous_pulse_interrupted",
                         "relay_interlock_opposite_on",
