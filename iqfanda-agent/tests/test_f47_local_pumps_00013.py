@@ -174,7 +174,12 @@ class R87DecisionParity(unittest.TestCase):
         self.assertTrue(d["floor_pump"])
 
     def test_08_floor_hot_blocks_even_with_fire_dump(self):
-        d = self.decide(room_c=18.0, fire_c=60.0, floor_c=45.0)
+        # 45 °C is a legal valve target. The pump stops at the mixer hard limit.
+        at_valve_max = self.decide(room_c=18.0, fire_c=60.0, floor_c=45.0)
+        self.assertFalse(at_valve_max["floor_hot_limit"])
+        self.assertTrue(at_valve_max["floor_pump"])
+        self.assertTrue(at_valve_max["fire_pump"])
+        d = self.decide(room_c=18.0, fire_c=60.0, floor_c=48.0)
         self.assertTrue(d["floor_hot_limit"])
         self.assertFalse(d["floor_pump"])
         self.assertTrue(d["fire_pump"])  # fireplace still protected
@@ -334,7 +339,7 @@ class LocalPumpsRuntime(unittest.TestCase):
         self.assertEqual(report["decision"]["fire_reason"], "fire_on_threshold")
 
     def test_floor_hot_turns_floor_off_keeps_fire(self):
-        _, rig = self.arm(Rig(room=18.0, fire=60.0, floor=46.0))
+        _, rig = self.arm(Rig(room=18.0, fire=60.0, floor=48.0))
         rig.states[p.FLOOR_PUMP] = "on"
         rig.states[p.FIRE_PUMP] = "off"
         report = p.cycle(
@@ -345,6 +350,42 @@ class LocalPumpsRuntime(unittest.TestCase):
         self.assertIn((p.FLOOR_PUMP, False), rig.writes)
         self.assertIn((p.FIRE_PUMP, True), rig.writes)
         self.assertFalse(report["decision"]["floor_pump"])
+
+    def test_portal_22_vs_23_keeps_floor_on_at_45(self):
+        """12.12 evening: room 22, target 23, h 0.2, fire 44, supply 45.9.
+
+        ON is at <= 22.8, so this is not the hysteresis band. The old
+        >=45 stop turned _5 off and the mixer then waited closed.
+        """
+        rig = Rig(room=22.0, fire=44.0, floor=45.9)
+        rig.states[p.FLOOR_PUMP] = "off"
+        rig.states[p.FIRE_PUMP] = "on"
+        self.arm(rig)
+        p.update_program(
+            identity={"device_uuid": p.UUID},
+            payload={
+                "serial": p.SERIAL,
+                "mode": "local_r87_program_sync",
+                "heating_allowed": True,
+                "house": house_cfg(constant_target_c=23.0, hysteresis_c=0.2),
+                "fireplace": fire_cfg(on_c=44.0, off_c=39.0),
+            },
+            read=rig.read, registry=rig.registry, devices=rig.devices,
+        )
+        rig.writes.clear()
+        report = p.cycle(
+            identity={"device_uuid": p.UUID},
+            read=rig.read, registry=rig.registry, devices=rig.devices,
+            switch=rig.switch,
+        )
+        decision = report["decision"]
+        self.assertTrue(decision["house_demand"])
+        self.assertEqual(decision["house_reason"], "house_demand")
+        self.assertTrue(decision["fire_pump"])
+        self.assertFalse(decision["floor_hot_limit"])
+        self.assertTrue(decision["floor_pump"])
+        self.assertEqual(decision["floor_reason"], "floor_demand")
+        self.assertIn((p.FLOOR_PUMP, True), rig.writes)
 
     def test_program_sync_updates_thresholds_on_disk(self):
         self.arm()
@@ -499,7 +540,7 @@ class OfflineReplayFireplaceBurn(unittest.TestCase):
             (1, 50.0, 29.0, 22.0),  # hysteresis unknown → hold fire
             (2, 55.0, 30.0, 22.0),  # ON fire + floor dump
             (3, 60.0, 34.0, 22.0),
-            (4, 58.0, 45.0, 22.0),  # floor hot → floor OFF, fire stays
+            (4, 58.0, 48.0, 22.0),  # floor overheat → floor OFF, fire stays
             (5, 50.0, 40.0, 22.0),  # fire hold ON, floor dump resumes
             (6, 45.0, 36.0, 22.0),  # fire OFF
             (7, 44.0, 34.0, 22.0),

@@ -1,11 +1,18 @@
 # TNG IQ FANDA Agent – poznámky k vydání
 
+## 0.1.229 – F47 R87 čerpadlo podlahy nezhasíná na cíli ventilu (00013)
+
+- **Příčina:** `_5` padalo při přívodu `>= 45 °C`. Cíl ventilu smí být právě 45 °C a tvrdý strop směšovače je 48 °C. Jakmile přívod došel na cíl, R87 čerpadlo vypnulo a směšovač přešel do `closed_waiting_pump` („Zavřeno (čeká na čerpadlo)“). Místnost 22 °C při cíli 23 °C a hysterezi 0,2 °C už poptávku má (zapnutí při `≤ 22,8`). Krb přitom může dál běžet.
+- 0.1.227 navíc zastavovalo poptávku domu i odvod z krbu, když byl přívod nad cílem ventilu. Ventil bez čerpadla nemůže přívod směšovat dolů, jen čeká zavřený.
+- Čerpadlo domu a krbu běží dál, dokud přívod nedosáhne 48 °C. Zákon ventilu 0.1.228 nad 45 °C jen zavírá; čerpadlo musí zůstat zapnuté, aby to zavření proběhlo. Havárie AKU pořád přidává zapnutí jen na cíli ventilu nebo pod ním. Uložený klíč `floor_hot_limit_c` zůstává 45, aby se už ozbrojený config neodbrojil.
+- **Nenasazovat bez schválení.**
+
 ## 0.1.228 – univerzální třícestný ventil (pásmo, bez kmitání na nedosažitelném cíli)
 
 - Zákon `decide_three_point` není vázaný na 00013. Entity, šířka pásma a strop jsou parametry profilu. 00013 jede se stávající konfigurací na disku.
 - Pod pásmem (cíl−2 °C) ventil jen otevírá, na 100 % čeká bez časového limitu a nezavírá jen proto, že aku nebo TČ cíl nedá.
 - Po dosažení cíle zavírá pomalu do pásma cíl−2 až cíl a v pásmu se posouvá krátkými kroky. Nad cíl ani nad 45 °C neotevírá.
-- Vypnuté čerpadlo okruhu dál zavře ventil na 0 % a čeká. Kalibrace, zámky, stale čidlo, lock recovery a settle pauzy zůstávají. `decide_floor_pump` se nemění.
+- Vypnuté čerpadlo okruhu dál zavře ventil na 0 % a čeká. Kalibrace, zámky, stale čidlo, lock recovery a settle pauzy zůstávají. `decide_floor_pump` se v 0.1.228 nemění.
 
 ## 0.1.227 – F47 R87 havarijní odvod z AKU a strop ventilu (00013)
 

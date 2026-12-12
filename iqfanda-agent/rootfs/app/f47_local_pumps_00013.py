@@ -1,7 +1,7 @@
 """F47 R87 local port: 00013 fireplace/floor pumps on Agent HA only.
 
 1:1 with documented R87/R87R1 decision contract (+ 0.1.223 thermostat ±h):
-- Floor pump _5: (house_demand OR fire_heat_dump) AND not floor_hot (>=45 C)
+- Floor pump _5: (house_demand OR fire_heat_dump) AND not floor overheat (>=48 C)
 - House demand: ON at target−h, OFF at target+h, hold inside ±h (default h=0.2)
 - Fireplace pump _6: on_c / off_c hysteresis; between limits hold previous
 - Missing floor sensor → no ON; proven idle (no house/fire) still OFF
@@ -17,10 +17,14 @@
   REGISTRY while it regulates, so 0.1.225 still raises pump_registry_drift
   for the pump pair (diagnose 16:11 UTC).
 - 0.1.227: optional buffer_emergency. AKU above the threshold can add floor
-  ON even when the house is satisfied. If a valve target is known, every
-  floor ON (house, fireplace dump, emergency) stops above that target.
-  Without a valve target the old 45 °C fireplace dump stays. Emergency
-  never raises the valve target toward 45 °C. Hard cap remains 45 °C.
+  ON even when the house is satisfied. Emergency does not raise the valve
+  target. 0.1.227 also stopped house demand and the fireplace dump while
+  supply sat above that target; 0.1.229 takes that gate off those two,
+  because the mixer then closes and waits for the pump.
+- 0.1.229: pump overheat stop is 48 °C, the mixer hard limit, above the UI
+  valve maximum of 45 °C. The stored floor_hot_limit_c key stays 45 so an
+  already-armed config does not disarm. A supply of 45 °C (the user's
+  valve target, AKU 45.9) must not kill _5.
 """
 from __future__ import annotations
 
@@ -51,7 +55,14 @@ CONFIG_PATH = Path("/config/f47_00013_local_pumps_r87.json")
 STATUS_PATH = Path("/config/f47_00013_local_pumps_r87_status.json")
 STATE_PATH = Path("/config/f47_00013_local_pumps_r87_state.json")
 CYCLE_SECONDS = 12.0
+# Stored on disk. Must stay 45 so a config armed by 0.1.226/0.1.227
+# still passes _valid_config. It is also the highest valve target.
 FLOOR_HOT_LIMIT_C = 45.0
+# Runtime pump stop. Matches three_point_mixing_valve max_supply_c.
+# The mixer comment requires the hard stop to sit above target_max 45 °C.
+# Cutting _5 at 45 made the valve close (closed_waiting_pump) the moment
+# supply reached a legal target, so the room got no heat.
+FLOOR_OVERHEAT_C = 48.0
 MAX_SENSOR_AGE_S = 300.0
 PRAGUE = ZoneInfo("Europe/Prague")
 MODEL_LOCK = threading.Lock()
@@ -472,6 +483,14 @@ def decide_buffer_emergency(*, buffer_c, buffer_ok: bool, threshold_c, previous)
     return bool(previous), "buffer_emergency_hysteresis_hold"
 
 
+def pump_overheat_c(floor_hot_limit_c: float) -> float:
+    """Effective _5 stop. Legacy stored 45 °C maps to the mixer hard limit."""
+    configured = float(floor_hot_limit_c)
+    if configured <= FLOOR_HOT_LIMIT_C:
+        return FLOOR_OVERHEAT_C
+    return configured
+
+
 def supply_allows_emergency(
     *,
     valve_present: bool,
@@ -481,12 +500,13 @@ def supply_allows_emergency(
     deadband_c: float,
     previous_allows,
 ):
-    """Supply gate used whenever a valve target is known. No valve → allow.
+    """Gate for the AKU emergency add only. No valve → allow.
 
-    Above the target every floor ON is refused, including the fireplace
-    dump. It returns only at target−deadband, so a reading that jitters
-    around the target does not toggle the pump (and therefore does not
-    make the mixer close and reopen) on every 12 s cycle.
+    House demand and the fireplace dump do not use this. Stopping _5
+    because supply is a little above the valve target makes the mixer
+    close and wait, so the valve can no longer mix the water down.
+    Emergency still returns only at target−deadband, so a jittering
+    AKU dump does not toggle _5 on every 12 s cycle.
     """
     if not valve_present:
         return True, "no_valve"
@@ -517,10 +537,11 @@ def decide_floor_pump(
 ):
     """R87 floor pump.
 
-    Without a known valve target the old rule stays: house or fireplace
-    dump, off at 45 °C. With a known valve target those demands are also
-    off while supply is above that target. Emergency may add ON only
-    inside the same ceiling. It does not lift the target up to 45 °C.
+    House demand or fireplace dump, off only at the mixer hard limit
+    (48 °C when the stored key is still 45). The valve target does not
+    stop those two: the mixer regulates supply while _5 runs, and it
+    closes to wait when _5 is off. Emergency may add ON only while
+    supply is at or under the valve target. It does not lift that target.
     A missing floor sensor never commands ON.
     """
     house = bool(house_demand) if house_demand is not None else False
@@ -531,10 +552,10 @@ def decide_floor_pump(
         if heating_allowed is False:
             return False, "floor_heating_blocked", False
         return None, "floor_sensor_hold", False
-    floor_hot = floor_c >= floor_hot_limit_c
+    floor_hot = floor_c >= pump_overheat_c(floor_hot_limit_c)
     above_valve = bool(valve_ceiling) and not bool(supply_allows)
     existing_want = (
-        bool(heating_allowed) and (not floor_hot) and (house or fire) and (not above_valve)
+        bool(heating_allowed) and (not floor_hot) and (house or fire)
     )
     emergency_add = (
         bool(emergency) and bool(supply_allows) and bool(heating_allowed) and (not floor_hot)
@@ -581,9 +602,10 @@ def decide_r87(
 ) -> dict:
     """Pure R87 decision snapshot — comparable to VPS worker wants[].
 
-    valve_present with a numeric target caps every floor ON at that
-    target (deadband 0.5 °C). No valve, or no target, keeps the 45 °C
-    fireplace dump. Emergency does not raise the valve target.
+    A known valve target gates only the AKU emergency add (deadband
+    0.5 °C). House demand and the fireplace dump stay on so the mixer
+    can hold that target. The pump stops at 48 °C. Emergency does not
+    raise the valve target.
     """
     target, phase = active_house_target(house, now_local)
     house_demand, house_reason = decide_house_demand(
