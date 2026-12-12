@@ -525,5 +525,109 @@ class OfflineReplayFireplaceBurn(unittest.TestCase):
             prev_fire = report["fire_relay"] == "on"
 
 
+class RealisticPortalHysteresisReplay(unittest.TestCase):
+    """Live 12.12 portal path: 22.2/21.5/h=0.2 + up/down ±h + dump + stale floor."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        root = Path(self.tmp.name)
+        for path_name, attr in (
+            (root / "cfg.json", "CONFIG_PATH"),
+            (root / "status.json", "STATUS_PATH"),
+            (root / "state.json", "STATE_PATH"),
+        ):
+            patcher = patch.object(p, attr, path_name)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.house = house_cfg(constant_target_c=21.5, hysteresis_c=0.2)
+
+    def arm(self, rig):
+        p.enable(
+            identity={"device_uuid": p.UUID},
+            payload={
+                "serial": p.SERIAL,
+                "mode": "local_r87_ha_only_v1",
+                "handoff": "vps_r87_stopped",
+                "heating_allowed": True,
+                "house": self.house,
+                "fireplace": fire_cfg(55.0, 45.0),
+            },
+            read=rig.read, registry=rig.registry, devices=rig.devices,
+        )
+
+    def cycle(self, rig):
+        return p.cycle(
+            identity={"device_uuid": p.UUID},
+            read=rig.read, registry=rig.registry, devices=rig.devices,
+            switch=rig.switch,
+        )
+
+    def test_screenshot_22_2_target_21_5_turns_floor_off(self):
+        rig = Rig(room=22.2, fire=24.9, floor=25.6)
+        rig.states[p.FLOOR_PUMP] = "on"
+        self.arm(rig)
+        report = self.cycle(rig)
+        self.assertFalse(report["decision"]["house_demand"])
+        self.assertFalse(report["decision"]["floor_pump"])
+        self.assertIn((p.FLOOR_PUMP, False), rig.writes)
+
+    def test_room_path_up_and_down_through_hysteresis(self):
+        # target 21.5 / h 0.2 → ON ≤ 21.3, OFF ≥ 21.7, hold (21.3, 21.7)
+        rig = Rig(room=21.0, fire=30.0, floor=28.0)
+        self.arm(rig)
+        path = [
+            (21.0, True),   # cold → ON
+            (21.4, True),   # in band, hold ON
+            (21.6, True),   # still below target+h, hold ON
+            (21.7, False),  # ≥ target+h → OFF
+            (21.5, False),  # in band, hold OFF
+            (21.4, False),  # still above target−h, hold OFF
+            (21.3, True),   # ≤ target−h → ON
+        ]
+        for room, want_floor in path:
+            rig.values[p.ROOM_SENSOR] = room
+            rig.writes.clear()
+            report = self.cycle(rig)
+            self.assertEqual(
+                report["decision"]["floor_pump"], want_floor,
+                msg=f"room={room}",
+            )
+            self.assertEqual(report["decision"]["house_demand"], want_floor)
+
+    def test_fire_dump_overrides_satisfied_house(self):
+        rig = Rig(room=22.2, fire=56.0, floor=30.0)
+        self.arm(rig)
+        report = self.cycle(rig)
+        self.assertFalse(report["decision"]["house_demand"])
+        self.assertTrue(report["decision"]["fire_demand"])
+        self.assertTrue(report["decision"]["floor_pump"])
+
+    def test_stale_floor_still_offs_when_house_and_fire_idle(self):
+        """Stale floor must not keep _5 ON once room+fire no longer demand heat."""
+        rig = Rig(room=22.2, fire=24.0, floor=30.0, age=3)
+        rig.states[p.FLOOR_PUMP] = "on"
+        self.arm(rig)
+        stale = (datetime.now(timezone.utc) - timedelta(seconds=900)).isoformat()
+
+        def read_stale_floor(entity):
+            if entity == p.FLOOR_SENSOR:
+                return {"state": "30.0", "last_reported": stale}
+            return rig.read(entity)
+
+        report = p.cycle(
+            identity={"device_uuid": p.UUID},
+            read=read_stale_floor, registry=rig.registry, devices=rig.devices,
+            switch=rig.switch,
+        )
+        self.assertFalse(report["decision"]["house_demand"])
+        self.assertFalse(report["decision"]["fire_demand"])
+        self.assertFalse(report["decision"]["floor_pump"])
+        self.assertEqual(
+            report["decision"]["floor_reason"], "floor_idle_without_sensor",
+        )
+        self.assertIn((p.FLOOR_PUMP, False), rig.writes)
+
+
 if __name__ == "__main__":
     unittest.main()
