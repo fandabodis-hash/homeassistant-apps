@@ -1,5 +1,13 @@
 # TNG IQ FANDA Agent – poznámky k vydání
 
+## 0.1.223 – F47 R87 floor pump ± room hysteresis (00013)
+
+- Domovní poptávka: **ON** při `target − h`, **OFF** při `target + h`, hold v pásmu ±h (default `h=0.2` z `house_thermostat_v1`).
+- Podlahové `_5`: při prokazatelně nulové poptávce (dům+krb OFF) vypne i bez čerstvého podlahového čidla; ON bez podlahového čidla ne.
+- Cloud `zigbee_switch_set` na `_5`/`_6` se odmítá jen když je lokální R87 **armed** (neplatný zbytek configu už neblokuje obě cesty).
+- Replay: screenshot 22,2/21,5 → floor OFF; hold nad cílem do +h; chybějící floor sensor + idle → OFF. Krb dump, mixer lock-recovery a pump-off safe-close beze změny.
+- **Nenasazovat bez schválení.**
+
 ## 0.1.222 – F47 mixer lock auto-calibrate recovery (00013)
 
 - Jakýkoli `status=locked` → krátký settle → prove both-OFF → fronta CLOSE kalibrace → obnovení řízení dle programu/setpointu.
