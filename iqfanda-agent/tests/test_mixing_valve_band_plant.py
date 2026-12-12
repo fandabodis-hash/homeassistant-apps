@@ -121,13 +121,14 @@ class DecideThreePointTests(unittest.TestCase):
         )
         self.assertEqual(opening["action"], "open")
         self.assertNotEqual(opening["action"], "close")
-        eased = tp.decide_three_point(
+        # After a prior hot run, still open fully when short of the band —
+        # 100 % without the target is not a fault (Fanda).
+        again = tp.decide_three_point(
             supply_c=42.0, target_c=45.0, position_percent=40.0, pump_on=True,
-            source_has_exceeded=True,
         )
-        self.assertEqual(eased["state"], "holding")
-        self.assertEqual(eased["action"], "open")
-        self.assertEqual(eased["reason"], "ease_after_hot")
+        self.assertEqual(again["state"], "opening")
+        self.assertEqual(again["action"], "open")
+        self.assertEqual(again["reason"], "below_band")
 
     def test_above_target_and_ceiling_only_close(self):
         above = tp.decide_three_point(
@@ -260,6 +261,87 @@ class BandPlantReplay(unittest.TestCase):
         self.assertEqual(rig.writes.count((m.CLOSE, True)), 0)
         self.assertGreaterEqual(self._position(), 99.0)
         self.assertLess(temp, 38.0)
+
+    def test_fanda_cold_wait_then_slow_rise_into_band(self):
+        """Fanda: cold AKU → hold 100 %; then source rises past target → ease into band.
+
+        No slam to 0 %, no pump off, no treating 100 %-without-target as a fault.
+        """
+        import f47_local_pumps_00013 as pumps
+        from test_f47_local_pumps_00013 import fire_cfg, house_cfg
+
+        rig = _Rig(temp=30.0)
+        self.arm(rig, 42.0)
+        self._seed(10.0)
+        actual = 30.0
+        seen = 30.0
+        sim_s = 0.0
+        trail = [(0.0, 30.0)]
+        base = datetime(2026, 12, 12, 18, 0, tzinfo=timezone.utc)
+        hot_since = None
+        latched = False
+        t_hot = 36.0
+        waited = False
+        closed_after = False
+        slams = 0
+        pump_offs = 0
+        # Reach 100 % and wait on a cold source, then heat the source so the
+        # delayed supply climbs past the target and the valve must close into
+        # the band — without slamming to 0 % or dropping the pump.
+        for i in range(90):
+            if waited and t_hot < 45.0:
+                # Hot enough to cross the 42 °C target into the band / just
+                # over it, but not a sustained ≥48 °C floor overheat.
+                t_hot = 48.0
+            now = base + timedelta(seconds=sim_s)
+            decision = pumps.decide_r87(
+                room_c=22.0, room_ok=True, fire_c=44.0, fire_ok=True,
+                floor_c=seen, floor_ok=True,
+                house=house_cfg(constant_target_c=23.0, hysteresis_c=0.2),
+                fireplace=fire_cfg(44.0, 39.0),
+                heating_allowed=True, floor_hot_limit_c=45.0,
+                previous_house_demand=True, previous_fire_on=True,
+                now_utc=now, previous_overheat_latched=latched,
+                floor_hot_since=hot_since,
+            )
+            if decision["floor_pump"] is False:
+                pump_offs += 1
+            pump_on = bool(decision["floor_pump"])
+            latched = bool(decision["floor_overheat_latched"])
+            hot_since = decision["floor_hot_since"]
+            rig.pump = "on" if pump_on else "off"
+            rig.temp = seen
+            rig.reported_at = datetime.now(timezone.utc)
+            out = m.cycle(
+                identity={"device_uuid": m.UUID},
+                read=rig.read, registry=rig.registry, devices=rig.devices,
+                switch=rig.switch, wait=rig.sleep,
+                pump_off_for_s=None if pump_on else 0.0,
+            )
+            if out["action"] == "closing_pump_off_done":
+                slams += 1
+            if out["action"] == "hold_waiting_for_target":
+                waited = True
+                self.assertGreaterEqual(self._position(), 99.0)
+            if waited and out["action"] == "close":
+                closed_after = True
+            if out["action"] in ("open", "close"):
+                dt = float(out["seconds"]) + float(out.get("settle_pause_s") or 0)
+            else:
+                dt = 2.0
+            actual = self._blend(actual, t_hot=t_hot, t_ret=28.0, tau=18.0, dt=dt)
+            sim_s += dt
+            trail.append((sim_s, actual))
+            cutoff = sim_s - 25.0
+            seen = next((s for stamp, s in reversed(trail) if stamp <= cutoff), trail[0][1])
+        self.assertTrue(waited)
+        self.assertTrue(closed_after)
+        self.assertEqual(slams, 0)
+        self.assertEqual(pump_offs, 0)
+        self.assertNotEqual(self._position(), 0.0)
+        self.assertGreater(seen, 40.0)
+        self.assertLessEqual(seen, 45.0)
+        self.assertGreater(self._position(), 15.0)
 
     def test_source_can_reach_target_then_holds_band(self):
         """Hot source. Valve opens, crosses the target, then stays in the band."""
@@ -505,12 +587,13 @@ class BandPlantReplay(unittest.TestCase):
         self.assertEqual(slammed["action"], "closing_pump_off_done")
         self.assertEqual(self._position(), 0.0)
 
-    def test_portal_26_9_target_40_opens_and_keeps_the_pump(self):
+    def test_portal_26_9_target_40_holds_then_opens_when_pump_returns(self):
         """Screenshot: room 21.8/23, fire 41.7 on, AKU 30.7, supply 26.9, valve 40.
 
-        The supply is far under the band, so floor_hot is false and the
-        thermostat still demands. A pump relay that reads off must not start
-        the 150 s close; the valve opens from 60 % and waits.
+        R87 still wants _5 on. A sticky off must not slam the 150 s close and
+        must not open with no flow either: hold through the settle window,
+        then open once the pump is back on. A sustained off (room satisfied)
+        still closes to 0 % even when the cooled supply sits under the band.
         """
         import f47_local_pumps_00013 as pumps
         from test_f47_local_pumps_00013 import fire_cfg, house_cfg
@@ -550,9 +633,51 @@ class BandPlantReplay(unittest.TestCase):
         self._seed(60.0)
         rig.pump = "off"
         rig.reported_at = datetime.now(timezone.utc)
-        out = m.cycle(**rig.kwargs())
-        self.assertEqual(out["action"], "open")
-        self.assertNotEqual(out["action"], "closing_pump_off_done")
-        self.assertNotIn("closing_pump_off", str(out.get("regulation_phase")))
+        pending = m.cycle(
+            identity={"device_uuid": m.UUID},
+            read=rig.read, registry=rig.registry, devices=rig.devices,
+            switch=rig.switch, wait=rig.sleep, pump_off_for_s=5.0,
+        )
+        self.assertEqual(pending["action"], "hold_pump_off_pending")
+        self.assertEqual(self._position(), 60.0)
+        self.assertNotEqual(pending["action"], "closing_pump_off_done")
+        self.assertNotEqual(pending["action"], "open")
+        rig.pump = "on"
+        opened = m.cycle(**rig.kwargs())
+        self.assertEqual(opened["action"], "open")
         self.assertGreater(self._position(), 60.0)
-        self.assertNotEqual(self._position(), 0.0)
+        self._seed(60.0)
+        rig.pump = "off"
+        slam = m.cycle(
+            identity={"device_uuid": m.UUID},
+            read=rig.read, registry=rig.registry, devices=rig.devices,
+            switch=rig.switch, wait=rig.sleep, pump_off_for_s=60.0,
+        )
+        self.assertEqual(slam["action"], "closing_pump_off_done")
+        self.assertEqual(self._position(), 0.0)
+
+    def test_room_satisfied_cold_supply_still_closes_to_zero(self):
+        """After the room hits target, _5 stays off and supply cools under band.
+
+        0.1.230 opened in that state (short_of_heat). Fanda's rule is pump off
+        → calibrate / close to 0 % and wait for the next demand.
+        """
+        rig = _Rig(temp=26.9)
+        self.arm(rig, 40.0)
+        self._seed(55.0)
+        rig.pump = "off"
+        rig.reported_at = datetime.now(timezone.utc)
+        pending = m.cycle(
+            identity={"device_uuid": m.UUID},
+            read=rig.read, registry=rig.registry, devices=rig.devices,
+            switch=rig.switch, wait=rig.sleep, pump_off_for_s=12.0,
+        )
+        self.assertEqual(pending["action"], "hold_pump_off_pending")
+        self.assertEqual(self._position(), 55.0)
+        closed = m.cycle(
+            identity={"device_uuid": m.UUID},
+            read=rig.read, registry=rig.registry, devices=rig.devices,
+            switch=rig.switch, wait=rig.sleep, pump_off_for_s=60.0,
+        )
+        self.assertEqual(closed["action"], "closing_pump_off_done")
+        self.assertEqual(self._position(), 0.0)

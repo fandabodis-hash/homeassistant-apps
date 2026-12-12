@@ -30,6 +30,10 @@
   That keeps the pump on while the valve mixes an AKU of about 46 °C
   back under the 45 °C ceiling, instead of a 12 s off that makes the
   mixer run a 150 s close to 0 %.
+- 0.1.231: pump logic unchanged from 0.1.230. The mixer no longer opens
+  while _5 reads off under the band; it holds then closes to 0 %.
+- 0.1.232: pump logic unchanged. Mixer again opens to 100 % and waits when
+  short of the band (waiting at 100 % is not a fault / short_of_heat).
 """
 from __future__ import annotations
 
