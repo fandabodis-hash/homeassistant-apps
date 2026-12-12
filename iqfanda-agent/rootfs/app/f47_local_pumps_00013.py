@@ -8,6 +8,8 @@
 - Missing fire sensor → hold _6
 - Cycle 12 s. No cloud import in the control loop.
 - When armed, cloud/VPS zigbee_switch_set on _5/_6 is refused by command_worker.
+- 0.1.224: zigbee_pumps_local_program_v1 auto-arms when disk config missing/invalid
+  (Cloud often queues program without a prior enable after Agent install).
 """
 from __future__ import annotations
 
@@ -429,24 +431,19 @@ def decide_r87(
     }
 
 
-def enable(*, identity: dict, payload: dict, read=None, registry=None, devices=None) -> dict:
-    """One-shot arm. Requires explicit VPS R87 stop handoff. No pump command."""
-    require(identity.get("device_uuid") == UUID, "wrong_device")
-    require(isinstance(payload, dict), "enable_payload_invalid")
-    require(payload.get("serial") == SERIAL, "enable_serial_invalid")
-    require(payload.get("mode") == "local_r87_ha_only_v1", "enable_mode_invalid")
-    require(payload.get("handoff") == "vps_r87_stopped", "vps_r87_still_active")
-    require(not CONFIG_PATH.exists(), "local_configuration_already_exists")
-    house = payload.get("house")
-    fireplace = payload.get("fireplace")
-    require(_valid_house(house), "house_program_invalid")
-    require(_valid_fire(fireplace), "fireplace_thresholds_invalid")
-    heating_allowed = payload.get("heating_allowed", True)
-    require(type(heating_allowed) is bool, "heating_allowed_invalid")
-    if read is None or registry is None or devices is None:
-        read, registry, devices, _ = _ha()
+def _arm_config(
+    *,
+    identity: dict,
+    house: dict,
+    fireplace: dict,
+    heating_allowed: bool,
+    read,
+    registry,
+    devices,
+    note: str,
+) -> dict:
+    """Write a valid armed config after hardware preflight. No relay writes."""
     _confirm_hardware(registry, devices)
-    # Preflight: know current relay states; do not change them.
     floor_state = _relay(read, FLOOR_PUMP)
     fire_state = _relay(read, FIRE_PUMP)
     cfg = {
@@ -471,7 +468,7 @@ def enable(*, identity: dict, payload: dict, read=None, registry=None, devices=N
     )
     _status(
         status="armed",
-        note="read_only_preflight_complete_no_pump_command",
+        note=note,
         floor_relay=floor_state,
         fire_relay=fire_state,
     )
@@ -482,13 +479,69 @@ def enable(*, identity: dict, payload: dict, read=None, registry=None, devices=N
         "cloud_commands_refused": True,
         "cycle_seconds": CYCLE_SECONDS,
         "floor_hot_limit_c": FLOOR_HOT_LIMIT_C,
+        "floor_relay": floor_state,
+        "fire_relay": fire_state,
     }
 
 
-def update_program(*, identity: dict, payload: dict) -> dict:
-    """Refresh local house/fireplace program from portal snapshot (disk only)."""
+def enable(*, identity: dict, payload: dict, read=None, registry=None, devices=None) -> dict:
+    """One-shot arm. Requires explicit VPS R87 stop handoff. No pump command.
+
+    Idempotent when already armed. Invalid residual config may be overwritten
+    (previously enable refused whenever the file existed → stuck not_armed).
+    """
     require(identity.get("device_uuid") == UUID, "wrong_device")
-    require(is_armed(identity), "not_armed")
+    require(isinstance(payload, dict), "enable_payload_invalid")
+    require(payload.get("serial") == SERIAL, "enable_serial_invalid")
+    require(payload.get("mode") == "local_r87_ha_only_v1", "enable_mode_invalid")
+    require(payload.get("handoff") == "vps_r87_stopped", "vps_r87_still_active")
+    if is_armed(identity):
+        return {
+            "status": "already_armed",
+            "actuation": False,
+            "runtime": "local_ha_only",
+            "cloud_commands_refused": True,
+            "cycle_seconds": CYCLE_SECONDS,
+            "floor_hot_limit_c": FLOOR_HOT_LIMIT_C,
+        }
+    house = payload.get("house")
+    fireplace = payload.get("fireplace")
+    require(_valid_house(house), "house_program_invalid")
+    require(_valid_fire(fireplace), "fireplace_thresholds_invalid")
+    heating_allowed = payload.get("heating_allowed", True)
+    require(type(heating_allowed) is bool, "heating_allowed_invalid")
+    if read is None or registry is None or devices is None:
+        read, registry, devices, _ = _ha()
+    return _arm_config(
+        identity=identity,
+        house=house,
+        fireplace=fireplace,
+        heating_allowed=heating_allowed,
+        read=read,
+        registry=registry,
+        devices=devices,
+        note="read_only_preflight_complete_no_pump_command",
+    )
+
+
+def update_program(
+    *,
+    identity: dict,
+    payload: dict,
+    read=None,
+    registry=None,
+    devices=None,
+) -> dict:
+    """Refresh local house/fireplace program from portal snapshot (disk only).
+
+    If not yet armed, auto-arm from this payload (0.1.224). Cloud often queues
+    program sync without a prior zigbee_pumps_local_enable_v1; refusing with
+    not_armed left the floor pump stuck on cloud/manual control. Auto-arm uses
+    the same handoff contract as enable (VPS R87 stopped / Agent owns pumps),
+    confirms hardware, writes disk config, and does not actuate relays — the
+    12 s loop then applies house ±h and fireplace thresholds.
+    """
+    require(identity.get("device_uuid") == UUID, "wrong_device")
     require(isinstance(payload, dict), "program_payload_invalid")
     require(payload.get("serial") == SERIAL, "program_serial_invalid")
     require(payload.get("mode") == "local_r87_program_sync", "program_mode_invalid")
@@ -499,6 +552,29 @@ def update_program(*, identity: dict, payload: dict) -> dict:
     heating_allowed = payload.get("heating_allowed")
     require(type(heating_allowed) is bool, "heating_allowed_invalid")
     with MODEL_LOCK:
+        if not is_armed(identity):
+            if read is None or registry is None or devices is None:
+                read, registry, devices, _ = _ha()
+            armed = _arm_config(
+                identity=identity,
+                house=house,
+                fireplace=fireplace,
+                heating_allowed=heating_allowed,
+                read=read,
+                registry=registry,
+                devices=devices,
+                note="auto_armed_from_program_sync_no_pump_command",
+            )
+            return {
+                "action": "local_armed_and_program_saved",
+                "actuation": False,
+                "runtime": "local_ha_only",
+                "auto_armed": True,
+                "fireplace": fireplace,
+                "heating_allowed": heating_allowed,
+                "floor_relay": armed.get("floor_relay"),
+                "fire_relay": armed.get("fire_relay"),
+            }
         cfg = _load(CONFIG_PATH)
         require(_valid_config(cfg, identity), "not_armed")
         cfg["house"] = house

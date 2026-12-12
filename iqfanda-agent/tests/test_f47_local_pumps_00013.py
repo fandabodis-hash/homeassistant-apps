@@ -629,5 +629,136 @@ class RealisticPortalHysteresisReplay(unittest.TestCase):
         self.assertIn((p.FLOOR_PUMP, False), rig.writes)
 
 
+class AutoArmFromProgramSync224(unittest.TestCase):
+    """0.1.224: program sync arms when Cloud never sent enable (diagnose 08:06 UTC)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        root = Path(self.tmp.name)
+        for path_name, attr in (
+            (root / "cfg.json", "CONFIG_PATH"),
+            (root / "status.json", "STATUS_PATH"),
+            (root / "state.json", "STATE_PATH"),
+        ):
+            patcher = patch.object(p, attr, path_name)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.house = house_cfg(constant_target_c=21.5, hysteresis_c=0.2)
+        self.fire = fire_cfg(44.0, 39.0)
+
+    def program_payload(self, **kw):
+        body = {
+            "serial": p.SERIAL,
+            "mode": "local_r87_program_sync",
+            "heating_allowed": True,
+            "house": self.house,
+            "fireplace": self.fire,
+        }
+        body.update(kw)
+        return body
+
+    def test_program_sync_auto_arms_when_not_armed(self):
+        rig = Rig(room=22.0, fire=30.0, floor=28.0)
+        rig.states[p.FLOOR_PUMP] = "on"
+        self.assertFalse(p.is_armed({"device_uuid": p.UUID}))
+        result = p.update_program(
+            identity={"device_uuid": p.UUID},
+            payload=self.program_payload(),
+            read=rig.read, registry=rig.registry, devices=rig.devices,
+        )
+        self.assertEqual(result["action"], "local_armed_and_program_saved")
+        self.assertTrue(result["auto_armed"])
+        self.assertEqual(result["actuation"], False)
+        self.assertEqual(rig.writes, [])
+        self.assertTrue(p.is_armed({"device_uuid": p.UUID}))
+        self.assertTrue(p.owns_outputs({"device_uuid": p.UUID}))
+        cfg = p._load(p.CONFIG_PATH)
+        self.assertEqual(cfg["house"]["constant_target_c"], 21.5)
+        self.assertEqual(cfg["fireplace"]["on_c"], 44.0)
+        self.assertEqual(cfg["handoff"], "vps_r87_stopped")
+
+    def test_diagnose_log_replay_room_22_relay_on_turns_floor_off(self):
+        """VPS 08:06 UTC: room 22.0 / 21.5±0.2 / _5 on / fire cold → _5 OFF."""
+        rig = Rig(room=22.0, fire=30.0, floor=28.0)
+        rig.states[p.FLOOR_PUMP] = "on"
+        rig.states[p.FIRE_PUMP] = "off"
+        p.update_program(
+            identity={"device_uuid": p.UUID},
+            payload=self.program_payload(),
+            read=rig.read, registry=rig.registry, devices=rig.devices,
+        )
+        report = p.cycle(
+            identity={"device_uuid": p.UUID},
+            read=rig.read, registry=rig.registry, devices=rig.devices,
+            switch=rig.switch,
+        )
+        self.assertFalse(report["decision"]["house_demand"])
+        self.assertEqual(report["decision"]["house_reason"], "house_satisfied")
+        self.assertFalse(report["decision"]["fire_demand"])
+        self.assertFalse(report["decision"]["floor_pump"])
+        self.assertIn((p.FLOOR_PUMP, False), rig.writes)
+        self.assertNotIn((p.FIRE_PUMP, True), rig.writes)
+
+    def test_diagnose_log_cold_room_turns_floor_on(self):
+        """Same program: room ≤ 21.3 → floor ON (user cycle demand side)."""
+        rig = Rig(room=21.3, fire=30.0, floor=28.0)
+        rig.states[p.FLOOR_PUMP] = "off"
+        p.update_program(
+            identity={"device_uuid": p.UUID},
+            payload=self.program_payload(),
+            read=rig.read, registry=rig.registry, devices=rig.devices,
+        )
+        report = p.cycle(
+            identity={"device_uuid": p.UUID},
+            read=rig.read, registry=rig.registry, devices=rig.devices,
+            switch=rig.switch,
+        )
+        self.assertTrue(report["decision"]["house_demand"])
+        self.assertTrue(report["decision"]["floor_pump"])
+        self.assertIn((p.FLOOR_PUMP, True), rig.writes)
+
+    def test_invalid_residual_config_overwritten_by_program_sync(self):
+        p.CONFIG_PATH.write_text('{"enabled": false}\n', encoding="utf-8")
+        self.assertFalse(p.is_armed({"device_uuid": p.UUID}))
+        rig = Rig()
+        p.update_program(
+            identity={"device_uuid": p.UUID},
+            payload=self.program_payload(),
+            read=rig.read, registry=rig.registry, devices=rig.devices,
+        )
+        self.assertTrue(p.is_armed({"device_uuid": p.UUID}))
+
+    def test_enable_idempotent_when_already_armed(self):
+        rig = Rig()
+        first = p.enable(
+            identity={"device_uuid": p.UUID},
+            payload={
+                "serial": p.SERIAL,
+                "mode": "local_r87_ha_only_v1",
+                "handoff": "vps_r87_stopped",
+                "heating_allowed": True,
+                "house": self.house,
+                "fireplace": self.fire,
+            },
+            read=rig.read, registry=rig.registry, devices=rig.devices,
+        )
+        self.assertEqual(first["status"], "armed")
+        second = p.enable(
+            identity={"device_uuid": p.UUID},
+            payload={
+                "serial": p.SERIAL,
+                "mode": "local_r87_ha_only_v1",
+                "handoff": "vps_r87_stopped",
+                "heating_allowed": True,
+                "house": self.house,
+                "fireplace": self.fire,
+            },
+            read=rig.read, registry=rig.registry, devices=rig.devices,
+        )
+        self.assertEqual(second["status"], "already_armed")
+        self.assertEqual(rig.writes, [])
+
+
 if __name__ == "__main__":
     unittest.main()
