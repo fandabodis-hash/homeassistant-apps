@@ -1,5 +1,13 @@
 # TNG IQ FANDA Agent – poznámky k vydání
 
+## 0.1.225 – F47 R87 pump_registry_drift IEEE bind (00013)
+
+- **Příčina:** `_confirm_hardware` vyžadovalo `device_id(_5)` i `device_id(_6)` == pin `REGISTRY=ac89cb80…`. Po obnovení HA device_registry id Cloud #91 enable/program padaly na `pump_registry_drift` (08:21–08:26 UTC), R87 nearmed, `_5` stuck ON.
+- Preflight: přijme pin **nebo** live ZHA `device_reg_id` pro IEEE `08:fd:52:ff:fe:07:87:d9` **nebo** ZHA inventory s oběma entity_id na stejném SONOFF MINI-ZB2GS. Split registry reject.
+- `floor_stale` mixeru (supply owon) nebrání R87 OFF podle room ±h; stale floor + idle dál `floor_idle_without_sensor`.
+- Replay: driftnutý reg → arm; 08:28 room 21.9 / 21.5±0.2 / `_5` on → OFF.
+- **Nenasazovat bez schválení.**
+
 ## 0.1.224 – F47 R87 auto-arm z program sync + mixer exhausted close (00013)
 
 - **Příčina stuck ON po 223:** Cloud poslal jen `zigbee_pumps_local_program_v1`; Agent odmítl `not_armed` (nikdy nepřišel `enable` / žádný disk config). Instalace 223 sama R87 nearmuje.

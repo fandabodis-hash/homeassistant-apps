@@ -10,6 +10,8 @@
 - When armed, cloud/VPS zigbee_switch_set on _5/_6 is refused by command_worker.
 - 0.1.224: zigbee_pumps_local_program_v1 auto-arms when disk config missing/invalid
   (Cloud often queues program without a prior enable after Agent install).
+- 0.1.225: hardware preflight accepts IEEE-anchored bind when HA device_reg_id
+  for _5/_6 drifts from the pinned REGISTRY (diagnose 08:21–08:26 UTC).
 """
 from __future__ import annotations
 
@@ -254,9 +256,23 @@ def _sensor(read, entity: str):
 
 
 def _confirm_hardware(registry, devices) -> None:
-    left = registry(FLOOR_PUMP)
-    right = registry(FIRE_PUMP)
-    require(left == REGISTRY and right == REGISTRY, "pump_registry_drift")
+    """Prove _5/_6 still belong to the 00013 SONOFF MINI-ZB2GS.
+
+    `REGISTRY` is the historical HA device_registry id
+    (`ac89cb802d360fa4d08b89ea31673f76`). HA may refresh that id after
+    restore/rebuild while Zigbee IEEE `08:fd:52:ff:fe:07:87:d9` stays
+    stable — a hard equality check then raises `pump_registry_drift` and
+    blocks enable/program arm (diagnose 2026-12-12 08:21–08:26 UTC) even
+    though entity_ids `spinac_5`/`spinac_6` are still the dual endpoints
+    of the same physical relay.
+
+    Accept, without user remapping:
+    1. both entity device_ids equal the pinned REGISTRY, or
+    2. both equal the live ZHA `device_reg_id` for the unique IEEE, or
+    3. ZHA inventory lists both pump entity_ids on that unique IEEE device
+       (covers incomplete `device_id()` template results after rebuild).
+    Split device_ids (left != right) always reject.
+    """
     matches = [
         d for d in devices()
         if isinstance(d, dict) and str(d.get("ieee") or "").lower() == IEEE
@@ -270,6 +286,25 @@ def _confirm_hardware(registry, devices) -> None:
         and str(sig.get("manufacturer") or d.get("manufacturer") or "").upper()
         == "SONOFF",
         "pump_device_not_sonoff",
+    )
+    live_reg = str(d.get("device_reg_id") or "").strip() or None
+    allowed = {REGISTRY}
+    if live_reg:
+        allowed.add(live_reg)
+    left = registry(FLOOR_PUMP)
+    right = registry(FIRE_PUMP)
+    if left and right and left == right and left in allowed:
+        return
+    if left and right and left != right:
+        raise LocalSafetyStop("pump_registry_drift")
+    entity_ids = {
+        str(item.get("entity_id") or "").strip()
+        for item in (d.get("entities") or [])
+        if isinstance(item, dict)
+    }
+    require(
+        FLOOR_PUMP in entity_ids and FIRE_PUMP in entity_ids,
+        "pump_registry_drift",
     )
 
 

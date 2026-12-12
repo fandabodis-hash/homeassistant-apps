@@ -64,6 +64,13 @@ class Rig:
             "ieee": p.IEEE,
             "model": "MINI-ZB2GS",
             "manufacturer": "SONOFF",
+            "device_reg_id": p.REGISTRY,
+            "entities": [
+                {"entity_id": p.FLOOR_PUMP},
+                {"entity_id": p.FIRE_PUMP},
+                {"entity_id": "switch.sonoff_mini_zb2gs_spinac_3"},
+                {"entity_id": "switch.sonoff_mini_zb2gs_spinac_4"},
+            ],
             "signature": {
                 "endpoints": {
                     "1": {"input_clusters": [6]},
@@ -758,6 +765,179 @@ class AutoArmFromProgramSync224(unittest.TestCase):
         )
         self.assertEqual(second["status"], "already_armed")
         self.assertEqual(rig.writes, [])
+
+
+class RegistryDrift225(unittest.TestCase):
+    """0.1.225: diagnose 08:21–08:26 UTC pump_registry_drift on Agent 0.1.224."""
+
+    LIVE_REG = "f1a2b3c4d5e6f7080910111213141516"
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        root = Path(self.tmp.name)
+        for path_name, attr in (
+            (root / "cfg.json", "CONFIG_PATH"),
+            (root / "status.json", "STATUS_PATH"),
+            (root / "state.json", "STATE_PATH"),
+        ):
+            patcher = patch.object(p, attr, path_name)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.house = house_cfg(constant_target_c=21.5, hysteresis_c=0.2)
+        self.fire = fire_cfg(44.0, 39.0)
+
+    def enable_payload(self):
+        return {
+            "serial": p.SERIAL,
+            "mode": "local_r87_ha_only_v1",
+            "handoff": "vps_r87_stopped",
+            "heating_allowed": True,
+            "house": self.house,
+            "fireplace": self.fire,
+        }
+
+    def program_payload(self):
+        return {
+            "serial": p.SERIAL,
+            "mode": "local_r87_program_sync",
+            "heating_allowed": True,
+            "house": self.house,
+            "fireplace": self.fire,
+        }
+
+    def drifted_rig(self, *, room=21.9, map_reg=..., include_entities=True):
+        """HA rebuilt device_reg_id; entity_ids _5/_6 unchanged (log 08:28)."""
+        rig = Rig(room=room, fire=30.0, floor=28.0, age=3)
+        rig.states[p.FLOOR_PUMP] = "on"
+        rig.states[p.FIRE_PUMP] = "off"
+        mapped = self.LIVE_REG if map_reg is ... else map_reg
+
+        def registry(entity):
+            if entity in (p.FLOOR_PUMP, p.FIRE_PUMP):
+                return mapped
+            return p.REGISTRY
+
+        def devices():
+            entities = []
+            if include_entities:
+                entities = [
+                    {"entity_id": p.FLOOR_PUMP},
+                    {"entity_id": p.FIRE_PUMP},
+                    {"entity_id": "switch.sonoff_mini_zb2gs_spinac_3"},
+                    {"entity_id": "switch.sonoff_mini_zb2gs_spinac_4"},
+                ]
+            return [{
+                "ieee": p.IEEE,
+                "model": "MINI-ZB2GS",
+                "manufacturer": "SONOFF",
+                "device_reg_id": self.LIVE_REG,
+                "entities": entities,
+                "signature": {
+                    "endpoints": {
+                        "1": {"input_clusters": [6]},
+                        "2": {"input_clusters": [6]},
+                    }
+                },
+            }]
+
+        rig.registry = registry
+        rig.devices = devices
+        return rig
+
+    def test_confirm_accepts_live_zha_device_reg_id(self):
+        # Path 2 only: no ZHA entity inventory, so live device_reg_id must win.
+        rig = self.drifted_rig(include_entities=False)
+        p._confirm_hardware(rig.registry, rig.devices)
+
+    def test_diagnose_enable_arms_via_live_reg_without_entity_inventory(self):
+        rig = self.drifted_rig(room=21.9, include_entities=False)
+        result = p.enable(
+            identity={"device_uuid": p.UUID},
+            payload=self.enable_payload(),
+            read=rig.read, registry=rig.registry, devices=rig.devices,
+        )
+        self.assertEqual(result["status"], "armed")
+        self.assertTrue(p.is_armed({"device_uuid": p.UUID}))
+
+    def test_confirm_accepts_ieee_entity_inventory_when_device_id_missing(self):
+        rig = self.drifted_rig(map_reg=None)
+
+        def registry(_entity):
+            return None
+
+        p._confirm_hardware(registry, rig.devices)
+
+    def test_confirm_rejects_split_entity_device_ids(self):
+        rig = self.drifted_rig()
+
+        def registry(entity):
+            if entity == p.FLOOR_PUMP:
+                return self.LIVE_REG
+            if entity == p.FIRE_PUMP:
+                return "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            return p.REGISTRY
+
+        with self.assertRaises(p.LocalSafetyStop) as ctx:
+            p._confirm_hardware(registry, rig.devices)
+        self.assertEqual(str(ctx.exception), "pump_registry_drift")
+
+    def test_confirm_rejects_foreign_device_without_ieee_entities(self):
+        rig = self.drifted_rig(map_reg="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                               include_entities=False)
+        with self.assertRaises(p.LocalSafetyStop) as ctx:
+            p._confirm_hardware(rig.registry, rig.devices)
+        self.assertEqual(str(ctx.exception), "pump_registry_drift")
+
+    def test_diagnose_0828_enable_arms_despite_registry_refresh(self):
+        """Cloud #91 enable failed pump_registry_drift on 0.1.224; 225 arms."""
+        rig = self.drifted_rig(room=21.9)
+        result = p.enable(
+            identity={"device_uuid": p.UUID},
+            payload=self.enable_payload(),
+            read=rig.read, registry=rig.registry, devices=rig.devices,
+        )
+        self.assertEqual(result["status"], "armed")
+        self.assertEqual(rig.writes, [])
+        self.assertTrue(p.is_armed({"device_uuid": p.UUID}))
+
+    def test_diagnose_0828_program_auto_arms_and_floor_offs(self):
+        """08:28 UTC: room 21.9 / 21.5±0.2 / _5 on / fire cold → _5 OFF.
+
+        Mixer floor_stale (supply sensor) must not block R87 room hysteresis
+        OFF — decide_floor_pump already offs on proven idle without floor.
+        """
+        rig = self.drifted_rig(room=21.9)
+        # Floor supply probe stale (>300 s) — same class of fault as mixer
+        # hold reason floor_stale; R87 must still OFF when house satisfied.
+        stale = (datetime.now(timezone.utc) - timedelta(seconds=900)).isoformat()
+
+        def read(entity):
+            if entity == p.FLOOR_SENSOR:
+                return {"state": "28.0", "last_reported": stale}
+            return rig.read(entity)
+
+        result = p.update_program(
+            identity={"device_uuid": p.UUID},
+            payload=self.program_payload(),
+            read=read, registry=rig.registry, devices=rig.devices,
+        )
+        self.assertEqual(result["action"], "local_armed_and_program_saved")
+        self.assertTrue(result["auto_armed"])
+        report = p.cycle(
+            identity={"device_uuid": p.UUID},
+            read=read, registry=rig.registry, devices=rig.devices,
+            switch=rig.switch,
+        )
+        self.assertFalse(report["decision"]["house_demand"])
+        self.assertEqual(report["decision"]["house_reason"], "house_satisfied")
+        self.assertFalse(report["decision"]["fire_demand"])
+        self.assertFalse(report["decision"]["floor_pump"])
+        self.assertEqual(
+            report["decision"]["floor_reason"], "floor_idle_without_sensor",
+        )
+        self.assertIn((p.FLOOR_PUMP, False), rig.writes)
+        self.assertNotIn((p.FIRE_PUMP, True), rig.writes)
 
 
 if __name__ == "__main__":
