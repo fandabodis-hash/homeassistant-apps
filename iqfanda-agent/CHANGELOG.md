@@ -1,5 +1,12 @@
 # TNG IQ FANDA Agent – poznámky k vydání
 
+## 0.1.231 – F47 směšovač při vypnutém čerpadle vždy na 0 % (00013)
+
+- **Příčina v 0.1.230:** při vypnutém `_5` a přívodu pod pásmem cíl−2 °C ventil otevíral a čekal. To pomáhalo u sticky off (snímek 26,9 °C), ale po legitímním vypnutí čerpadla (místnost na cíli) a ochlazení přívodu ventil znovu otevíral bez průtoku — proti zadání „čerpadlo off → servo na 0 %“.
+- Zachováno z 0.1.230: latch stropu 48 °C / 60 s, návrat 46,5 °C, settle 60 s, ease po překročení pásma, porucha čidla od 70 °C.
+- Vypnuté čerpadlo nikdy nespustí OPEN. Krátké off drží polohu; po 60 s kalibrace / zavření na 0 %. Sticky off při poptávce: R87 `_5` zapne zpět, ventil pokračuje z držené polohy.
+- **Nenasazovat bez schválení.**
+
 ## 0.1.230 – F47 R87 čerpadlo a ventil nekmitají na AKU ~46 °C (00013)
 
 - **Příčina po nasazení 0.1.229:** strop 48 °C čerpadlo shodí hned na prvním vzorku, bez hystereze a bez potvrzení. Směšovač 0.1.228 při vypnutém čerpadle jede 150 s zavírací kalibraci na 0 %. Přívod bez průtoku spadne, čerpadlo znovu naskočí a ventil z 0 % otevírá k 100 %, protože pod pásmem cíl−2 °C zákon jen otevírá. AKU ~46 °C při cíli 45 °C ten přeběh opakuje. Čtení ≥ 48 °C navíc směšovač zmrazilo (`floor_overheat_or_invalid`) místo zavření.

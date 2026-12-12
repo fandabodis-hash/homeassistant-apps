@@ -451,9 +451,12 @@ class MixerPositionIntegrationTests(unittest.TestCase):
 
         def sleep(seconds):
             steps["n"] += 1
-            if steps["n"] >= 2:
-                raise KeyboardInterrupt
+            # Lock recover → CLOSE calibrate → settle pause chunks → regulate.
+            # Stop once OPEN has pulsed; keep a high ceiling so post-cal
+            # regulation is reached (two sleeps used to interrupt too early).
             rig.reported_at = datetime.now(timezone.utc)
+            if (m.OPEN, True) in rig.writes or steps["n"] > 500:
+                raise KeyboardInterrupt
 
         with self.assertRaises(KeyboardInterrupt):
             m.run_forever(

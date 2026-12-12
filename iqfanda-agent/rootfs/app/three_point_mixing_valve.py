@@ -1668,35 +1668,25 @@ class MixingValve:
         if not self._off_verified(read):
             self._force_both_off(read, switch)
         store = self.position_store()
-        # Pump off while the supply is already short of the band must open
-        # and wait. The 150 s close does not read the temperature, so a
-        # relay that is off at 26.9 °C with a 40 °C target slams a valve
-        # that should be opening. A brief off still holds. A sustained off
-        # closes only when the water is in or above the band.
-        pump_state = self._read_pump(read)
-        short_of_heat = False
-        if pump_state == "off":
-            try:
-                peeked, _peek_age, _peek_epoch = self._supply(read)
-            except LocalSafetyStop:
-                peeked = None
-            if (
-                peeked is not None
-                and float(peeked) + 1e-9 < float(target) - float(p.hold_band_below_c)
-            ):
-                short_of_heat = True
-        if not short_of_heat:
-            held = self._maybe_hold_for_pump(
-                read=read,
-                registry=registry,
-                devices=devices,
-                switch=switch,
-                wait=wait,
-                pump_off_for_s=pump_off_for_s,
-                target_meta={**target_meta, "target_c": target},
-            )
-            if held is not None:
-                return held
+        # Pump off → hold for PUMP_OFF_CLOSE_DELAY_S, then close to 0 %.
+        # Never open or regulate while the circuit pump is off (Fanda:
+        # thermostat met → pump off → servo to 0 % and wait). A sticky /
+        # brief off (screenshot 26.9 °C under the band) is covered by the
+        # settle hold: R87 turns _5 back on within one cycle and regulation
+        # resumes from the held position. Opening with no flow was the
+        # remaining 0.1.230 confuse after a legitimate pump-off cooled the
+        # supply under the band.
+        held = self._maybe_hold_for_pump(
+            read=read,
+            registry=registry,
+            devices=devices,
+            switch=switch,
+            wait=wait,
+            pump_off_for_s=pump_off_for_s,
+            target_meta={**target_meta, "target_c": target},
+        )
+        if held is not None:
+            return held
         # Pump back ON → clear closed-waiting latch and regulate from ~0 %.
         prior = self._load(self.paths.status)
         if prior.get("closed_waiting_pump") or prior.get("regulation_phase") == "closed_waiting_pump":
