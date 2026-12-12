@@ -150,6 +150,12 @@ class ValvePositionStore:
         data["motion"] = motion
         return self.write(data)
 
+    def note_source_exceeded(self, exceeded: bool) -> dict:
+        """Remember that supply has already run above the valve band."""
+        data = self.read()
+        data["source_has_exceeded"] = bool(exceeded)
+        return self.write(data)
+
     def note_hold_in_band(self, active: bool) -> dict:
         data = self.read()
         if active:

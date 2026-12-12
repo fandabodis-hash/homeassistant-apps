@@ -737,11 +737,17 @@ class LocalMixerTests(unittest.TestCase):
             m.cycle(**rig.kwargs())
         self.assertEqual(rig.writes,[])
     def test_high_temp_stops(self):
+        # 48 °C is a real supply: close while the pump is on. Only an absurd
+        # reading freezes the valve.
         rig=self.activate(Rig(temp=35))
         rig.temp=float(m.MAX_FLOOR_C)
+        out=m.cycle(**rig.kwargs())
+        self.assertEqual(out["action"],"close")
+        self.assertIn((m.CLOSE,True),rig.writes)
+        rig.temp=70.0
+        rig.writes=[]
         with self.assertRaises(m.LocalSafetyStop):
             m.cycle(**rig.kwargs())
-        self.assertEqual(rig.writes,[])
     def test_pump_off_closes_to_zero_then_waits(self):
         """0.1.214: any pump OFF → full CLOSE stroke → 0 %, then wait for pump."""
         rig=self.activate(Rig(temp=36.0))
@@ -1394,7 +1400,13 @@ class OfflineLocalMixerTests(unittest.TestCase):
         m.set_local_target(identity={"device_uuid":m.UUID},
             payload={"serial":m.SERIAL,"mode":"local_setpoint_only",
                      "old_target_c":30.0,"target_c":30.0},read=rig.read)
-        rig.temp=float(m.MAX_FLOOR_C)  # at/above hard stop (48 °C after 0.1.213)
+        rig.temp=float(m.MAX_FLOOR_C)  # 48 °C is closable, not a frozen fault
+        out=m.cycle(**{"identity":{"device_uuid":m.UUID},"read":rig.read,
+                       "registry":rig.registry,"devices":rig.devices,
+                       "switch":rig.switch,"wait":rig.sleep})
+        self.assertEqual(out["action"],"close")
+        rig.temp=70.0
+        rig.writes=[]
         with self.assertRaises(m.LocalSafetyStop) as caught:
             m.cycle(**{"identity":{"device_uuid":m.UUID},"read":rig.read,
                        "registry":rig.registry,"devices":rig.devices,

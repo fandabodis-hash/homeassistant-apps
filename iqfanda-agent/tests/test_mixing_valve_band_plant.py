@@ -121,6 +121,13 @@ class DecideThreePointTests(unittest.TestCase):
         )
         self.assertEqual(opening["action"], "open")
         self.assertNotEqual(opening["action"], "close")
+        eased = tp.decide_three_point(
+            supply_c=42.0, target_c=45.0, position_percent=40.0, pump_on=True,
+            source_has_exceeded=True,
+        )
+        self.assertEqual(eased["state"], "holding")
+        self.assertEqual(eased["action"], "open")
+        self.assertEqual(eased["reason"], "ease_after_hot")
 
     def test_above_target_and_ceiling_only_close(self):
         above = tp.decide_three_point(
@@ -366,3 +373,137 @@ class BandPlantReplay(unittest.TestCase):
                 self.assertEqual(out["decision_reason"], "supply_ceiling")
             else:
                 self.assertEqual(out["decision_reason"], "above_target")
+
+    def test_aku_46_target_45_does_not_hunt_pump_or_slam_valve(self):
+        """Portal after 0.1.229: room 22 / target 23, fire on, AKU 46, valve 45.
+
+        Supply reaches the sensor 45 s after the valve moves, so the first
+        opening runs past the band and the valve then has to close. 0.1.229
+        turned the pump off on the first sample at 48 °C and the mixer then
+        ran the 150 s close to 0 %. This plant keeps _5 on and damps inside
+        the band instead of travelling back to the stop.
+        """
+        import f47_local_pumps_00013 as pumps
+        from test_f47_local_pumps_00013 import fire_cfg, house_cfg
+
+        rig = _Rig(temp=40.0)
+        self.arm(rig, 45.0)
+        self._seed(40.0)
+        actual = 40.0
+        seen = 40.0
+        sim_s = 0.0
+        trail = [(0.0, 40.0)]
+        base = datetime(2026, 12, 12, 18, 0, tzinfo=timezone.utc)
+        hot_since = None
+        latched = False
+        pump_on = True
+        positions = []
+        actions = []
+        slams = 0
+        pump_offs = 0
+        for _ in range(36):
+            now = base + timedelta(seconds=sim_s)
+            decision = pumps.decide_r87(
+                room_c=22.0, room_ok=True, fire_c=44.0, fire_ok=True,
+                floor_c=seen, floor_ok=True,
+                house=house_cfg(constant_target_c=23.0, hysteresis_c=0.2),
+                fireplace=fire_cfg(44.0, 39.0),
+                heating_allowed=True, floor_hot_limit_c=45.0,
+                previous_house_demand=True, previous_fire_on=True,
+                now_utc=now, previous_overheat_latched=latched,
+                floor_hot_since=hot_since,
+            )
+            if decision["floor_pump"] is False:
+                pump_offs += 1
+            pump_on = bool(decision["floor_pump"])
+            latched = bool(decision["floor_overheat_latched"])
+            hot_since = decision["floor_hot_since"]
+            rig.pump = "on" if pump_on else "off"
+            rig.temp = seen
+            rig.reported_at = datetime.now(timezone.utc)
+            out = m.cycle(
+                identity={"device_uuid": m.UUID},
+                read=rig.read, registry=rig.registry, devices=rig.devices,
+                switch=rig.switch, wait=rig.sleep,
+                pump_off_for_s=None if pump_on else 0.0,
+            )
+            actions.append(out["action"])
+            if out["action"] == "closing_pump_off_done":
+                slams += 1
+            positions.append(self._position())
+            if out["action"] in ("open", "close"):
+                dt = float(out["seconds"]) + float(out.get("settle_pause_s") or 0)
+            else:
+                dt = 1.0
+            actual = self._blend(actual, t_hot=46.0, t_ret=28.0, tau=20.0, dt=dt)
+            sim_s += dt
+            trail.append((sim_s, actual))
+            cutoff = sim_s - 45.0
+            seen = next((sample for stamp, sample in reversed(trail) if stamp <= cutoff), trail[0][1])
+        self.assertEqual(pump_offs, 0)
+        self.assertEqual(slams, 0)
+        self.assertGreater(min(positions), 20.0)
+        self.assertLess(max(positions[-8:]) - min(positions[-8:]), 2.0)
+        self.assertTrue(any(a == "open" for a in actions))
+        self.assertTrue(any(a == "close" for a in actions))
+        self.assertGreater(seen, 43.0)
+        self.assertLess(seen, 45.5)
+        self.assertNotEqual(self._position(), 0.0)
+
+    def test_supply_spike_to_48_closes_without_dropping_the_pump(self):
+        import f47_local_pumps_00013 as pumps
+        from test_f47_local_pumps_00013 import fire_cfg, house_cfg
+
+        rig = _Rig(temp=46.0)
+        self.arm(rig, 45.0)
+        self._seed(80.0)
+        now = datetime(2026, 12, 12, 18, 0, tzinfo=timezone.utc)
+        decision = pumps.decide_r87(
+            room_c=22.0, room_ok=True, fire_c=44.0, fire_ok=True,
+            floor_c=48.2, floor_ok=True,
+            house=house_cfg(constant_target_c=23.0, hysteresis_c=0.2),
+            fireplace=fire_cfg(44.0, 39.0),
+            heating_allowed=True, floor_hot_limit_c=45.0,
+            previous_house_demand=True, previous_fire_on=True,
+            now_utc=now,
+        )
+        self.assertTrue(decision["floor_pump"])
+        self.assertEqual(decision["floor_overheat_reason"], "floor_hot_confirming")
+        rig.temp = 48.2
+        rig.reported_at = datetime.now(timezone.utc)
+        before = self._position()
+        out = m.cycle(
+            identity={"device_uuid": m.UUID},
+            read=rig.read, registry=rig.registry, devices=rig.devices,
+            switch=rig.switch, wait=rig.sleep,
+        )
+        self.assertEqual(out["action"], "close")
+        self.assertNotEqual(out["action"], "closing_pump_off_done")
+        self.assertGreater(self._position(), 50.0)
+        self.assertLess(self._position(), before)
+        later = now + timedelta(seconds=61)
+        held = pumps.decide_r87(
+            room_c=22.0, room_ok=True, fire_c=44.0, fire_ok=True,
+            floor_c=48.2, floor_ok=True,
+            house=house_cfg(constant_target_c=23.0, hysteresis_c=0.2),
+            fireplace=fire_cfg(44.0, 39.0),
+            heating_allowed=True, floor_hot_limit_c=45.0,
+            previous_house_demand=True, previous_fire_on=True,
+            now_utc=later, floor_hot_since=decision["floor_hot_since"],
+        )
+        self.assertFalse(held["floor_pump"])
+        rig.pump = "off"
+        pending = m.cycle(
+            identity={"device_uuid": m.UUID},
+            read=rig.read, registry=rig.registry, devices=rig.devices,
+            switch=rig.switch, wait=rig.sleep, pump_off_for_s=5.0,
+        )
+        self.assertEqual(pending["action"], "hold_pump_off_pending")
+        self.assertGreater(self._position(), 50.0)
+        slammed = m.cycle(
+            identity={"device_uuid": m.UUID},
+            read=rig.read, registry=rig.registry, devices=rig.devices,
+            switch=rig.switch, wait=rig.sleep, pump_off_for_s=60.0,
+        )
+        self.assertEqual(slammed["action"], "closing_pump_off_done")
+        self.assertEqual(self._position(), 0.0)
