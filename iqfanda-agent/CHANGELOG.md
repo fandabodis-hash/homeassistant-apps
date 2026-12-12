@@ -1,5 +1,12 @@
 # TNG IQ FANDA Agent – poznámky k vydání
 
+## 0.1.228 – univerzální třícestný ventil (pásmo, bez kmitání na nedosažitelném cíli)
+
+- Zákon `decide_three_point` není vázaný na 00013. Entity, šířka pásma a strop jsou parametry profilu. 00013 jede se stávající konfigurací na disku.
+- Pod pásmem (cíl−2 °C) ventil jen otevírá, na 100 % čeká bez časového limitu a nezavírá jen proto, že aku nebo TČ cíl nedá.
+- Po dosažení cíle zavírá pomalu do pásma cíl−2 až cíl a v pásmu se posouvá krátkými kroky. Nad cíl ani nad 45 °C neotevírá.
+- Vypnuté čerpadlo okruhu dál zavře ventil na 0 % a čeká. Kalibrace, zámky, stale čidlo, lock recovery a settle pauzy zůstávají. `decide_floor_pump` se nemění.
+
 ## 0.1.227 – F47 R87 havarijní odvod z AKU a strop ventilu (00013)
 
 - Volitelný blok `buffer_emergency` v programu R87. Bez známého cíle ventilu je rozhodování podlahy stejné jako v 0.1.226 (strop 45 °C).

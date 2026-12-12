@@ -3,6 +3,13 @@
 Modulating open/close relay mixer: mixes buffer/AKU supply toward a target
 circuit temperature. Control loop is local HA only — never import or call cloud.
 
+0.1.228 law (`decide_three_point`): while supply is below the hold band, open
+toward 100 % and then wait with no timeout and no close. After the target is
+reached, close slowly into [target-2 °C, target] and nudge inside that band.
+Never open above the setpoint or the 45 °C supply ceiling. Pump off still
+closes to 0 % and waits. Installations differ only by MixingValveProfile
+(entities, band, ceiling). 00013 keeps its on-disk config unchanged.
+
 Distinct from gen2 spring-return diverter (`three_way_spring_return_diverter`).
 Instance 00013 is the first profile; see f47_local_mixer_00013.py.
 """
@@ -141,6 +148,100 @@ def valid_curve(curve) -> bool:
     return True
 
 
+def decide_three_point(
+    *,
+    supply_c: float | None,
+    target_c: float,
+    position_percent: float | None,
+    pump_on: bool,
+    supply_ok: bool = True,
+    band_below_c: float = 2.0,
+    supply_ceiling_c: float = 45.0,
+    open_limit_percent: float = 99.0,
+    band_edge_c: float = 0.4,
+) -> dict:
+    """Universal three-point decision. No relays, no disk, no cloud.
+
+    States: opening, waiting_for_target, closing_to_band, holding,
+    closed_waiting_pump.
+
+    Below the band the valve only opens, up to open_limit_percent, then waits
+    until the supply climbs. It does not close because the target is still
+    out of reach (AKU / heat pump may be colder than the setpoint even at
+    100 %). Above the setpoint, or above supply_ceiling_c, it only closes.
+    Inside [target - band, min(target, ceiling)] it holds, with a slow nudge
+    at the edges.
+    """
+    try:
+        band = float(band_below_c)
+        edge = float(band_edge_c)
+        ceiling = float(supply_ceiling_c)
+        limit = float(open_limit_percent)
+        target = float(target_c)
+    except (TypeError, ValueError):
+        band, edge, ceiling, limit, target = 2.0, 0.4, 45.0, 99.0, 30.0
+    if not math.isfinite(band) or band <= 0:
+        band = 2.0
+    if not math.isfinite(edge) or edge < 0:
+        edge = 0.4
+    if not math.isfinite(ceiling):
+        ceiling = 45.0
+    if not math.isfinite(limit):
+        limit = 99.0
+    if not math.isfinite(target):
+        target = 30.0
+    try:
+        pct = None if position_percent is None else float(position_percent)
+    except (TypeError, ValueError):
+        pct = None
+    if pct is not None and not math.isfinite(pct):
+        pct = None
+    at_open_limit = pct is not None and pct + 1e-9 >= limit
+    high = min(target, ceiling)
+    low = target - band
+
+    def pack(state: str, action: str, reason: str) -> dict:
+        return {
+            "state": state,
+            "action": action,
+            "reason": reason,
+            "band_low_c": low,
+            "band_high_c": high,
+            "supply_ceiling_c": ceiling,
+            "at_open_limit": at_open_limit,
+        }
+
+    if not pump_on:
+        return pack("closed_waiting_pump", "hold", "pump_off")
+    if not supply_ok or supply_c is None:
+        return pack("holding", "hold", "supply_unavailable")
+    try:
+        supply = float(supply_c)
+    except (TypeError, ValueError):
+        return pack("holding", "hold", "supply_unavailable")
+    if not math.isfinite(supply):
+        return pack("holding", "hold", "supply_unavailable")
+    # Never sit above the valve setpoint, and never above the 45 °C ceiling.
+    if supply > high + 1e-9:
+        reason = "supply_ceiling" if supply > ceiling + 1e-9 else "above_target"
+        return pack("closing_to_band", "close", reason)
+    # Short of the band: open to the stop, then wait. No close, no timeout.
+    if supply < low - 1e-9:
+        if at_open_limit:
+            return pack("waiting_for_target", "hold", "open_limit_waiting")
+        return pack("opening", "open", "below_band")
+    # In band. Nudge the edges slowly; stay quiet in the middle.
+    # At the mechanical stop, do not open further and do not close off a
+    # still-low reading — that close is what hunted when the source was cold.
+    if supply > high - edge:
+        return pack("holding", "close", "band_high")
+    if supply < low + edge:
+        if at_open_limit:
+            return pack("waiting_for_target", "hold", "open_limit_band_low")
+        return pack("holding", "open", "band_low")
+    return pack("holding", "hold", "in_band")
+
+
 @dataclass(frozen=True)
 class MixingValvePaths:
     config: Path
@@ -183,6 +284,12 @@ class MixingValveProfile:
     pause_seconds_near: float = PAUSE_NEAR_DEFAULT_S
     default_target_c: float = 30.0
     deadband_c: float = 0.5
+    # 0.1.228 hold band is [target - this, target], not a symmetric ±deadband.
+    hold_band_below_c: float = 2.0
+    band_edge_c: float = 0.4
+    # Control ceiling behind the valve. Hard sensor fault stays max_supply_c.
+    supply_ceiling_c: float = 45.0
+    open_limit_percent: float = 99.0
     max_age_seconds: float = 300.0
     max_pulses_per_reading: int = 3
     # Soft telemetry only in 0.1.214 — never blocks the next timed step.
@@ -799,7 +906,13 @@ class MixingValve:
             return "closed_waiting_pump"
         if phase == "pause" or action == "hold_settle_pause":
             return "pausing"
-        if phase == "target_reached" or action == "hold_in_band":
+        if phase == "waiting_for_target" or action == "hold_waiting_for_target":
+            return "waiting_for_target"
+        if phase == "closing_to_band":
+            return "closing_to_band"
+        if phase == "opening":
+            return "opening"
+        if phase in ("target_reached", "holding") or action == "hold_in_band":
             return "holding_target"
         if action.startswith("hold") or kind in ("hold", "calibrated", "armed"):
             return "holding"
@@ -1480,36 +1593,81 @@ class MixingValve:
                 **store.telemetry(),
             )
         temp, age, reported_epoch = self._supply(read)
-        delta = temp - target
-        abs_err = abs(delta)
+        abs_err = abs(temp - target)
         # 0.1.219: dead-reckon % ignores temperature. If estimate claims mostly
         # open while floor stays far below target, invalidate (seed near-closed).
         # Does not skip OPEN/CLOSE pulses — only stops a false 100 % clamp story.
         store.note_thermal_consistency(floor_c=temp, target_c=target)
-        # Temperature is only the current error input (target − actual). Motion never
-        # waits for a temperature *change* or a fresher OWON sample. Outside deadband
-        # always step: below → open (short near target via pulse_seconds_for_error),
-        # above → close (overshoot brake). Allowed non-step holds are deadband and
-        # safety (floor_stale / overheat / pump-off) elsewhere.
-        in_deadband = abs_err <= float(p.deadband_c)
-        if in_deadband:
-            store.note_hold_in_band(True)
+        # 0.1.228: below the band only open (then wait at 100 %). Above the
+        # setpoint or the 45 °C ceiling only close. Inside the band, hold or
+        # a slow edge nudge. Motion still does not wait for a fresher sample.
+        pos_row = store.read()
+        try:
+            position_percent = (
+                float(pos_row["position_percent"])
+                if pos_row.get("position_percent") is not None
+                else None
+            )
+        except (TypeError, ValueError):
+            position_percent = None
+        decision = decide_three_point(
+            supply_c=temp,
+            target_c=target,
+            position_percent=position_percent,
+            pump_on=True,
+            band_below_c=p.hold_band_below_c,
+            supply_ceiling_c=p.supply_ceiling_c,
+            open_limit_percent=p.open_limit_percent,
+            band_edge_c=p.band_edge_c,
+        )
+        if decision["action"] == "hold":
+            waiting = decision["state"] == "waiting_for_target"
+            store.note_hold_in_band(not waiting)
+            action = "hold_waiting_for_target" if waiting else "hold_in_band"
+            phase = decision["state"]
+            self._status(
+                "local_running",
+                action=action,
+                reason=decision["reason"],
+                temperature_c=temp,
+                sensor_age_seconds=age,
+                target_c=target,
+                regulation_phase=phase,
+                regulation_state=phase,
+                phase_remaining_s=0.0,
+                planned_pulse_s=None,
+                band_low_c=decision["band_low_c"],
+                band_high_c=decision["band_high_c"],
+                supply_ceiling_c=decision["supply_ceiling_c"],
+                **target_meta,
+                **store.telemetry(),
+            )
             return {
-                "action": "hold_in_band",
+                "action": action,
+                "reason": decision["reason"],
                 "temperature_c": temp,
                 "sensor_age_seconds": age,
                 "target_c": target,
-                "regulation_phase": "target_reached",
+                "regulation_phase": phase,
+                "regulation_state": phase,
                 "phase_remaining_s": 0.0,
                 "planned_pulse_s": None,
-                "approach_band_c": float(p.deadband_c),
+                "approach_band_c": float(p.hold_band_below_c),
+                "band_low_c": decision["band_low_c"],
+                "band_high_c": decision["band_high_c"],
+                "supply_ceiling_c": decision["supply_ceiling_c"],
                 **target_meta,
                 **store.telemetry(),
             }
         store.note_hold_in_band(False)
-        direction = "close" if delta > 0 else "open"
+        direction = decision["action"]
         timing = self.timing_from_config()
-        on_seconds = self.pulse_seconds_for_error(abs_err, timing)
+        # In-band edge nudges stay at the short pulse. Opening toward the
+        # stop and closing a real overshoot keep the proportional step.
+        if decision["state"] == "holding":
+            on_seconds = round(float(timing["pulse_seconds_min"]), 2)
+        else:
+            on_seconds = self.pulse_seconds_for_error(abs_err, timing)
         settle_pause_s = self.pause_seconds_for_error(abs_err, timing)
         sample_budget = self.pulses_budget_for_step(on_seconds)
         sample_stale = age > p.max_sample_age_for_pulse_seconds
@@ -1541,7 +1699,7 @@ class MixingValve:
                 time_based = True
                 count = 0
         open_e, close_e = self.open_close_entities()
-        entity = close_e if delta > 0 else open_e
+        entity = close_e if direction == "close" else open_e
         # Publish intent before motor so UI can show "puls N s".
         self._status(
             "local_running",
@@ -1552,7 +1710,12 @@ class MixingValve:
             seconds=on_seconds,
             planned_pulse_s=on_seconds,
             phase_remaining_s=on_seconds,
-            regulation_phase="pulse",
+            regulation_phase=decision["state"],
+            regulation_state=decision["state"],
+            decision_reason=decision["reason"],
+            band_low_c=decision["band_low_c"],
+            band_high_c=decision["band_high_c"],
+            supply_ceiling_c=decision["supply_ceiling_c"],
             settle_pause_s=settle_pause_s,
             time_based_step=time_based,
             sample_stale=sample_stale,
@@ -1591,7 +1754,12 @@ class MixingValve:
             "time_based_step": time_based,
             "sample_stale": sample_stale,
             "target_c": target,
-            "regulation_phase": "pulse",
+            "regulation_phase": decision["state"],
+            "regulation_state": decision["state"],
+            "decision_reason": decision["reason"],
+            "band_low_c": decision["band_low_c"],
+            "band_high_c": decision["band_high_c"],
+            "supply_ceiling_c": decision["supply_ceiling_c"],
             "phase_remaining_s": 0.0,
             "planned_pulse_s": on_seconds,
             **target_meta,
@@ -2758,10 +2926,15 @@ class MixingValve:
                             ),
                         }
                     self._status("local_running", **detail)
-                    if detail.get("action") == "hold_in_band":
-                        # Deadband: short poll only. Never run settle-pause UI
-                        # countdown without a pulse (video 043349: 25 °C target
-                        # + 24.6 °C water looked like endless „pauza zbývá“).
+                    if detail.get("action") in (
+                        "hold_in_band",
+                        "hold_waiting_for_target",
+                    ):
+                        # Quiet hold or waiting at 100 %: short poll only.
+                        # Never run settle-pause UI without a pulse
+                        # (video 043349: 25 °C target + 24.6 °C water looked
+                        # like endless „pauza zbývá“). Waiting for an
+                        # unreachable target has no timeout.
                         sleep(1.0)
                         continue
                     # Adaptive settle after a real OPEN/CLOSE pulse only.
@@ -2938,6 +3111,8 @@ def schema_component_contract() -> dict:
             "pulse_error_ref_c",
             "pause_seconds",
             "deadband_c",
+            "hold_band_below_c",
+            "supply_ceiling_c",
             "max_pulses_per_reading",
             "max_sample_age_s",
             "max_supply_c",

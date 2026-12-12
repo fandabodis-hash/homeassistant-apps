@@ -183,18 +183,25 @@ class LocalMixerTests(unittest.TestCase):
         })
         frozen_epoch=rig.reported_at.timestamp()
         opens=0
+        waits=0
         for _ in range(12):
             # Same temperature AND same report epoch every cycle (frozen sample).
             rig.temp=24.5
             rig.reported_at=datetime.fromtimestamp(frozen_epoch, tz=timezone.utc)
             out=m.cycle(**rig.kwargs())
-            self.assertEqual(out["action"],"open")
             self.assertEqual(out["temperature_c"],24.5)
-            opens+=1
-        self.assertEqual(opens,12)
-        self.assertEqual(rig.writes.count((m.OPEN,True)),12)
+            self.assertNotEqual(out["action"],"close")
+            if out["action"]=="open":
+                opens+=1
+            else:
+                self.assertEqual(out["action"],"hold_waiting_for_target")
+                self.assertEqual(out["regulation_phase"],"waiting_for_target")
+                waits+=1
+        self.assertGreaterEqual(opens,8)
+        self.assertGreaterEqual(waits,1)
+        self.assertEqual(rig.writes.count((m.CLOSE,True)),0)
         pos=float(m._load(m.POSITION_PATH).get("position_percent"))
-        # 12 % + 12×12 s on 120 s stroke → 100 % (clamped).
+        # Opens until the stop, then waits. 12 % + 12 s steps on a 120 s stroke.
         self.assertGreaterEqual(pos,99.0)
     def test_same_sample_keeps_pulsing_time_based(self):
         # 0.1.214: sample budget is soft — after pause always step from |ΔT|.
@@ -300,8 +307,9 @@ class LocalMixerTests(unittest.TestCase):
         # Interruptible settle sleeps ≤1 s chunks (wake on queued calibrate/manual).
         self.assertEqual(seen,[min(1.0, m.PAUSE_SECONDS)])
     def test_dynamic_target_38_opens_at_29_9(self):
-        # 29.9 vs 30.0 is inside 0.5 C deadband; 38 C target must open.
-        rig=self.activate(Rig(temp=29.9))
+        # 29.0 sits in the middle of band [28, 30] and must not move.
+        # Raising the target to 38 °C is below that band, so the valve opens.
+        rig=self.activate(Rig(temp=29.0))
         self.assertEqual(m.cycle(**rig.kwargs())["action"],"hold_in_band")
         target=m.set_local_target(identity={"device_uuid":m.UUID},
             payload={"serial":m.SERIAL,"mode":"local_setpoint_only",
@@ -372,7 +380,7 @@ class LocalMixerTests(unittest.TestCase):
         self.assertEqual(report["action"],"open")
         self.assertEqual(report["pause_seconds"],90.0)
     def test_portal_value_cannot_change_target_without_config_command(self):
-        rig=self.activate(Rig(temp=29.9))
+        rig=self.activate(Rig(temp=29.0))
         self.assertEqual(m._local_target({"device_uuid":m.UUID}),30)
         self.assertEqual(m.cycle(**rig.kwargs())["action"],"hold_in_band")
         self.assertEqual(rig.writes,[])
@@ -713,8 +721,8 @@ class LocalMixerTests(unittest.TestCase):
         self.assertIn((m.OPEN,True),rig.writes)
         self.assertNotIn((m.CLOSE,True),rig.writes)
     def test_near_target_no_actuation(self):
-        # Deadband widened to 0.5 C: 30.1 and 30.4 stay in band.
-        for temp in (30.1, 30.4):
+        # Middle of the 2 °C band under the target does not move the valve.
+        for temp in (29.0, 29.2):
             rig=Rig(temp=temp)
             # Re-arm each case with a clean config path.
             if m.CONFIG_PATH.exists():
