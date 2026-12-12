@@ -324,12 +324,10 @@ class BandPlantReplay(unittest.TestCase):
         self.assertLess(self._position(), 80.0)
 
     def test_pump_off_closes_then_pump_on_reopens(self):
-        rig = _Rig(temp=33.0)
+        """Water already in the band and the pump off still closes to 0 %."""
+        rig = _Rig(temp=41.5)
         self.arm(rig, 42.0)
         self._seed(48.0)
-        rig.reported_at = datetime.now(timezone.utc)
-        first = m.cycle(**rig.kwargs())
-        self.assertEqual(first["action"], "open")
         rig.pump = "off"
         rig.reported_at = datetime.now(timezone.utc)
         closed = m.cycle(**rig.kwargs())
@@ -337,7 +335,6 @@ class BandPlantReplay(unittest.TestCase):
         self.assertEqual(float(closed["position_percent"]), 0.0)
         again = m.cycle(**rig.kwargs())
         self.assertEqual(again["action"], "hold_pump_off_closed")
-        self.assertEqual(rig.writes.count((m.OPEN, True)), 1)
         rig.pump = "on"
         rig.temp = 33.0
         rig.reported_at = datetime.now(timezone.utc)
@@ -507,3 +504,55 @@ class BandPlantReplay(unittest.TestCase):
         )
         self.assertEqual(slammed["action"], "closing_pump_off_done")
         self.assertEqual(self._position(), 0.0)
+
+    def test_portal_26_9_target_40_opens_and_keeps_the_pump(self):
+        """Screenshot: room 21.8/23, fire 41.7 on, AKU 30.7, supply 26.9, valve 40.
+
+        The supply is far under the band, so floor_hot is false and the
+        thermostat still demands. A pump relay that reads off must not start
+        the 150 s close; the valve opens from 60 % and waits.
+        """
+        import f47_local_pumps_00013 as pumps
+        from test_f47_local_pumps_00013 import fire_cfg, house_cfg
+
+        now = datetime(2026, 12, 12, 19, 17, tzinfo=timezone.utc)
+        decision = pumps.decide_r87(
+            room_c=21.8, room_ok=True, fire_c=41.7, fire_ok=True,
+            floor_c=26.9, floor_ok=True,
+            house=house_cfg(constant_target_c=23.0, hysteresis_c=0.2),
+            fireplace=fire_cfg(44.0, 39.0),
+            heating_allowed=True, floor_hot_limit_c=45.0,
+            previous_house_demand=True, previous_fire_on=True,
+            buffer_c=30.7, buffer_ok=True, buffer_threshold_c=80.0,
+            valve_present=True, valve_target_c=40.0,
+            now_utc=now,
+        )
+        self.assertTrue(decision["house_demand"])
+        self.assertTrue(decision["fire_demand"])
+        self.assertFalse(decision["floor_hot_limit"])
+        self.assertTrue(decision["floor_pump"])
+        self.assertEqual(decision["floor_reason"], "floor_demand")
+        self.assertNotEqual(decision["floor_reason"], "floor_hot_limit")
+        blocked = pumps.decide_r87(
+            room_c=21.8, room_ok=True, fire_c=41.7, fire_ok=True,
+            floor_c=26.9, floor_ok=True,
+            house=house_cfg(constant_target_c=23.0, hysteresis_c=0.2),
+            fireplace=fire_cfg(44.0, 39.0),
+            heating_allowed=False, floor_hot_limit_c=45.0,
+            previous_house_demand=True, previous_fire_on=True,
+            now_utc=now,
+        )
+        self.assertFalse(blocked["floor_pump"])
+        self.assertEqual(blocked["floor_reason"], "floor_heating_blocked")
+
+        rig = _Rig(temp=26.9)
+        self.arm(rig, 40.0)
+        self._seed(60.0)
+        rig.pump = "off"
+        rig.reported_at = datetime.now(timezone.utc)
+        out = m.cycle(**rig.kwargs())
+        self.assertEqual(out["action"], "open")
+        self.assertNotEqual(out["action"], "closing_pump_off_done")
+        self.assertNotIn("closing_pump_off", str(out.get("regulation_phase")))
+        self.assertGreater(self._position(), 60.0)
+        self.assertNotEqual(self._position(), 0.0)

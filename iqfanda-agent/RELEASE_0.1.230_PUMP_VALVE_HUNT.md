@@ -14,7 +14,7 @@ Po nasazení 0.1.229 na 00013: ventil se točí tam a zpět, `_5` vypíná a zap
 ## Oprava
 
 - Stop 48 °C se zapne až po 60 s souvislého přívodu na nebo nad 48 °C. Návrat při `<= 46,5 °C`. Jeden výstřel čerpadlo nechá zapnuté. Chybějící čidlo drží předchozí západku.
-- Skutečné vypnutí čeká 60 s, teprve pak jede kalibrace na 0 %. Neznámý stav relé ventil nedotkne.
+- Skutečné vypnutí čeká 60 s, teprve pak jede kalibrace na 0 %, a jen když přívod už je v pásmu nebo nad ním. Přívod pod pásmem (snímek 26,9 °C při cíli 40 °C) kalibraci nespustí: ventil otevírá a čeká. Neznámý stav relé ventil nedotkne.
 - Když zdroj pásmo už překročil, další otevření pod pásmem je krátký krok, ne jízda na 100 %. Studený start (zdroj pásmo ještě nepřekročil) pořád dojede na doraz a čeká.
 - Regulace bere přívod až do 70 °C a zavírá. 70 °C a výš je pořád `floor_overheat_or_invalid`. Ruční chod a kalibrace dál stojí na 48 °C.
 

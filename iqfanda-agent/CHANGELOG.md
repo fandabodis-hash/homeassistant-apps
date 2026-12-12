@@ -6,6 +6,7 @@
 - Čerpadlo `_5` se vypne až když přívod vydrží ≥ 48 °C celých 60 s. Návrat při ≤ 46,5 °C. Jeden výstřel na 48 °C čerpadlo nechá zapnuté.
 - Neznámý stav relé čerpadlo nezavírá ventil a nespouští lock recovery. Skutečné vypnutí čeká 60 s, teprve pak běží kalibrace na 0 %.
 - Když zdroj už jednou pásmo překročil a přívod znovu spadne pod něj, ventil otevírá krátkým krokem, ne jízdou na 100 %. Čtení do 70 °C se bere jako teplota a zavírá; 70 °C a víc je pořád porucha čidla.
+- Přívod pod pásmem (cíl−2 °C) nespouští 150 s kalibraci, ani když relé `_5` zrovna čte vypnuto. Ventil otevírá a čeká. Kalibrace na 0 % zůstává jen když je přívod v pásmu nebo nad ním a čerpadlo je opravdu vypnuté.
 - **Nenasazovat bez schválení.**
 
 ## 0.1.229 – F47 R87 čerpadlo podlahy nezhasíná na cíli ventilu (00013)
