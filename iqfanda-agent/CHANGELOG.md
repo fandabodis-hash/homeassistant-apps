@@ -2,6 +2,8 @@
 
 ## 0.1.238 – Ventil bez limitu AKU + kalibrace na 0 při 48 °C
 
+- Admin Zigbee `zigbee_switch_set` na spinac_3/_4 už **neodmítá**: remap na local manual enter+pulse/stop (Fanda kanál 1 „servo otevřeno“).
+
 - Staví se na **0.1.237** (OTA Supervisor wait + stale hláška). Pořadí 00013:
   236 → 237 → **238**.
 - **Příčina zavírání u 0.1.236:** ventil **neměl** `min(target, AKU)`. Zavíral
