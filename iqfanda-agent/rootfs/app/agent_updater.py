@@ -359,50 +359,64 @@ def find_agent_update_entity(
     *,
     current_version: str,
 ) -> dict[str, Any]:
-    candidates = []
+    """Najdi Core update.* entitu Agentu.
+
+    Presny match: title (casefold) + installed_version == current.
+    Pri chybe vraci konkrétní důvod (missing / version_drift / title),
+    aby Supervisor fallback a portálové hinty nebyly zaměnitelné.
+    """
+    title_matches: list[dict[str, Any]] = []
+    exact: list[dict[str, Any]] = []
+    other_titles: list[str] = []
 
     for state in _get_update_states():
-        candidate = (
-            _normalize_update_entity(
-                state
-            )
-        )
-
+        candidate = _normalize_update_entity(state)
         if candidate is None:
             continue
-
-        if (
-            candidate["title"]
-            != AGENT_NAME
-        ):
+        title = str(candidate.get("title") or "")
+        if title.casefold() != AGENT_NAME.casefold():
+            if title:
+                other_titles.append(title)
             continue
+        title_matches.append(candidate)
+        if candidate.get("installed_version") == current_version:
+            exact.append(candidate)
 
-        if (
-            candidate[
-                "installed_version"
-            ]
-            != current_version
-        ):
-            continue
+    if exact:
+        if len(exact) > 1:
+            raise AgentUpdateError(
+                "Home Assistant obsahuje "
+                "vice odpovidajicich update entit."
+            )
+        return exact[0]
 
-        candidates.append(
-            candidate
+    if title_matches:
+        found = sorted(
+            {
+                str(item.get("installed_version") or "").strip()
+                for item in title_matches
+                if str(item.get("installed_version") or "").strip()
+            }
         )
-
-    if not candidates:
         raise AgentUpdateError(
             "Home Assistant update entita "
             "TNG IQ FANDA Agentu "
-            "nebyla nalezena."
+            "nebyla nalezena "
+            f"(version_drift: HA installed="
+            f"{','.join(found) or '—'}; "
+            f"Agent VERSION={current_version})."
         )
 
-    if len(candidates) > 1:
-        raise AgentUpdateError(
-            "Home Assistant obsahuje "
-            "vice odpovidajicich update entit."
-        )
-
-    return candidates[0]
+    hint = ""
+    if other_titles:
+        sample = ", ".join(sorted(set(other_titles))[:5])
+        hint = f" Jine update title ve states: {sample}."
+    raise AgentUpdateError(
+        "Home Assistant update entita "
+        "TNG IQ FANDA Agentu "
+        "nebyla nalezena."
+        + hint
+    )
 
 
 def refresh_update_entity_metadata(
