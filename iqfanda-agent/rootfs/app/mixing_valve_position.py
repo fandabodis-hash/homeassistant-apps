@@ -8,6 +8,10 @@ Calibration drives CLOSE for stroke+margin (~150 s) then snaps to 0 %.
 target for a sustained window, invalidate the estimate (thermal heal). Cloud
 never writes position_percent — drift is local dead-reckoning only.
 
+0.1.238 additive: thermal heal clears to unknown (None), never invents a
+seed % like 10 — no position jump without a physical pulse. During active
+calibration telemetry also reports unknown until CLOSE stroke finishes.
+
 Local disk only; no cloud imports.
 """
 from __future__ import annotations
@@ -25,12 +29,12 @@ from typing import Any
 CALIBRATION_START_GRACE_S = 600.0
 
 # Thermal inconsistency heal (estimate vs floor temperature).
-# High % + large below-target ΔT for THERMAL_HEAL_HOLD_S → reset estimate
-# toward near-closed (physical hint: cold floor ≈ closed valve).
+# High % + large below-target ΔT for THERMAL_HEAL_HOLD_S → clear estimate
+# to unknown (None). Never invent a closed-% without a CLOSE pulse.
 THERMAL_HEAL_HIGH_PCT = 70.0
 THERMAL_HEAL_DELTA_C = 8.0
 THERMAL_HEAL_HOLD_S = 90.0
-# After heal, seed a low uncalibrated estimate (not mid-50) so UI matches physics.
+# Legacy constant kept for callers; heal no longer seeds a fake %.
 THERMAL_HEAL_SEED_PCT = 10.0
 
 
@@ -177,9 +181,12 @@ class ValvePositionStore:
         delta = (float(seconds) / stroke) * 100.0
         current = data.get("position_percent")
         if current is None:
-            # Uncalibrated: start from mid estimate so UI is not blank after motion.
-            current = 50.0
+            # Unknown: bootstrap from the endstop opposite the motion so the
+            # first physical pulse advances from a direction-honest base
+            # (no invented mid-50 / seed-10 without travel).
+            current = 0.0 if direction == "open" else 100.0
             data["source"] = "dead_reckoning_uncalibrated"
+            data["calibrated"] = False
         else:
             current = float(current)
             if data.get("calibrated"):
@@ -220,18 +227,13 @@ class ValvePositionStore:
         self,
         *,
         reason: str = "thermal_inconsistency_reset",
-        seed_percent: float = THERMAL_HEAL_SEED_PCT,
+        seed_percent: float | None = None,
     ) -> dict:
-        """Clear false high-% open estimate; seed near-closed uncalibrated %."""
+        """Clear false high-% open estimate to unknown — never invent a %."""
         data = self.read()
-        try:
-            seed = float(seed_percent)
-        except (TypeError, ValueError):
-            seed = THERMAL_HEAL_SEED_PCT
-        if not math.isfinite(seed):
-            seed = THERMAL_HEAL_SEED_PCT
-        seed = max(0.0, min(50.0, seed))
-        data["position_percent"] = round(seed, 1)
+        # seed_percent accepted for API compat; ignored (no fake closed %).
+        _ = seed_percent
+        data["position_percent"] = None
         data["calibrated"] = False
         data["source"] = reason
         data["motion"] = "hold"
@@ -252,8 +254,9 @@ class ValvePositionStore:
     ) -> dict:
         """Track estimate vs floor; heal when mostly-open claim contradicts cold floor.
 
-        Does not drive the motor — only resets dead-reckoning so UI/clamp stop
-        lying that the valve is fully open while supply stays far below target.
+        Does not drive the motor — clears dead-reckoning to unknown (None) so
+        open-limit waiting cannot stick on a false 100 %, without inventing a
+        closed % that never moved.
         """
         data = self.read()
         pct = data.get("position_percent")
@@ -449,15 +452,24 @@ class ValvePositionStore:
     def telemetry(self) -> dict:
         data = self.read()
         cal = self.read_calibration()
+        cal_active = bool(cal.get("active"))
+        pct = data.get("position_percent")
+        # While CLOSE calibration runs, published % is unknown until the
+        # physical stroke finishes and finish_calibration snaps to 0.
+        if cal_active:
+            pct = None
         out = {
-            "position_percent": data.get("position_percent"),
-            "position_calibrated": bool(data.get("calibrated")),
-            "position_source": data.get("source"),
+            "position_percent": pct,
+            "position_calibrated": bool(data.get("calibrated")) and not cal_active,
+            "position_source": (
+                "calibration_unknown" if cal_active else data.get("source")
+            ),
+            "position_unknown": pct is None,
             "motion": data.get("motion") or "hold",
             "stroke_seconds": self.stroke_seconds,
             "last_calibrate_duration_s": data.get("last_calibrate_duration_s"),
             "last_calibrate_motor_on_s": data.get("last_calibrate_motor_on_s"),
-            "calibration_active": bool(cal.get("active")),
+            "calibration_active": cal_active,
             "calibration_mode": cal.get("mode"),
             "calibration_phase": cal.get("phase"),
             "calibration_remaining_s": self.remaining_calibration_s(),

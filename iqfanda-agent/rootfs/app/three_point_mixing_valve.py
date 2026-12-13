@@ -1860,9 +1860,9 @@ class MixingValve:
             or pos_hint.get("source") == "overheat_calibrate"
         ):
             overheat_resume = True
-        # 0.1.219: dead-reckon % ignores temperature. If estimate claims mostly
-        # open while floor stays far below target, invalidate (seed near-closed).
-        # Does not skip OPEN/CLOSE pulses — only stops a false 100 % clamp story.
+        # 0.1.219/238: dead-reckon % ignores temperature. If estimate claims
+        # mostly open while floor stays far below target, clear to unknown
+        # (None) — never invent a closed %. Does not skip OPEN/CLOSE pulses.
         store.note_thermal_consistency(floor_c=temp, target_c=target)
         # 0.1.238: below the band only open (then wait at 100 %). Above the
         # setpoint or the 45 °C ceiling only close. Inside the band, hold.

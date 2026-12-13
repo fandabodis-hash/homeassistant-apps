@@ -440,10 +440,10 @@ class LocalMixerTests(unittest.TestCase):
         out=m.cycle(**rig.kwargs())
         self.assertEqual(out["action"],"open")
         disk=m._load(m.POSITION_PATH)
-        # Heal seeds ~10 %, then OPEN pulse raises estimate (not stuck at 100).
+        # Heal clears to unknown, then OPEN pulse bootstraps from 0 % (physical).
         pos=float(disk["position_percent"])
         self.assertLess(pos,100.0)
-        self.assertGreater(pos,10.0)
+        self.assertGreater(pos,0.0)
         self.assertEqual(disk.get("last_thermal_heal_reason"),"thermal_inconsistency_reset")
         self.assertFalse(disk.get("calibrated"))
         self.assertIn((m.OPEN,True),rig.writes)

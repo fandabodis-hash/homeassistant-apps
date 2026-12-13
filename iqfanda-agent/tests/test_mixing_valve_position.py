@@ -113,10 +113,12 @@ class PositionStoreTests(unittest.TestCase):
         )
         self.assertEqual(healed["source"], "thermal_inconsistency_reset")
         self.assertFalse(healed["calibrated"])
-        self.assertAlmostEqual(healed["position_percent"], 10.0, places=1)
+        # Must clear to unknown — never invent a closed % without CLOSE pulse.
+        self.assertIsNone(healed["position_percent"])
         self.assertIsNone(healed.get("thermal_mismatch_since_utc"))
         tel = self.store.telemetry()
         self.assertTrue(tel["position_thermal_heal"])
+        self.assertTrue(tel["position_unknown"])
         self.assertEqual(tel["last_thermal_heal_reason"], "thermal_inconsistency_reset")
 
     def test_thermal_heal_ignores_plausible_open(self):
@@ -129,6 +131,50 @@ class PositionStoreTests(unittest.TestCase):
         )
         self.assertAlmostEqual(out["position_percent"], before, places=1)
         self.assertNotEqual(out.get("source"), "thermal_inconsistency_reset")
+
+    def test_thermal_heal_no_invented_percent_then_open_from_zero(self):
+        """Fanda 100→14 screenshot: heal must not invent ~10 % without CLOSE."""
+        self.store.write(
+            {
+                **self.store.blank(),
+                "position_percent": 100.0,
+                "calibrated": True,
+                "source": "endstop_open_snap",
+            }
+        )
+        past = datetime.now(timezone.utc) - timedelta(seconds=95)
+        data = self.store.read()
+        data["thermal_mismatch_since_utc"] = past.isoformat()
+        self.store.write(data)
+        # Screenshot numbers: floor 35 / target 44 (Δ≥8), was ≥70 %.
+        healed = self.store.note_thermal_consistency(
+            floor_c=35.0, target_c=44.0, hold_seconds=90.0
+        )
+        self.assertIsNone(healed["position_percent"])
+        self.assertEqual(healed["source"], "thermal_inconsistency_reset")
+        # First physical OPEN advances from 0, not from a fake seed.
+        after = self.store.apply_pulse("open", 5.0)
+        self.assertAlmostEqual(after["position_percent"], 5.0 / 120.0 * 100.0, places=1)
+        self.assertEqual(after["source"], "dead_reckoning_uncalibrated")
+
+    def test_calibration_telemetry_reports_unknown_until_finish(self):
+        cal = self.store.request_calibration(mode="manual")
+        self.assertTrue(cal.get("active"))
+        self.store.write(
+            {**self.store.read(), "position_percent": 79.0, "calibrated": True}
+        )
+        tel = self.store.telemetry()
+        self.assertTrue(tel["calibration_active"])
+        self.assertIsNone(tel["position_percent"])
+        self.assertTrue(tel["position_unknown"])
+        self.assertEqual(tel["position_source"], "calibration_unknown")
+        self.store.mark_calibration_running()
+        finished = self.store.finish_calibration()
+        self.assertEqual(finished["position_percent"], 0.0)
+        tel2 = self.store.telemetry()
+        self.assertFalse(tel2["calibration_active"])
+        self.assertEqual(tel2["position_percent"], 0.0)
+        self.assertFalse(tel2["position_unknown"])
 
     def test_adaptive_cadence_pulse_sum(self):
         self.store.snap_closed()
