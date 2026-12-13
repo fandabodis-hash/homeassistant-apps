@@ -1,5 +1,25 @@
 # TNG IQ FANDA Agent – poznámky k vydání
 
+## 0.1.238 – Ventil bez limitu AKU + kalibrace na 0 při 48 °C
+
+- Staví se na **0.1.237** (OTA Supervisor wait + stale hláška). Pořadí 00013:
+  236 → 237 → **238**.
+- **Příčina zavírání u 0.1.236:** ventil **neměl** `min(target, AKU)`. Zavíral
+  podle **podlahové** vody vs `min(target, 45 °C)` a podle **band_high**
+  (nudge close už ~0,4 °C pod cílem). Při cíli 45 °C tedy 44,6–45 °C zavíralo,
+  i když AKU klesla a „není odkud brát“. Pod pásmem už 0.1.228 čekalo na 100 %.
+- **Zákon 0.1.238:** jediné pásmo `[target−2 °C, target]` na čidle podlahy.
+  V pásmu **hold** (bez edge nudge). Pod pásmem otevřít na 100 % a čekat —
+  **nečekat na AKU**. Nad cílem jen close. Čerpadlo OFF dál close na 0 %.
+- **Krb + 48 °C:** 0.1.236 při skoku ≥48 °C s `_5` ještě ON (60 s confirm)
+  jen krátce ubíralo; kalibrace na 0 běžela až po latch `_5` OFF
+  (`pump_off_close`). Teď: **okamžitá kalibrace CLOSE na 0 %** (snap polohy),
+  hold pod 48 °C, pak **postupné** otevírání (krátký puls) do pásma, bez
+  překmitu dalekým pulsem a bez čekání na AKU.
+- Zachováno: OTA 0.1.237, latch 48 °C na `_5`, anti-short-cycle, emergency
+  AKU dump na čerpadlech (ne na poloze ventilu), 0.1.234–236.
+- **Nenasazovat bez schválení.** Jen git/PR.
+
 ## 0.1.237 – OTA: Supervisor wait + stale hláška + addon_store_v1
 
 - Supervisor fallback **čeká** až `version_latest` = cíl (180 s), během čekání
