@@ -3584,34 +3584,54 @@ def execute_zigbee_servo_supervised_full_open_120_v1(
     )
 
 
+def _mixer_api(identity: dict[str, Any]):
+    """00013 facade or config-driven MixingValve for universal property units."""
+    from f47_local_mixer_00013 import LocalSafetyStop, UUID as UUID_00013
+    if str(identity.get("device_uuid") or "") == UUID_00013:
+        import f47_local_mixer_00013 as m
+        return m, LocalSafetyStop
+    from mixing_valve_runtime import resolve_valve
+    from three_point_mixing_valve import LocalSafetyStop as _LSS
+    valve = resolve_valve(identity=identity)
+    if valve is None:
+        raise _LSS("mixing_valve_not_configured")
+    return valve, _LSS
+
+
 # PHASE47_R163_00013_LOCAL_TARGET_CONFIG_ONLY
 def execute_zigbee_servo_local_setpoint_v1(
     *, identity: dict[str, Any], command_id: str, command_payload: dict[str, Any],
 ) -> None:
     """Only changes persisted local target; never creates a motor command."""
-    from f47_local_mixer_00013 import set_local_target,LocalSafetyStop
     try:
-        result=set_local_target(identity=identity,payload=command_payload)
+        api, LocalSafetyStop = _mixer_api(identity)
+        result = api.set_local_target(identity=identity, payload=command_payload)
     except Exception as exc:
-        code=str(exc)
-        if (not isinstance(exc,LocalSafetyStop) or len(code)>90 or not code or
-            any(c not in "abcdefghijklmnopqrstuvwxyz0123456789_" for c in code)):
-            code="local_target_preflight_failed"
+        from f47_local_mixer_00013 import LocalSafetyStop as _LS
+        from three_point_mixing_valve import LocalSafetyStop as _LS2
+        code = str(exc)
+        if (
+            not isinstance(exc, (_LS, _LS2))
+            or len(code) > 90
+            or not code
+            or any(c not in "abcdefghijklmnopqrstuvwxyz0123456789_" for c in code)
+        ):
+            code = "local_target_preflight_failed"
         submit_command_result(
-            identity=identity,command_id=command_id,status="failed",
-            result={"worker":"command_worker",
-                    "executor":"zigbee_servo_local_setpoint_v1",
-                    "phase":"local_target_rejected",
-                    "reason":code,"actuation":False},
-            error_message="00013 local target update refused: "+code,
+            identity=identity, command_id=command_id, status="failed",
+            result={"worker": "command_worker",
+                    "executor": "zigbee_servo_local_setpoint_v1",
+                    "phase": "local_target_rejected",
+                    "reason": code, "actuation": False},
+            error_message="local target update refused: " + code,
         )
         return
     submit_command_result(
-        identity=identity,command_id=command_id,status="succeeded",
-        result={"worker":"command_worker",
-                "executor":"zigbee_servo_local_setpoint_v1",
-                "phase":"local_target_saved_no_motor",
-                "details":result,"actuation":False},
+        identity=identity, command_id=command_id, status="succeeded",
+        result={"worker": "command_worker",
+                "executor": "zigbee_servo_local_setpoint_v1",
+                "phase": "local_target_saved_no_motor",
+                "details": result, "actuation": False},
     )
 
 
@@ -3621,19 +3641,21 @@ def execute_zigbee_servo_local_calibrate_v1(
     command_payload: dict[str, Any],
 ) -> None:
     """Queue Agent-local CLOSE calibration. Loop executes the motor."""
-    from f47_local_mixer_00013 import request_calibration, LocalSafetyStop
     try:
-        detail = request_calibration(identity=identity, payload=command_payload)
-    except LocalSafetyStop as exc:
-        submit_command_result(
-            identity=identity, command_id=command_id, status="failed",
-            result={"worker": "command_worker",
-                    "executor": "zigbee_servo_local_calibrate_v1",
-                    "reason": str(exc), "actuation": False},
-            error_message="local calibrate refused: " + str(exc),
-        )
-        return
+        api, LocalSafetyStop = _mixer_api(identity)
+        detail = api.request_calibration(identity=identity, payload=command_payload)
     except Exception as exc:
+        from f47_local_mixer_00013 import LocalSafetyStop as _LS
+        from three_point_mixing_valve import LocalSafetyStop as _LS2
+        if isinstance(exc, (_LS, _LS2)):
+            submit_command_result(
+                identity=identity, command_id=command_id, status="failed",
+                result={"worker": "command_worker",
+                        "executor": "zigbee_servo_local_calibrate_v1",
+                        "reason": str(exc), "actuation": False},
+                error_message="local calibrate refused: " + str(exc),
+            )
+            return
         submit_command_result(
             identity=identity, command_id=command_id, status="failed",
             result={"worker": "command_worker",
@@ -3657,41 +3679,36 @@ def execute_zigbee_servo_local_manual_v1(
     command_payload: dict[str, Any],
 ) -> None:
     """Enter/exit manual, pulse open/close, stop, or set channel1_role."""
-    from f47_local_mixer_00013 import (
-        LocalSafetyStop,
-        enter_manual_mode,
-        exit_manual_mode,
-        manual_pulse,
-        manual_stop,
-        set_channel1_role,
-    )
     action = str((command_payload or {}).get("action") or "").strip().lower()
     try:
+        api, LocalSafetyStop = _mixer_api(identity)
         if action in ("set_channel1_role", "channel_map", "set_map"):
-            detail = set_channel1_role(identity=identity, payload=command_payload)
+            detail = api.set_channel1_role(identity=identity, payload=command_payload)
         elif action in ("enter", "manual_enter", "start"):
-            detail = enter_manual_mode(identity=identity, payload=command_payload)
+            detail = api.enter_manual_mode(identity=identity, payload=command_payload)
         elif action in ("exit", "manual_exit", "end"):
-            detail = exit_manual_mode(identity=identity, payload=command_payload)
+            detail = api.exit_manual_mode(identity=identity, payload=command_payload)
         elif action in ("stop", "manual_stop"):
-            detail = manual_stop(identity=identity, payload=command_payload)
+            detail = api.manual_stop(identity=identity, payload=command_payload)
         elif action in (
             "pulse_open", "open", "pulse_close", "close", "otevirat", "zavirat",
             "otevírat", "zavírat",
         ):
-            detail = manual_pulse(identity=identity, payload=command_payload)
+            detail = api.manual_pulse(identity=identity, payload=command_payload)
         else:
             raise LocalSafetyStop("manual_action_invalid")
-    except LocalSafetyStop as exc:
-        submit_command_result(
-            identity=identity, command_id=command_id, status="failed",
-            result={"worker": "command_worker",
-                    "executor": "zigbee_servo_local_manual_v1",
-                    "reason": str(exc), "actuation": False},
-            error_message="local manual refused: " + str(exc),
-        )
-        return
     except Exception as exc:
+        from f47_local_mixer_00013 import LocalSafetyStop as _LS
+        from three_point_mixing_valve import LocalSafetyStop as _LS2
+        if isinstance(exc, (_LS, _LS2)):
+            submit_command_result(
+                identity=identity, command_id=command_id, status="failed",
+                result={"worker": "command_worker",
+                        "executor": "zigbee_servo_local_manual_v1",
+                        "reason": str(exc), "actuation": False},
+                error_message="local manual refused: " + str(exc),
+            )
+            return
         submit_command_result(
             identity=identity, command_id=command_id, status="failed",
             result={"worker": "command_worker",
@@ -3709,34 +3726,63 @@ def execute_zigbee_servo_local_manual_v1(
     )
 
 
-# PHASE47_R161_00013_ONE_TIME_LOCAL_CONTROL_ARM
+# PHASE47_R161_00013_ONE_TIME_LOCAL_CONTROL_ARM (+ universal mixing_valve_v1)
 def execute_zigbee_servo_local_enable_v1(
     *, identity: dict[str, Any], command_id: str,
     command_payload: dict[str, Any],
 ) -> None:
     """One-time local configuration. All future servo pulses are HA-local."""
-    from f47_local_mixer_00013 import enable
+    from f47_local_mixer_00013 import LocalSafetyStop, UUID as UUID_00013
+
+    payload = command_payload if isinstance(command_payload, dict) else {}
     try:
-        result=enable(identity=identity,payload=command_payload)
+        if str(identity.get("device_uuid") or "") == UUID_00013:
+            from f47_local_mixer_00013 import enable
+            result = enable(identity=identity, payload=payload)
+            phase = "local_3s15s_enabled"
+        else:
+            from mixing_valve_runtime import resolve_valve, save_instance_from_enable
+            save_instance_from_enable(payload, identity)
+            valve = resolve_valve(identity=identity)
+            if valve is None:
+                raise LocalSafetyStop("mixing_valve_instance_missing")
+            p = valve.profile
+            arm_payload = {
+                "serial": p.serial,
+                "mode": p.enable_mode,
+                "target_c": float(payload.get("target_c") or p.default_target_c),
+                "pulse_seconds": p.pulse_seconds,
+                "pause_seconds": p.pause_seconds,
+            }
+            # Property arm may re-run after config edits — allow replace.
+            if valve.paths.config.exists():
+                try:
+                    valve.paths.config.unlink()
+                except OSError:
+                    pass
+            result = valve.enable(identity=identity, payload=arm_payload)
+            phase = "mixing_valve_v1_enabled"
     except Exception as exc:
-        code=str(exc)
-        from f47_local_mixer_00013 import LocalSafetyStop
-        if not isinstance(exc,LocalSafetyStop) or len(code)>90 or any(
-            c not in "abcdefghijklmnopqrstuvwxyz0123456789_" for c in code
+        code = str(exc)
+        if (
+            not isinstance(exc, LocalSafetyStop)
+            or len(code) > 90
+            or not code
+            or any(c not in "abcdefghijklmnopqrstuvwxyz0123456789_" for c in code)
         ):
-            code="local_preflight_failed"
+            code = "local_preflight_failed"
         submit_command_result(
-            identity=identity,command_id=command_id,status="failed",
-            result={"worker":"command_worker","executor":"zigbee_servo_local_enable_v1",
-                    "phase":"local_enable_rejected","reason":code,
-                    "actuation":False},
-            error_message="00013 local enable blocked: "+code,
+            identity=identity, command_id=command_id, status="failed",
+            result={"worker": "command_worker", "executor": "zigbee_servo_local_enable_v1",
+                    "phase": "local_enable_rejected", "reason": code,
+                    "actuation": False},
+            error_message="local mixer enable blocked: " + code,
         )
         return
     submit_command_result(
-        identity=identity,command_id=command_id,status="succeeded",
-        result={"worker":"command_worker","executor":"zigbee_servo_local_enable_v1",
-                "phase":"local_3s15s_enabled","actuation":False,"details":result},
+        identity=identity, command_id=command_id, status="succeeded",
+        result={"worker": "command_worker", "executor": "zigbee_servo_local_enable_v1",
+                "phase": phase, "actuation": False, "details": result},
     )
 
 
