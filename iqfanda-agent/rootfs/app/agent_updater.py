@@ -46,8 +46,11 @@ PENDING_UPDATE_PATH = Path(
 )
 
 AGENT_NAME = "TNG IQ FANDA Agent"
+# Supervisor slug from config.yaml; "self" also works from inside the addon.
+ADDON_SUPERVISOR_SLUG = "self"
 
 DEFAULT_TIMEOUT_SECONDS = 30
+SUPERVISOR_UPDATE_TIMEOUT_SECONDS = 300
 
 UPDATE_ENTITY_REFRESH_TIMEOUT_SECONDS = 180
 UPDATE_ENTITY_WAIT_SECONDS = 180
@@ -655,24 +658,32 @@ def validate_update_target(
         }
 
     #
-    # Nejdrive najdeme svou entitu
-    # podle title + SKUTECNE image verze.
+    # Nejdrive Supervisor store/reload
+    # (git pull addon repo). Pak preferuj
+    # Core update.* entitu; kdyz chybi
+    # (Lacina 00013), spadni na Supervisor
+    # POST /addons/self/update.
     #
-    entity = find_agent_update_entity(
-        current_version=current
-    )
+    store_reload_error = reload_addon_store()
+
+    try:
+        entity = find_agent_update_entity(
+            current_version=current
+        )
+    except AgentUpdateError as exc:
+        message = str(exc)
+        if "nebyla nalezena" not in message:
+            raise
+        return validate_supervisor_self_update(
+            current_version=current,
+            target_version=target,
+            store_reload_error=store_reload_error,
+            entity_error=message,
+        )
 
     entity_id = str(
         entity["entity_id"]
     )
-
-    #
-    # Nejdrive Supervisor store/reload
-    # (git pull addon repo), pak Core
-    # update_entity. Samotny update_entity
-    # casto necha stale latest_version.
-    #
-    store_reload_error = reload_addon_store()
 
     refresh_error = (
         refresh_update_entity_metadata(
@@ -789,6 +800,7 @@ def validate_update_target(
         "update_entity_id": (
             entity_id
         ),
+        "update_path": "core_update_entity",
         "supported_features": (
             supported_features_int
         ),
@@ -798,11 +810,121 @@ def validate_update_target(
     }
 
 
-def trigger_agent_update(
+def validate_supervisor_self_update(
     *,
-    entity_id: str,
+    current_version: str,
+    target_version: str,
+    store_reload_error: str | None = None,
+    entity_error: str | None = None,
+) -> dict[str, Any]:
+    """Fallback when Core update.* entity is missing (00013).
+
+    Relies on Supervisor store already reloaded. Reads /addons/self/info
+    and requires version_latest == target (or update_available with matching
+    version). Does not install yet — only validates.
+    """
+    info = supervisor_request(
+        method="GET",
+        path=f"/addons/{ADDON_SUPERVISOR_SLUG}/info",
+        payload=None,
+        timeout=60,
+    )
+    data = info.get("data") if isinstance(info, dict) else None
+    if not isinstance(data, dict):
+        raise AgentUpdateError(
+            "Supervisor /addons/self/info "
+            "nevratil data (update bez entity)."
+        )
+    installed = str(
+        data.get("version")
+        or data.get("installed")
+        or current_version
+        or ""
+    ).strip()
+    latest = str(
+        data.get("version_latest")
+        or data.get("latest_version")
+        or ""
+    ).strip()
+    if installed and installed != current_version:
+        # Prefer live Supervisor reading over /app/VERSION drift.
+        current_version = installed
+    if current_version == target_version:
+        return {
+            "current_version": current_version,
+            "latest_version": current_version,
+            "target_version": target_version,
+            "already_current": True,
+            "update_entity_id": None,
+            "update_path": "supervisor_self",
+            "supported_features": None,
+            "metadata_refresh_error": store_reload_error,
+            "entity_lookup_error": entity_error,
+        }
+    if latest != target_version:
+        detail = (
+            f" Supervisor latest={latest or '—'};"
+            f" store/reload={store_reload_error or 'ok'}."
+        )
+        raise AgentUpdateError(
+            "Supervisor nevidi cilovou verzi "
+            f"{target_version} pro addon self "
+            "(update entita chybi)."
+            + detail
+        )
+    return {
+        "current_version": current_version,
+        "latest_version": latest,
+        "target_version": target_version,
+        "requested_target_version": target_version,
+        "effective_target_version": target_version,
+        "final_target_version": target_version,
+        "staged_update": False,
+        "staged_reason": None,
+        "already_current": False,
+        "update_entity_id": None,
+        "update_path": "supervisor_self",
+        "supported_features": None,
+        "metadata_refresh_error": store_reload_error,
+        "entity_lookup_error": entity_error,
+    }
+
+
+def trigger_agent_update_via_supervisor(
+    *,
     backup: bool,
 ) -> Any:
+    """Install tip via Supervisor when Core update.* entity is missing."""
+    if backup is not True:
+        raise AgentUpdateError(
+            "Vzdaleny Agent update "
+            "vyzaduje backup=true."
+        )
+    return supervisor_request(
+        method="POST",
+        path=f"/addons/{ADDON_SUPERVISOR_SLUG}/update",
+        payload={"backup": True},
+        timeout=SUPERVISOR_UPDATE_TIMEOUT_SECONDS,
+    )
+
+
+def trigger_agent_update(
+    *,
+    entity_id: str | None,
+    backup: bool,
+    update_path: str = "core_update_entity",
+) -> Any:
+    if backup is not True:
+        raise AgentUpdateError(
+            "Vzdaleny Agent update "
+            "vyzaduje backup=true."
+        )
+
+    if update_path == "supervisor_self" or not entity_id:
+        return trigger_agent_update_via_supervisor(
+            backup=True,
+        )
+
     normalized_entity_id = str(
         entity_id
         or ""
@@ -813,12 +935,6 @@ def trigger_agent_update(
     ):
         raise AgentUpdateError(
             "Neplatne update entity_id."
-        )
-
-    if backup is not True:
-        raise AgentUpdateError(
-            "Vzdaleny Agent update "
-            "vyzaduje backup=true."
         )
 
     return home_assistant_request(

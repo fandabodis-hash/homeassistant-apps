@@ -188,6 +188,48 @@ def enable(*, identity: dict, payload: dict, read=None, registry=None, devices=N
     )
 
 
+def disarm(*, identity: dict, payload: dict | None = None) -> dict:
+    """Cloud emergency: drop local mixer ownership so cloud may drive open/close.
+
+    Deletes the armed config file (command_worker gate uses is_armed OR
+    CONFIG_PATH.exists). Sibling pulse/position files stay for diagnostics.
+    Idempotent when already disarmed. Does not pulse the motor.
+    """
+    from datetime import datetime, timezone
+
+    require(identity.get("device_uuid") == UUID, "wrong_device")
+    body = payload if isinstance(payload, dict) else {}
+    require(body.get("serial") == SERIAL, "disarm_serial_invalid")
+    require(body.get("mode") == "local_mixer_disarm_v1", "disarm_mode_invalid")
+    require(body.get("handoff") == "cloud_emergency_manual", "disarm_handoff_invalid")
+    was_armed = is_armed(identity)
+    had_config = CONFIG_PATH.exists()
+    with MODEL_LOCK:
+        try:
+            CONFIG_PATH.unlink(missing_ok=True)
+        except TypeError:
+            if CONFIG_PATH.exists():
+                CONFIG_PATH.unlink()
+        _atomic(
+            STATUS_PATH,
+            {
+                "status": "disarmed",
+                "cloud_commands_refused": False,
+                "note": "cloud_emergency_manual_disarm",
+                "was_armed": was_armed,
+                "updated_utc": datetime.now(timezone.utc).isoformat(),
+            },
+        )
+    return {
+        "status": "disarmed" if (was_armed or had_config) else "already_disarmed",
+        "actuation": False,
+        "runtime": "cloud_manual_allowed",
+        "cloud_commands_refused": False,
+        "was_armed": was_armed,
+        "had_config": had_config,
+    }
+
+
 def _off_both(switch, errors: list) -> None:
     _valve()._off_both(switch, errors)
 
