@@ -34,11 +34,19 @@ class Fixture:
 class SensorReadTests(unittest.TestCase):
     def test_fresh_state_no_zha_read(self):
         f=Fixture(age=20);r=read(**f.args())
-        self.assertEqual(r["source"],"ha_last_reported")
+        self.assertEqual(r["source"],"ha_last_value")
         self.assertEqual(r["temperature_c"],37.2)
         self.assertFalse(any(x[0]=="read" for x in f.calls))
-    def test_stale_state_gets_uncached_zha(self):
+    def test_soft_silent_state_keeps_ha_without_zha(self):
+        # 0.1.235: 800 s silence is normal — do not force ZHA (sleepy OWON).
         f=Fixture(age=800);r=read(**f.args())
+        self.assertTrue(r["fresh"])
+        self.assertEqual(r["temperature_c"],37.2)
+        self.assertEqual(r["source"],"ha_last_value")
+        self.assertTrue(r.get("age_soft_exceeded"))
+        self.assertFalse(any(x[0]=="read" for x in f.calls))
+    def test_require_direct_still_uses_zha(self):
+        f=Fixture(age=800);r=read(**f.args(),require_direct=True)
         self.assertTrue(r["fresh"])
         self.assertEqual(r["temperature_c"],37.1)
         self.assertEqual(r["source"],"direct_zha_uncached")
@@ -51,40 +59,47 @@ class SensorReadTests(unittest.TestCase):
         r=safe_read(**a);self.assertFalse(r["fresh"])
         self.assertEqual(f.calls,[])
     def test_unreachable_sensor_rejected(self):
-        f=Fixture();a=f.args();a["read_cluster"]=lambda d:None
+        f=Fixture(age=20);a=f.args();a["read_cluster"]=lambda d:None
+        a["require_direct"]=True
         r=safe_read(**a)
         self.assertFalse(r["fresh"])
         self.assertEqual(r["reason"],"floor_zha_direct_read_invalid_response")
     def test_wrong_reg_rejected(self):
-        f=Fixture();a=f.args();a["get_devices"]=lambda:[{"device_reg_id":"other","ieee":IEEE}]
+        f=Fixture(age=20);a=f.args();a["get_devices"]=lambda:[{"device_reg_id":"other","ieee":IEEE}]
+        a["require_direct"]=True
         r=safe_read(**a)
         self.assertEqual(r["reason"],"floor_zha_device_not_unique")
     def test_invalid_number_rejected(self):
-        f=Fixture();f.raw="None";r=safe_read(**f.args())
+        f=Fixture(age=20);f.raw="None";r=safe_read(**{**f.args(),"require_direct":True})
         self.assertEqual(r["reason"],"floor_zha_direct_read_not_number")
-    def test_zigbee_error_no_fake_freshness(self):
-        f=Fixture();a=f.args()
+    def test_zigbee_error_falls_back_to_ha_when_usable(self):
+        # require_direct forces ZHA; without it HA last value wins.
+        f=Fixture(age=800);a=f.args()
         def fail(payload):
             raise TimeoutError("unreachable")
         a["read_cluster"]=fail
         r=safe_read(**a)
-        self.assertFalse(r["fresh"])
-        self.assertEqual(r["reason"],"floor_zha_direct_read_TimeoutError_zha_zigbee_timeout")
+        self.assertTrue(r["fresh"])
+        self.assertEqual(r["temperature_c"],37.2)
+        a["require_direct"]=True
+        r2=safe_read(**a)
+        self.assertFalse(r2["fresh"])
+        self.assertEqual(r2["reason"],"floor_zha_direct_read_TimeoutError_zha_zigbee_timeout")
     def test_wrong_sensor_unit(self):
-        f=Fixture();f.raw="371000";r=safe_read(**f.args())
+        f=Fixture(age=20);f.raw="371000";r=safe_read(**{**f.args(),"require_direct":True})
         self.assertEqual(r["reason"],"floor_zha_direct_read_out_of_range")
     def test_fresh_direct_forced(self):
         f=Fixture(age=1);r=read(**f.args(),require_direct=True)
         self.assertTrue(r["direct_read"])
     def test_unmatched_endpoint(self):
-        f=Fixture();a=f.args()
+        f=Fixture(age=20);a=f.args();a["require_direct"]=True
         a["get_devices"]=lambda:[{"device_reg_id":REG,"ieee":IEEE,
                                    "signature":{"endpoints":{"1":{"input_clusters":[6]}}}}]
         r=safe_read(**a)
         self.assertEqual(r["reason"],"floor_zha_temperature_endpoint_not_unique")
 
     def test_websocket_unsupported_sanitized(self):
-        f=Fixture();a=f.args()
+        f=Fixture(age=20);a=f.args();a["require_direct"]=True
         def fail(payload):
             raise RuntimeError("Home Assistant WebSocket prikaz selhal: {'code': 'unknown_command', 'message': 'Unknown command 1 for user private@example.cz, token=abc123'}")
         a["read_cluster"]=fail

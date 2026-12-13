@@ -1,14 +1,14 @@
 {
-  "agent_version": "0.1.234",
+  "agent_version": "0.1.235",
   "build_inputs": {
     "Dockerfile": "663f98d078e3873a5ba253a9b1703dc3158f5b5840b974bb41b6a2737d91f1ef",
-    "config.yaml": "08694599947024593843129da4fd95784252cf8cf5fcaa27acd20c2500873423"
+    "config.yaml": "05f7b8c3f7d7b113e3bec31015e563a52b1c780b9d084c133ff9ec3ceff33575"
   },
   "feature": "local_manual_battery",
   "files": {
-    "VERSION": "d79f4d99e710b869d5539d8bcca7ec3a0cc92f7de4958238deb4d390cfb2ee5e",
+    "VERSION": "80ef9792eafc5ab5986ca956cd4b7cf3726dec642cb24601ce949298462956eb",
     "battery_control_canary.py": "27d4538b8388bd8ca065c26f1cab4fc9e26d026e603a338c3f79a4b667f07a9d",
-    "command_worker.py": "7c6c09f830b3fb01c46e5f9209924ec9ba496d3c60c32710edd253b922feb25e",
+    "command_worker.py": "9c45ad8b8a0298817f0f73fe91b6c5ff4940eeb29a27fe4bea2793682edb0b87",
     "communication/battery_control_safety.py": "c1637e26fb9b9a17e17c405b7e0e5f92c2d18dcb0165eaf4727793804c518284",
     "communication/battery_feature_guard.py": "6a50a7bcbece37cdb41232bbec412cd12991a5e0d3478cb50337c9d742732482",
     "communication/deye_50_hybrid_hv.py": "038c647411355663bb10662f499a26bfc3680c276d7efbcd457ddce2791bc172",
@@ -27,7 +27,7 @@
     "communication/inverter_profiles/goodwe_et_15_30kw.json": "35ce7a5b99f4ff092a209847e260e600e7abf955b3b568b2dbe56b6e318cad3f",
     "communication/inverter_profiles/solax_x3_hybrid_g4.json": "2e571117bbc0a1c455890388f618319b5417f3cf2bf548e1e51222179a811e38",
     "communication/json_utils.py": "5e622e084388923234c044aec1a6199d67a545306649430734c1d8453dc3f8ac",
-    "communication/midea_00019_power.py": "4114f4d1935fb90af5fce0767d8f8cd5acab3de9506c5e49a6a5350b5b456de3",
+    "communication/midea_00019_power.py": "e77da172197e62744e39273541bc00a7fd3cb52b17fb857708f5c2ca5fabe00c",
     "communication/modbus_bus_lock.py": "a5b1e7366e816545e0e3eefbfb1c99c609f85271144d21727b54acbfff4da00c",
     "communication/solareast_00016_heartbeat.py": "d7d48594039835911ccf83df2c29a319b46468646ccbfa0f026e5f25cbbfc4f1",
     "communication/solareast_00016_live.py": "08a135730fc82e807629ff8d81fefc93004575a3643f1f8019a211955d6becbc",
@@ -45,7 +45,7 @@
     "f114_aku_settings.py": "0d1bd4471113faf4df403e35c4cebf084b2c24068c675f6d023354762bf31c6d",
     "f114_deye_pv_lifetime_r117.py": "a70c1933cbb2364158e9403d235fdf8999deae4f200a01969cd37ba4b6920491",
     "f114_deye_telemetry_r107.py": "fafb1ac9468736578d3352d9b1fb0fa0bba2894583c09d40fea111e7cdc9a210",
-    "f114_heating_circuit_local.py": "252c496e306ea6cbc0c5567946d37f7958c445cb6950a462a4b6da365234decf",
+    "f114_heating_circuit_local.py": "086345e586881829dfd008880a5a2e0789c43e789e9c79ccc2ed135b36524127",
     "f114_joint_release_r72.py": "ba12a1f55cfcc7a393ac7c8308dd1a55b25ed0c35990c293d6ffb7a4fe5e233a",
     "f114_joint_timing_r94.py": "dad426e250990a4687633bd4294f26a131185a63d840157d60f75eb907da1b39",
     "f114_power_recovery_r197.py": "b6f9764786467fc52194df4e79848350692fff028ca75ed8bf57070010feca9c",
@@ -54,7 +54,7 @@
     "f114_tuv_local_r70.py": "85f2ffae104f03eaddf9328ad10d89910e0b99fecdb3b130dae629c0f2160ee4",
     "f114_tuv_priority_r70.py": "69e39f0d5f697e426eea4ca1b02a98ce9b5e06d53de401a919f752d52ef19cbd",
     "f114_tuv_settings_r69.py": "52d869f3823a35e8a52eb51aececa516cce05a7920c2c9fdd25b56cae3f445d0",
-    "f171_midea_00019_thermostat.py": "c4993ced8dd78195017edb023d82bf17de77954e256cf56e2e9c50ecc243ec00",
+    "f171_midea_00019_thermostat.py": "04a244b91039e2c67580fbb08b3e6af107034aa22405a4d76e87dba6735a33d6",
     "foxess_00018_owner_recovery.py": "ccdce2c0ba98ee80b8b447a8242797c86aba2064bcff843995866760e4c1cf9c",
     "foxess_start_diagnostics.py": "c9d5c697f8a3f61f6333aea0216a1f4e3fc126db2f0c7427062c51133ba31557",
     "foxess_zero_remote_release.py": "be53097b8d74433c0d51276b5d53c52fb3af515a4376b7d8c8aa76ee6705abac",
@@ -69,6 +69,6 @@
   "rootfs_files": {
     "etc/services.d/iqfanda/run": "14f3f2fbe262d2884bf40082a75876b25c300085995d69c4d3e67e4c670fe735"
   },
-  "runtime_fingerprint": "9b549513d054e259b168767e30bfcf3d44520a7682554ee46f825c955e7bfc5b",
+  "runtime_fingerprint": "460a9b9be457f833975ed17ec774859d575db9cab8ba2973ce3cfeb40f607647",
   "schema_version": 1
 }

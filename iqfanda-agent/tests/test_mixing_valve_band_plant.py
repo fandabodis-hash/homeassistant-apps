@@ -424,11 +424,20 @@ class BandPlantReplay(unittest.TestCase):
         self.assertEqual(resumed["action"], "open")
         self.assertEqual(resumed["regulation_phase"], "opening")
 
-    def test_stale_supply_does_not_move(self):
+    def test_soft_window_silence_still_regulates(self):
+        # 0.1.235: 600 s silence is normal for sleepy OWON — not floor_stale.
         rig = _Rig(temp=30.0)
         self.arm(rig, 42.0)
         self._seed(25.0)
         rig.reported_at = datetime.now(timezone.utc) - timedelta(seconds=600)
+        out = m.cycle(**rig.kwargs())
+        self.assertIn(out["action"], ("open", "hold_in_band", "close"))
+
+    def test_emergency_stale_supply_does_not_move(self):
+        rig = _Rig(temp=30.0)
+        self.arm(rig, 42.0)
+        self._seed(25.0)
+        rig.reported_at = datetime.now(timezone.utc) - timedelta(hours=7)
         with self.assertRaisesRegex(m.LocalSafetyStop, "floor_stale"):
             m.cycle(**rig.kwargs())
         self.assertEqual(rig.writes, [])

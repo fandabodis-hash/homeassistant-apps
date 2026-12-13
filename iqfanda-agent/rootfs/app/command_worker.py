@@ -3243,6 +3243,21 @@ def execute_zigbee_switch_set(
 
         return
 
+    try:
+        from f47_local_pumps_00013 import record_manual_switch_audit
+        record_manual_switch_audit(
+            identity=identity,
+            entity_id=entity_id,
+            desired_on=(target_state == "on"),
+            actor=source,
+        )
+    except Exception:
+        logging.debug(
+            "manual override audit skipped for %s",
+            entity_id,
+            exc_info=True,
+        )
+
     submit_command_result(
         identity=identity,
         command_id=command_id,
@@ -3784,6 +3799,55 @@ def execute_zigbee_pumps_local_disarm_v1(
                 "executor": "zigbee_pumps_local_disarm_v1",
                 "phase": "local_r87_pumps_disarmed", "actuation": False,
                 "details": result},
+    )
+
+
+def execute_zigbee_pumps_local_manual_override_v1(
+    *, identity: dict[str, Any], command_id: str,
+    command_payload: dict[str, Any],
+) -> None:
+    """Enter/exit timed portal override while R87 stays armed (0.1.235)."""
+    from f47_local_pumps_00013 import (
+        LocalSafetyStop,
+        enter_manual_override,
+        exit_manual_override,
+        refresh_manual_override,
+    )
+    action = str((command_payload or {}).get("action") or "enter").strip().lower()
+    try:
+        if action in ("enter", "start", "begin"):
+            result = enter_manual_override(
+                identity=identity, payload=command_payload,
+            )
+        elif action in ("exit", "end", "stop", "resume"):
+            result = exit_manual_override(
+                identity=identity, payload=command_payload,
+            )
+        elif action in ("status", "refresh"):
+            result = refresh_manual_override()
+        else:
+            raise LocalSafetyStop("override_action_invalid")
+    except Exception as exc:
+        code = str(exc)
+        if not isinstance(exc, LocalSafetyStop) or len(code) > 90 or any(
+            c not in "abcdefghijklmnopqrstuvwxyz0123456789_" for c in code
+        ):
+            code = "local_pumps_override_rejected"
+        submit_command_result(
+            identity=identity, command_id=command_id, status="failed",
+            result={"worker": "command_worker",
+                    "executor": "zigbee_pumps_local_manual_override_v1",
+                    "phase": "local_pumps_override_rejected", "reason": code,
+                    "actuation": False},
+            error_message="00013 R87 manual override blocked: " + code,
+        )
+        return
+    submit_command_result(
+        identity=identity, command_id=command_id, status="succeeded",
+        result={"worker": "command_worker",
+                "executor": "zigbee_pumps_local_manual_override_v1",
+                "phase": "local_r87_manual_override",
+                "actuation": False, "details": result},
     )
 
 
@@ -4376,6 +4440,14 @@ def execute_command(
     if command_type == "zigbee_pumps_local_program_v1":
         execute_zigbee_pumps_local_program_v1(
             identity=identity,command_id=command_id,
+            command_payload=command_payload,
+        )
+        return
+
+    if command_type == "zigbee_pumps_local_manual_override_v1":
+        execute_zigbee_pumps_local_manual_override_v1(
+            identity=identity,
+            command_id=command_id,
             command_payload=command_payload,
         )
         return

@@ -33,7 +33,8 @@ PUMP_IEEE='c0:2c:ed:ff:fe:bf:86:7b'
 KEY='f171_midea_00019_thermostat_v1'
 STATUS_KEY=KEY
 STATE_PATH=Path('/config/f171-midea-00019-thermostat.json')
-ROOM_MAX_AGE=1800
+# 0.1.235: sleepy Zigbee room probes — last value + online; long emergency fuse.
+ROOM_MAX_AGE=6*3600
 POLL_SECONDS=15
 # F173 R4: local restart recovery for the previously commissioned 00019 owner.
 BOOT_ID_PATH=Path('/proc/sys/kernel/random/boot_id')

@@ -39,7 +39,11 @@ STATE_PATH=Path('/config/f114-heating-circuit-00015-state.json')
 WEATHER_PATH=Path('/config/f114-heating-circuit-00015-weather.json')
 # These limits are commissioning safeguards, not displayed user settings.
 LIMITS={'room_min_c':5,'room_max_c':35,'outdoor_min_c':5,'outdoor_max_c':30}
-ROOM_MAX_AGE=3600  # F114 R29: stale numeric fallback; UI shows ER after 60 min.
+# 0.1.235: Zigbee room probes may stay silent for many minutes at a stable
+# temperature. Regulation keeps the last valid online reading; ER/UI still
+# surfaces long silence via room_age_s. Emergency fuse was 3600 s (R29).
+ROOM_MAX_AGE=6*3600
+ROOM_DISPLAY_STALE_S=3600  # informative ER threshold (unchanged R29 UX)
 WEATHER_MAX_AGE=7200
 POLL_SECONDS=15
 _LOCK=threading.RLock()
@@ -200,10 +204,13 @@ def room_observation(obj,now,prev):
     if last is None:
         return {'room_c':None,'room_age_s':None,'room_error':True,'room_display':'ER','room_using_last_value':False}
     age=max(0,(now-parse_stamp(last['room_last_valid_utc'])).total_seconds())
+    # Regulation: last online value within emergency fuse.
     fresh=direct and age<=ROOM_MAX_AGE
+    # UI: ER after the legacy 60 min informative threshold (age still reported).
+    display_ok=fresh and age<=ROOM_DISPLAY_STALE_S
     return {**last,'room_c':last['room_last_valid_c'],'room_age_s':int(age),
-            'room_error':not fresh,'room_display':last['room_last_valid_c'] if fresh else 'ER',
-            'room_using_last_value':not fresh}
+            'room_error':not fresh,'room_display':last['room_last_valid_c'] if display_ok else 'ER',
+            'room_using_last_value':not fresh or not display_ok}
 
 def relay_state(obj):
     require(isinstance(obj,dict) and obj.get('entity_id')==PUMP and obj.get('state') in ('on','off'),'relay_state_unknown')

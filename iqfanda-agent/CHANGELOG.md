@@ -1,5 +1,19 @@
 # TNG IQ FANDA Agent – poznámky k vydání
 
+## 0.1.235 – Zigbee stáří + ruční override z portálu
+
+- **Čidla:** OWON/SNZB při stabilní teplotě neodesílají reporty; HA drží poslední
+  hodnotu a čidlo je online, ale R87/mixer/`servo_floor_fresh` odmítaly stáří >
+  **300 s** → ztráta house demand, `_5` OFF, ventil `pump_off_close`. Regulace
+  bere **poslední platnou hodnotu + online**; stáří jen telemetrie / pojistka
+  **6 h**. ZHA force-read už soft-silence neshazuje.
+- **Ruční režim:** `zigbee_pumps_local_manual_override_v1` — R87 zůstane armed,
+  cloud smí spínat `_5`/`_6` po `confirm=true` + timeout (60–3600 s, default 15 min);
+  po vypršení / exit návrat do automatiky. Ochrana 48 °C latch platí i v override.
+  Audit actor/čas/switch na disku. Servo dál přes stávající `zigbee_servo_local_manual_v1`.
+- Zachováno **0.1.234** (disarm + Supervisor OTA) a 230–233 (latch 48 °C, …).
+- **Nenasazovat bez schválení.** Jen git/PR.
+
 ## 0.1.234 – 00013 emergency disarm + OTA bez update.* entity
 
 - **`zigbee_pumps_local_disarm_v1` / `zigbee_servo_local_disarm_v1`:** cloud může odzbrojit lokální R87 i směšovač (smaže disk config) → znovu povolí `zigbee_switch_set` na `_5`/`_6` a open/close. Handoff `cloud_emergency_manual`.
