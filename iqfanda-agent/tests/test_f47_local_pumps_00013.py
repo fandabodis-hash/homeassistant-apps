@@ -249,12 +249,25 @@ class FireplaceSensorStampFreshness(unittest.TestCase):
         self.assertIsNotNone(stamp)
         self.assertLessEqual(age, 20)
 
-    def test_both_stale_is_rejected(self):
+    def test_both_beyond_soft_window_still_accepted(self):
+        # 0.1.235: 800–900 s silence is normal for sleepy Zigbee; soft 300 s
+        # is telemetry only. Emergency fuse is 6 h.
         now = datetime.now(timezone.utc)
         obj = {
             "state": "56.0",
             "last_reported": (now - timedelta(seconds=900)).isoformat(),
             "last_updated": (now - timedelta(seconds=800)).isoformat(),
+        }
+        stamp, age = p._sensor_stamp_age(obj)
+        self.assertIsNotNone(stamp)
+        self.assertLessEqual(age, 900)
+
+    def test_emergency_fuse_rejects_abandoned_stamp(self):
+        now = datetime.now(timezone.utc)
+        obj = {
+            "state": "56.0",
+            "last_reported": (now - timedelta(hours=7)).isoformat(),
+            "last_updated": (now - timedelta(hours=7)).isoformat(),
         }
         stamp, age = p._sensor_stamp_age(obj)
         self.assertIsNone(stamp)
@@ -673,25 +686,49 @@ class RealisticPortalHysteresisReplay(unittest.TestCase):
         self.assertTrue(report["decision"]["fire_demand"])
         self.assertTrue(report["decision"]["floor_pump"])
 
-    def test_stale_floor_still_offs_when_house_and_fire_idle(self):
-        """Stale floor must not keep _5 ON once room+fire no longer demand heat."""
+    def test_silent_floor_still_offs_when_house_and_fire_idle(self):
+        """900 s silent floor stays valid (0.1.235); idle house/fire still offs _5."""
         rig = Rig(room=22.2, fire=24.0, floor=30.0, age=3)
         rig.states[p.FLOOR_PUMP] = "on"
         self.arm(rig)
-        stale = (datetime.now(timezone.utc) - timedelta(seconds=900)).isoformat()
+        silent = (datetime.now(timezone.utc) - timedelta(seconds=900)).isoformat()
 
-        def read_stale_floor(entity):
+        def read_silent_floor(entity):
             if entity == p.FLOOR_SENSOR:
-                return {"state": "30.0", "last_reported": stale}
+                return {"state": "30.0", "last_reported": silent}
             return rig.read(entity)
 
         report = p.cycle(
             identity={"device_uuid": p.UUID},
-            read=read_stale_floor, registry=rig.registry, devices=rig.devices,
+            read=read_silent_floor, registry=rig.registry, devices=rig.devices,
             switch=rig.switch,
         )
         self.assertFalse(report["decision"]["house_demand"])
         self.assertFalse(report["decision"]["fire_demand"])
+        self.assertTrue(report["sensor_ok"]["floor"])
+        self.assertFalse(report["decision"]["floor_pump"])
+        self.assertEqual(report["decision"]["floor_reason"], "floor_idle")
+        self.assertIn((p.FLOOR_PUMP, False), rig.writes)
+
+    def test_offline_floor_still_offs_when_house_and_fire_idle(self):
+        """Truly offline floor: proven idle still OFF via floor_idle_without_sensor."""
+        rig = Rig(room=22.2, fire=24.0, floor=30.0, age=3)
+        rig.states[p.FLOOR_PUMP] = "on"
+        self.arm(rig)
+
+        def read_offline_floor(entity):
+            if entity == p.FLOOR_SENSOR:
+                return {"state": "unavailable", "last_reported": datetime.now(timezone.utc).isoformat()}
+            return rig.read(entity)
+
+        report = p.cycle(
+            identity={"device_uuid": p.UUID},
+            read=read_offline_floor, registry=rig.registry, devices=rig.devices,
+            switch=rig.switch,
+        )
+        self.assertFalse(report["decision"]["house_demand"])
+        self.assertFalse(report["decision"]["fire_demand"])
+        self.assertFalse(report["sensor_ok"]["floor"])
         self.assertFalse(report["decision"]["floor_pump"])
         self.assertEqual(
             report["decision"]["floor_reason"], "floor_idle_without_sensor",
@@ -967,17 +1004,17 @@ class RegistryDrift225(unittest.TestCase):
     def test_diagnose_0828_program_auto_arms_and_floor_offs(self):
         """08:28 UTC: room 21.9 / 21.5±0.2 / _5 on / fire cold → _5 OFF.
 
-        Mixer floor_stale (supply sensor) must not block R87 room hysteresis
-        OFF — decide_floor_pump already offs on proven idle without floor.
+        Silent or offline floor must not block R87 room hysteresis OFF —
+        decide_floor_pump already offs on proven idle without floor.
         """
         rig = self.drifted_rig(room=21.9)
-        # Floor supply probe stale (>300 s) — same class of fault as mixer
-        # hold reason floor_stale; R87 must still OFF when house satisfied.
-        stale = (datetime.now(timezone.utc) - timedelta(seconds=900)).isoformat()
-
+        # Offline floor (unavailable): R87 must still OFF when house satisfied.
         def read(entity):
             if entity == p.FLOOR_SENSOR:
-                return {"state": "28.0", "last_reported": stale}
+                return {
+                    "state": "unavailable",
+                    "last_reported": datetime.now(timezone.utc).isoformat(),
+                }
             return rig.read(entity)
 
         result = p.update_program(

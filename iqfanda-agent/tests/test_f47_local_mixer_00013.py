@@ -293,7 +293,7 @@ class LocalMixerTests(unittest.TestCase):
         self.assertLess(m.pause_seconds_for_error(18.5), m.pause_seconds_for_error(0.8))
     def test_floor_stale_is_safe_hold_in_main_loop(self):
         rig=self.activate(Rig(age=1))
-        rig.reported_at=datetime.now(timezone.utc)-timedelta(seconds=600)
+        rig.reported_at=datetime.now(timezone.utc)-timedelta(hours=7)
         seen=[]
         def sleep(seconds):
             seen.append(seconds)
@@ -556,7 +556,7 @@ class LocalMixerTests(unittest.TestCase):
         self.assertGreater(pos_after,21.0)
         # Force next supply read stale (age >> max).
         old=rig.reported_at
-        rig.reported_at=datetime.now(timezone.utc)-timedelta(seconds=10_000)
+        rig.reported_at=datetime.now(timezone.utc)-timedelta(hours=7)
         sleeps=[];phases=[]
         def wait(seconds):
             sleeps.append(seconds)
@@ -604,7 +604,7 @@ class LocalMixerTests(unittest.TestCase):
                 self.assertEqual(st.get("regulation_phase"),"hold_sensor")
                 self.assertEqual(st.get("reason"),"floor_stale")
                 # Keep floor stamp stale during hold polls.
-                rig.reported_at=datetime.now(timezone.utc)-timedelta(seconds=10_000)
+                rig.reported_at=datetime.now(timezone.utc)-timedelta(hours=7)
                 return
             # Fresh OWON again — loop must leave hold_sensor and OPEN.
             rig.temp=25.5
@@ -613,7 +613,7 @@ class LocalMixerTests(unittest.TestCase):
                 raise KeyboardInterrupt
             if stale_ticks["n"]>80:
                 raise KeyboardInterrupt
-        rig.reported_at=datetime.now(timezone.utc)-timedelta(seconds=10_000)
+        rig.reported_at=datetime.now(timezone.utc)-timedelta(hours=7)
         with self.assertRaises(KeyboardInterrupt):
             m.run_forever(read=rig.read,registry=rig.registry,devices=rig.devices,
                 switch=rig.switch,sleep=wait,pulse_wait=rig.sleep,
@@ -732,7 +732,7 @@ class LocalMixerTests(unittest.TestCase):
             self.assertEqual(rig.writes,[])
     def test_stale_owon_blocks_actuation(self):
         rig=self.activate(Rig(temp=34,age=1))
-        rig.reported_at=datetime.now(timezone.utc)-timedelta(seconds=600)
+        rig.reported_at=datetime.now(timezone.utc)-timedelta(hours=7)
         with self.assertRaisesRegex(m.LocalSafetyStop,"floor_stale"):
             m.cycle(**rig.kwargs())
         self.assertEqual(rig.writes,[])

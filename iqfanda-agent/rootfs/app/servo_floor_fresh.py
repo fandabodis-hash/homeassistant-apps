@@ -1,9 +1,11 @@
-"""F47 R127: exact model 00013, obtain fresh OWON floor-temperature reading.
+"""F47 R127: exact model 00013, obtain OWON floor-temperature reading.
 
-If HA entity last_reported is >300 s old, ask the SAME ZHA device for its
-Temperature Measurement cluster measured_value (0x0402/0x0000) using an
-uncached READ.  This is a read-only Zigbee command, never a switch command.
-If it fails, prevent motor pulses rather than trusting stale HA temperature.
+0.1.235: Zigbee battery probes often keep a stable last HA value for many
+minutes without a new report. Prefer that online numeric HA state. An
+uncached ZHA Temperature Measurement read (0x0402/0x0000) is optional and
+must not discard a usable HA reading when the sleepy end-device times out
+(`zha_zigbee_timeout`). Direct ZHA is only required when require_direct is
+set or HA has no usable online value within the emergency fuse.
 """
 from __future__ import annotations
 from datetime import datetime,timezone
@@ -13,10 +15,14 @@ import re
 
 MODEL_UUID="014a0d23-d440-4131-abb4-28a860595043"
 FLOOR="sensor.owon_ths317_et_4"
+# Soft preference window (legacy diagnose threshold).
 MAX_AGE_S=300
+# Absolute fuse — same policy as R87 / mixer (0.1.235).
+EMERGENCY_AGE_S=6*3600
 MAX_FLOOR_C=43
 ZCL_TEMPERATURE=0x0402
 ZCL_MEASURED_VALUE=0x0000
+_OFFLINE={"unavailable","unknown","","none","nan"}
 
 class SensorNotFresh(RuntimeError):
     pass
@@ -64,16 +70,23 @@ def _stop(reason:str):
     raise SensorNotFresh(reason)
 
 def _age(record:dict)->float:
-    raw=record.get("last_reported")
-    if not isinstance(raw,str) or not raw:
-        return float("inf")
-    try:
-        stamp=datetime.fromisoformat(raw.replace("Z","+00:00"))
-        if stamp.tzinfo is None:
-            return float("inf")
-        return (datetime.now(timezone.utc)-stamp).total_seconds()
-    except (ValueError,TypeError):
-        return float("inf")
+    """Freshest of last_reported / last_updated (seconds), or +inf."""
+    best=float("inf")
+    for key in ("last_reported","last_updated"):
+        raw=record.get(key)
+        if not isinstance(raw,str) or not raw:
+            continue
+        try:
+            stamp=datetime.fromisoformat(raw.replace("Z","+00:00"))
+            if stamp.tzinfo is None:
+                continue
+            age=(datetime.now(timezone.utc)-stamp).total_seconds()
+        except (ValueError,TypeError):
+            continue
+        if age<-60:
+            continue
+        best=min(best,max(0.0,age))
+    return best
 
 def _num(raw:Any) -> float:
     try: value=float(raw)
@@ -138,13 +151,24 @@ def read(*,identity:dict,get_state:Callable[[str],dict],
     record=get_state(FLOOR)
     if not isinstance(record,dict):
         _stop("floor_entity_missing")
+    state_raw=str(record.get("state") or "").strip().lower()
+    if state_raw in _OFFLINE:
+        _stop("floor_entity_offline")
     original=_num(record.get("state"))
     age=_age(record)
-    if 0<=age<=MAX_AGE_S and not require_direct:
-        return {"temperature_c":original,"source":"ha_last_reported",
-                "reported_age_s":round(age,1),"fresh":True,"direct_read":False}
+    ha_usable=isfinite(age) and 0<=age<=EMERGENCY_AGE_S
+    # Prefer HA when online and within the emergency fuse. Sleepy OWON often
+    # times out on uncached ZHA reads while HA still holds a valid last value.
+    if ha_usable and not require_direct:
+        return {"temperature_c":original,"source":"ha_last_value",
+                "reported_age_s":round(age,1),"fresh":True,"direct_read":False,
+                "age_soft_exceeded":age>MAX_AGE_S}
     device_id=get_registry(FLOOR)
     if not isinstance(device_id,str) or not device_id:
+        if ha_usable:
+            return {"temperature_c":original,"source":"ha_last_value",
+                    "reported_age_s":round(age,1),"fresh":True,"direct_read":False,
+                    "age_soft_exceeded":age>MAX_AGE_S}
         _stop("floor_device_registry_missing")
     ieee,endpoint=locate_sensor(device_id=device_id,devices=get_devices())
     payload={"ieee":ieee,"endpoint_id":endpoint,"cluster_id":ZCL_TEMPERATURE,
@@ -152,6 +176,12 @@ def read(*,identity:dict,get_state:Callable[[str],dict],
     try:
         raw=read_cluster(payload)
     except Exception as exc:
+        # Battery end-device timed out: keep usable HA last value.
+        if ha_usable and not require_direct:
+            return {"temperature_c":original,"source":"ha_last_value_after_zha_timeout",
+                    "reported_age_s":round(age,1),"fresh":True,"direct_read":False,
+                    "age_soft_exceeded":age>MAX_AGE_S,
+                    "zha_error":classify_ha_read_error(exc)}
         raise SensorNotFresh("floor_zha_direct_read_"+type(exc).__name__+"_"+classify_ha_read_error(exc)) from exc
     if type(raw) not in (str,int):
         _stop("floor_zha_direct_read_invalid_response")

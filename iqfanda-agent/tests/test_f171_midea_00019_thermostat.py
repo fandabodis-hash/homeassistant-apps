@@ -30,7 +30,7 @@ class HA:
             stale=self.stale or self.hallway_stale
         else:
             raise AssertionError(e)
-        stamp=self.now-timedelta(seconds=1801 if stale else 1)
+        stamp=self.now-timedelta(seconds=(6*3600+1) if stale else 1)
         return {'entity_id':e,'state':str(val),'attributes':{'device_class':'temperature','unit_of_measurement':'°C'},'last_reported':stamp.isoformat()}
     def call_binary_power_output_service(self,*,entity_id,desired_on):
         assert entity_id==m.PUMP;self.calls.append(desired_on)

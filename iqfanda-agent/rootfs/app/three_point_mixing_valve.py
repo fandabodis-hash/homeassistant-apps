@@ -299,7 +299,10 @@ class MixingValveProfile:
     # Control ceiling behind the valve. Hard sensor fault stays max_supply_c.
     supply_ceiling_c: float = 45.0
     open_limit_percent: float = 99.0
-    max_age_seconds: float = 300.0
+    # 0.1.235: emergency fuse only. Zigbee supply probes keep a stable last
+    # value for many minutes; 300 s previously raised floor_stale and froze
+    # the mixer while HA still showed an online numeric reading.
+    max_age_seconds: float = 6 * 3600.0
     max_pulses_per_reading: int = 3
     # Soft telemetry only in 0.1.214 — never blocks the next timed step.
     max_sample_age_for_pulse_seconds: float = 180.0
@@ -1057,17 +1060,36 @@ class MixingValve:
     def _supply(self, read):
         p = self.profile
         obj = self._read_entity(read, p.supply_sensor)
+        state_raw = str(obj.get("state") or "").strip().lower()
+        if state_raw in ("unavailable", "unknown", "", "none", "nan"):
+            raise LocalSafetyStop("floor_offline")
         try:
             value = float(obj.get("state"))
-            stamp = datetime.fromisoformat(
-                str(obj.get("last_reported") or "").replace("Z", "+00:00")
-            )
-            age = (datetime.now(timezone.utc) - stamp).total_seconds()
         except (TypeError, ValueError, OverflowError):
             raise LocalSafetyStop("floor_invalid")
-        self.require(
-            stamp.tzinfo is not None and 0 <= age <= p.max_age_seconds, "floor_stale"
-        )
+        # Prefer last_reported, fall back to last_updated (sleepy Zigbee).
+        stamp = None
+        age = None
+        for key in ("last_reported", "last_updated"):
+            raw = obj.get(key)
+            if not isinstance(raw, str) or not raw.strip():
+                continue
+            try:
+                candidate = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if candidate.tzinfo is None:
+                continue
+            candidate_age = (datetime.now(timezone.utc) - candidate).total_seconds()
+            if candidate_age < -60:
+                continue
+            clamped = max(0.0, candidate_age)
+            if age is None or clamped < age:
+                stamp = candidate
+                age = clamped
+        if stamp is None or age is None:
+            raise LocalSafetyStop("floor_invalid")
+        self.require(age <= float(p.max_age_seconds), "floor_stale")
         fault_c = float(getattr(p, "sensor_fault_c", SENSOR_FAULT_C) or SENSOR_FAULT_C)
         self.require(
             math.isfinite(value) and 0 <= value < fault_c,
@@ -3084,6 +3106,7 @@ class MixingValve:
                     sensor_hold = reason in (
                         "floor_stale",
                         "floor_invalid",
+                        "floor_offline",
                         "floor_overheat_or_invalid",
                         "floor_pump_not_running",
                     )

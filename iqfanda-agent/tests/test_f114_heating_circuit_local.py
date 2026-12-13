@@ -25,7 +25,8 @@ class HA:
     def get_entity_state(self,entity):
         if entity==r.PUMP:return {'entity_id':entity,'state':'on' if self.on else 'off'}
         if self.read_error:raise RuntimeError('sensor missing')
-        return {'entity_id':entity,'state':str(self.room),'attributes':{'device_class':'temperature','unit_of_measurement':'°C'},'last_reported':(NOW-timedelta(seconds=3601) if self.stale else NOW-timedelta(seconds=30)).isoformat()}
+        # stale=True → beyond emergency fuse (6 h); display ER also uses 60 min.
+        return {'entity_id':entity,'state':str(self.room),'attributes':{'device_class':'temperature','unit_of_measurement':'°C'},'last_reported':(NOW-timedelta(hours=7) if self.stale else NOW-timedelta(seconds=30)).isoformat()}
     def call_binary_power_output_service(self,*,entity_id,desired_on):
         self.calls.append((entity_id,desired_on))
         if self.fail:raise RuntimeError('HA timeout')
@@ -126,10 +127,14 @@ class Test(unittest.TestCase):
     def test_36_exact_60_min_is_numeric(self):
         x=r.room_observation(self.report(age=3600),NOW,{})
         self.assertFalse(x['room_error']);self.assertEqual(x['room_display'],22.5)
-    def test_37_60_min_plus_1_is_er_and_last_numeric(self):
+    def test_37_60_min_plus_1_is_er_display_but_still_valid(self):
+        # 0.1.235: ER is informative after 60 min; regulation keeps value to 6 h.
         x=r.room_observation(self.report(age=3601),NOW,{})
-        self.assertTrue(x['room_error']);self.assertEqual(x['room_display'],'ER');self.assertEqual(x['room_c'],22.5)
+        self.assertFalse(x['room_error']);self.assertEqual(x['room_display'],'ER');self.assertEqual(x['room_c'],22.5)
         self.assertTrue(x['room_using_last_value']);self.assertEqual(x['room_age_s'],3601)
+    def test_37b_emergency_age_is_room_error(self):
+        x=r.room_observation(self.report(age=6*3600+1),NOW,{})
+        self.assertTrue(x['room_error']);self.assertEqual(x['room_display'],'ER');self.assertEqual(x['room_c'],22.5)
     def test_38_no_data_no_synthetic_value(self):
         x=r.room_observation(None,NOW,{})
         self.assertEqual(x['room_display'],'ER');self.assertIsNone(x['room_c']);self.assertFalse(x['room_using_last_value'])

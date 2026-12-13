@@ -37,6 +37,11 @@
 - 0.1.234: zigbee_pumps_local_disarm_v1 deletes disk config so cloud may
   drive _5/_6 again (emergency heat). Program sync must not re-arm while
   cloud holds the emergency flag.
+- 0.1.235: Zigbee temp probes (OWON/SNZB) often keep a stable last value
+  for many minutes without a new report. Regulation trusts last numeric
+  value while the HA entity is online; age is telemetry + a long fuse.
+- 0.1.235: portal manual override — temporary cloud drive of _5/_6 while
+  R87 stays armed; confirm + timeout, then auto resume. 48 °C latch stays.
 """
 from __future__ import annotations
 
@@ -46,7 +51,7 @@ import math
 import os
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -66,7 +71,13 @@ ROOM_IEEE = "f0:44:d3:ff:fe:bf:48:ae"
 CONFIG_PATH = Path("/config/f47_00013_local_pumps_r87.json")
 STATUS_PATH = Path("/config/f47_00013_local_pumps_r87_status.json")
 STATE_PATH = Path("/config/f47_00013_local_pumps_r87_state.json")
+OVERRIDE_PATH = Path("/config/f47_00013_local_pumps_r87_manual_override.json")
 CYCLE_SECONDS = 12.0
+MANUAL_OVERRIDE_MODE = "local_r87_manual_override_v1"
+MANUAL_OVERRIDE_TIMEOUT_S = 900.0
+MANUAL_OVERRIDE_TIMEOUT_MIN_S = 60.0
+MANUAL_OVERRIDE_TIMEOUT_MAX_S = 3600.0
+MANUAL_OVERRIDE_ENTITIES = frozenset({FLOOR_PUMP, FIRE_PUMP})
 # Stored on disk. Must stay 45 so a config armed by 0.1.226/0.1.227
 # still passes _valid_config. It is also the highest valve target.
 FLOOR_HOT_LIMIT_C = 45.0
@@ -81,10 +92,18 @@ FLOOR_OVERHEAT_C = 48.0
 # so a slug around 48 °C cannot toggle the relay every 12 s cycle.
 FLOOR_OVERHEAT_CONFIRM_S = 60.0
 FLOOR_OVERHEAT_HYSTERESIS_C = 1.5
-MAX_SENSOR_AGE_S = 300.0
+# Soft age for UI/telemetry hints only (Lacina diagnose used 300 s).
+SENSOR_AGE_SOFT_S = 300.0
+# Absolute fuse: reject only after this long even if HA still shows a number.
+# Pre-0.1.235 MAX_SENSOR_AGE_S=300 falsely dropped R87 when Zigbee stayed
+# silent at a stable temperature (OWON ~23 min, LQI good, battery full).
+SENSOR_AGE_EMERGENCY_S = 6 * 3600.0
+# Back-compat alias — callers/tests that still import MAX_SENSOR_AGE_S.
+MAX_SENSOR_AGE_S = SENSOR_AGE_EMERGENCY_S
 PRAGUE = ZoneInfo("Europe/Prague")
 MODEL_LOCK = threading.Lock()
 SOURCE = "local_agent_r87_ha_only_v1"
+_OFFLINE_STATES = frozenset({"unavailable", "unknown", "", "none", "nan"})
 
 
 class LocalSafetyStop(RuntimeError):
@@ -227,15 +246,208 @@ def is_armed(identity: dict) -> bool:
     return _valid_config(_load(CONFIG_PATH), identity)
 
 
-def owns_outputs(identity: dict) -> bool:
-    """Cloud zigbee_switch_set on _5/_6 is refused only while locally armed.
+def _override_blob() -> dict:
+    raw = _load(OVERRIDE_PATH)
+    return raw if isinstance(raw, dict) else {}
 
-    A residual/invalid config file must not block both local and cloud control
-    (stuck relay). run_forever still no-ops until is_armed().
+
+def _audit_append(blob: dict, *, action: str, actor: str, detail: dict | None = None) -> dict:
+    entry = {
+        "at": datetime.now(timezone.utc).isoformat(),
+        "action": action,
+        "actor": str(actor or "unknown")[:120],
+    }
+    if isinstance(detail, dict):
+        entry["detail"] = {
+            k: detail[k]
+            for k in list(detail.keys())[:12]
+            if type(detail[k]) in (str, int, float, bool) or detail[k] is None
+        }
+    audit = list(blob.get("audit") or [])
+    audit.append(entry)
+    blob["audit"] = audit[-40:]
+    return blob
+
+
+def _normalize_timeout_s(raw) -> float:
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        value = MANUAL_OVERRIDE_TIMEOUT_S
+    if not math.isfinite(value):
+        value = MANUAL_OVERRIDE_TIMEOUT_S
+    return max(
+        MANUAL_OVERRIDE_TIMEOUT_MIN_S,
+        min(MANUAL_OVERRIDE_TIMEOUT_MAX_S, value),
+    )
+
+
+def refresh_manual_override(*, now: datetime | None = None) -> dict:
+    """Return active override blob; auto-clear when expired. No relay writes."""
+    blob = _override_blob()
+    if blob.get("active") is not True:
+        return {"active": False}
+    clock = _as_utc(now) or datetime.now(timezone.utc)
+    expires = _as_utc(blob.get("expires_utc"))
+    if expires is None or clock >= expires:
+        cleared = dict(blob)
+        cleared["active"] = False
+        cleared["expired_utc"] = clock.isoformat()
+        cleared["cleared_reason"] = "timeout"
+        _audit_append(cleared, action="auto_exit_timeout", actor="agent")
+        _atomic(OVERRIDE_PATH, cleared)
+        _status(
+            status="manual_override_expired",
+            manual_override_active=False,
+            cloud_commands_refused=True,
+            note="manual_override_timeout_resume_r87",
+        )
+        return {"active": False, "expired": True, "previous": cleared}
+    remaining = max(0.0, (expires - clock).total_seconds())
+    return {
+        "active": True,
+        "remaining_s": round(remaining, 1),
+        "expires_utc": expires.isoformat(),
+        "entered_utc": blob.get("entered_utc"),
+        "timeout_s": blob.get("timeout_s"),
+        "actor": blob.get("actor"),
+        "note": blob.get("note"),
+        "audit": list(blob.get("audit") or [])[-5:],
+    }
+
+
+def manual_override_active(identity: dict | None = None) -> bool:
+    if identity is not None and identity.get("device_uuid") != UUID:
+        return False
+    return refresh_manual_override().get("active") is True
+
+
+def enter_manual_override(*, identity: dict, payload: dict) -> dict:
+    """Portal/cloud: pause R87 actuation, allow zigbee_switch_set on _5/_6.
+
+    Keeps armed config on disk (unlike disarm). Requires explicit confirm=true.
+    """
+    require(identity.get("device_uuid") == UUID, "wrong_device")
+    require(isinstance(payload, dict), "override_payload_invalid")
+    require(payload.get("serial") == SERIAL, "override_serial_invalid")
+    require(payload.get("mode") == MANUAL_OVERRIDE_MODE, "override_mode_invalid")
+    require(payload.get("confirm") is True, "override_confirm_required")
+    require(is_armed(identity), "not_armed")
+    timeout_s = _normalize_timeout_s(payload.get("timeout_s", MANUAL_OVERRIDE_TIMEOUT_S))
+    actor = str(payload.get("actor") or payload.get("requested_by") or "portal")[:120]
+    note = str(payload.get("note") or "")[:240]
+    now = datetime.now(timezone.utc)
+    expires = now + timedelta(seconds=timeout_s)
+    with MODEL_LOCK:
+        blob = {
+            "schema": 1,
+            "active": True,
+            "mode": MANUAL_OVERRIDE_MODE,
+            "entered_utc": now.isoformat(),
+            "expires_utc": expires.isoformat(),
+            "timeout_s": timeout_s,
+            "actor": actor,
+            "note": note,
+            "entities": sorted(MANUAL_OVERRIDE_ENTITIES),
+            "audit": [],
+        }
+        _audit_append(blob, action="enter", actor=actor, detail={"timeout_s": timeout_s, "note": note})
+        _atomic(OVERRIDE_PATH, blob)
+        _status(
+            status="manual_override",
+            manual_override_active=True,
+            manual_override_remaining_s=timeout_s,
+            manual_override_expires_utc=expires.isoformat(),
+            manual_override_actor=actor,
+            cloud_commands_refused=False,
+            note="portal_manual_override_entered",
+        )
+    return {
+        "status": "manual_override_active",
+        "actuation": False,
+        "runtime": "manual_override",
+        "cloud_commands_refused": False,
+        "timeout_s": timeout_s,
+        "expires_utc": expires.isoformat(),
+        "actor": actor,
+        "r87_armed": True,
+    }
+
+
+def exit_manual_override(*, identity: dict, payload: dict | None = None) -> dict:
+    """End override early; R87 cycle resumes on next tick."""
+    require(identity.get("device_uuid") == UUID, "wrong_device")
+    body = payload if isinstance(payload, dict) else {}
+    require(body.get("serial") == SERIAL, "override_serial_invalid")
+    require(
+        body.get("mode") in (MANUAL_OVERRIDE_MODE, "local_r87_manual_override_exit_v1"),
+        "override_mode_invalid",
+    )
+    actor = str(body.get("actor") or body.get("requested_by") or "portal")[:120]
+    with MODEL_LOCK:
+        blob = _override_blob()
+        was = blob.get("active") is True
+        blob = dict(blob) if blob else {"schema": 1}
+        blob["active"] = False
+        blob["exited_utc"] = datetime.now(timezone.utc).isoformat()
+        blob["cleared_reason"] = "explicit_exit"
+        _audit_append(blob, action="exit", actor=actor)
+        _atomic(OVERRIDE_PATH, blob)
+        _status(
+            status="manual_override_exited",
+            manual_override_active=False,
+            cloud_commands_refused=True,
+            note="portal_manual_override_exit_resume_r87",
+            actor=actor,
+        )
+    return {
+        "status": "manual_override_exited" if was else "already_auto",
+        "actuation": False,
+        "runtime": "local_ha_only",
+        "cloud_commands_refused": True,
+        "r87_armed": is_armed(identity),
+        "was_active": was,
+    }
+
+
+def record_manual_switch_audit(
+    *,
+    identity: dict,
+    entity_id: str,
+    desired_on: bool,
+    actor: str = "cloud",
+) -> None:
+    """Append audit when cloud zigbee_switch_set lands during override."""
+    if identity.get("device_uuid") != UUID:
+        return
+    if entity_id not in MANUAL_OVERRIDE_ENTITIES:
+        return
+    with MODEL_LOCK:
+        blob = _override_blob()
+        if blob.get("active") is not True:
+            return
+        _audit_append(
+            blob,
+            action="switch_set",
+            actor=actor,
+            detail={"entity_id": entity_id, "on": bool(desired_on)},
+        )
+        _atomic(OVERRIDE_PATH, blob)
+
+
+def owns_outputs(identity: dict) -> bool:
+    """Cloud zigbee_switch_set on _5/_6 refused while R87 armed *and* not overridden.
+
+    Manual override keeps the armed config but releases cloud refuse so portal
+    can drive pumps with a timeout. Disarm still deletes ownership entirely.
     """
     if identity.get("device_uuid") != UUID:
         return False
-    return is_armed(identity)
+    if not is_armed(identity):
+        return False
+    if manual_override_active(identity):
+        return False
+    return True
 
 
 def disarm(*, identity: dict, payload: dict | None = None) -> dict:
@@ -243,7 +455,7 @@ def disarm(*, identity: dict, payload: dict | None = None) -> dict:
 
     Deletes the armed config (+ status/state). After this returns,
     owns_outputs() is false so zigbee_switch_set on _5/_6 is allowed again.
-    Idempotent when already disarmed.
+    Idempotent when already disarmed. Also clears any manual override.
     """
     require(identity.get("device_uuid") == UUID, "wrong_device")
     body = payload if isinstance(payload, dict) else {}
@@ -252,7 +464,7 @@ def disarm(*, identity: dict, payload: dict | None = None) -> dict:
     require(body.get("handoff") == "cloud_emergency_manual", "disarm_handoff_invalid")
     was_armed = is_armed(identity)
     with MODEL_LOCK:
-        for path in (CONFIG_PATH, STATE_PATH):
+        for path in (CONFIG_PATH, STATE_PATH, OVERRIDE_PATH):
             try:
                 path.unlink(missing_ok=True)
             except TypeError:
@@ -261,6 +473,7 @@ def disarm(*, identity: dict, payload: dict | None = None) -> dict:
         _status(
             status="disarmed",
             cloud_commands_refused=False,
+            manual_override_active=False,
             note="cloud_emergency_manual_disarm",
             was_armed=was_armed,
         )
@@ -327,11 +540,21 @@ def _relay(read, entity: str) -> str:
     return val
 
 
-def _sensor_stamp_age(obj: dict):
-    """Freshest usable HA stamp. SNZB fireplace often omits last_reported
-    or leaves it stale while last_updated is current — requiring only
-    last_reported caused fire_sensor_hold while the probe still reported.
+def _entity_online(obj: dict) -> bool:
+    """HA entity is available for regulation (not unavailable/unknown)."""
+    raw = str(obj.get("state") or "").strip().lower()
+    return raw not in _OFFLINE_STATES
+
+
+def _sensor_stamp_age(obj: dict, *, max_age: float | None = None):
+    """Freshest HA stamp within *max_age* (default: emergency fuse).
+
+    SNZB fireplace often omits last_reported or leaves it stale while
+    last_updated is current. Zigbee temp probes also keep a stable last
+    value for many minutes without a new report — age alone must not
+    discard an online numeric reading (0.1.235).
     """
+    limit = SENSOR_AGE_EMERGENCY_S if max_age is None else float(max_age)
     best_age = None
     best_stamp = None
     for key in ("last_reported", "last_updated"):
@@ -345,27 +568,61 @@ def _sensor_stamp_age(obj: dict):
         if stamp.tzinfo is None:
             continue
         age = (datetime.now(timezone.utc) - stamp).total_seconds()
-        if not (0 <= age <= MAX_SENSOR_AGE_S):
+        if age < -60:
             continue
-        if best_age is None or age < best_age:
-            best_age = age
+        if age > limit:
+            continue
+        clamped = max(0.0, age)
+        if best_age is None or clamped < best_age:
+            best_age = clamped
             best_stamp = stamp
     return best_stamp, best_age
 
 
+def _raw_sensor_ages(obj: dict) -> list[float]:
+    ages: list[float] = []
+    for key in ("last_reported", "last_updated"):
+        raw = obj.get(key)
+        if not isinstance(raw, str) or not raw.strip():
+            continue
+        try:
+            stamp = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if stamp.tzinfo is None:
+            continue
+        ages.append((datetime.now(timezone.utc) - stamp).total_seconds())
+    return ages
+
+
 def _sensor(read, entity: str):
-    """Return (value_c, age_s) or (None, reason)."""
+    """Return (value_c, age_s) or (None, reason).
+
+    Primary gate: valid last numeric value + entity online in HA.
+    Age is returned for telemetry; only the long emergency fuse rejects.
+    """
     try:
         obj = _read_entity(read, entity)
-        value = float(obj.get("state"))
-    except (TypeError, ValueError, OverflowError, LocalSafetyStop):
+    except LocalSafetyStop:
         return None, "sensor_invalid"
-    stamp, age = _sensor_stamp_age(obj)
-    if stamp is None or age is None:
-        return None, "sensor_stale"
+    if not _entity_online(obj):
+        return None, "sensor_offline"
+    try:
+        value = float(obj.get("state"))
+    except (TypeError, ValueError, OverflowError):
+        return None, "sensor_invalid"
     if not math.isfinite(value) or value < -20 or value > 120:
         return None, "sensor_out_of_range"
-    return float(value), round(age, 1)
+    stamp, age = _sensor_stamp_age(obj)
+    if stamp is not None and age is not None:
+        return float(value), round(age, 1)
+    raw_ages = [a for a in _raw_sensor_ages(obj) if a >= -60]
+    if raw_ages and min(raw_ages) > SENSOR_AGE_EMERGENCY_S:
+        return None, "sensor_stale"
+    # Online numeric with no usable stamp: accept; age unknown for telemetry.
+    if not raw_ages:
+        return float(value), None
+    return None, "sensor_stale"
 
 
 def _sonoff_mini(device: dict) -> bool:
@@ -1003,6 +1260,7 @@ def cycle(*, identity: dict, read, registry, devices, switch, now_local=None) ->
         require(is_armed(identity), "not_armed")
         cfg = _load(CONFIG_PATH)
         _confirm_hardware(registry, devices)
+        override = refresh_manual_override()
         room_c, room_meta = _sensor(read, ROOM_SENSOR)
         fire_c, fire_meta = _sensor(read, FIRE_SENSOR)
         floor_c, floor_meta = _sensor(read, FLOOR_SENSOR)
@@ -1010,6 +1268,58 @@ def cycle(*, identity: dict, read, registry, devices, switch, now_local=None) ->
         fire_ok = fire_c is not None
         floor_ok = floor_c is not None
         st = _state()
+        if override.get("active") is True:
+            # Manual override: cloud may drive relays. Keep 48 °C latch safety.
+            floor_relay = _relay(read, FLOOR_PUMP)
+            fire_relay = _relay(read, FIRE_PUMP)
+            wrote = []
+            overheat_latched, hot_since, overheat_reason = resolve_floor_overheat(
+                floor_c=floor_c,
+                sensor_ok=floor_ok,
+                floor_hot_limit_c=float(cfg["floor_hot_limit_c"]),
+                previous_latched=bool(st.get("floor_overheat_latched")),
+                hot_since=st.get("floor_hot_since"),
+                now=datetime.now(timezone.utc),
+            )
+            if overheat_latched and floor_relay == "on":
+                if _apply_relay(switch, FLOOR_PUMP, False, floor_relay):
+                    wrote.append((FLOOR_PUMP, False))
+                    floor_relay = "off"
+            _save_state(
+                floor_pump_on=(floor_relay == "on"),
+                fire_pump_on=(fire_relay == "on"),
+                floor_overheat_latched=bool(overheat_latched),
+                floor_hot_since=hot_since.isoformat() if hot_since is not None else None,
+                room_meta=room_meta,
+                fire_meta=fire_meta,
+                floor_meta=floor_meta,
+                manual_override=override,
+            )
+            _status(
+                status="manual_override",
+                manual_override_active=True,
+                manual_override_remaining_s=override.get("remaining_s"),
+                manual_override_expires_utc=override.get("expires_utc"),
+                manual_override_actor=override.get("actor"),
+                cloud_commands_refused=False,
+                floor_relay=floor_relay,
+                fire_relay=fire_relay,
+                floor_c=floor_c,
+                floor_overheat_latched=bool(overheat_latched),
+                floor_overheat_reason=overheat_reason,
+                room_c=room_c,
+                fire_c=fire_c,
+            )
+            return {
+                "action": "manual_override",
+                "runtime": "manual_override",
+                "writes": [{"entity_id": e, "on": on} for e, on in wrote],
+                "override": override,
+                "floor_relay": floor_relay,
+                "fire_relay": fire_relay,
+                "sensor_ok": {"room": room_ok, "fire": fire_ok, "floor": floor_ok},
+                "floor_overheat_latched": bool(overheat_latched),
+            }
         block = cfg.get("buffer_emergency")
         buffer_c = None
         buffer_ok = False
@@ -1112,11 +1422,12 @@ def run_forever(
     while True:
         try:
             identity = load_identity() or {}
-            if not owns_outputs(identity):
-                sleep(CYCLE_SECONDS)
-                continue
+            # Armed R87 always cycles (including manual override safety/expiry).
+            # owns_outputs() only gates cloud zigbee_switch_set refuse.
             if not is_armed(identity):
-                _status(status="config_present_but_invalid")
+                refresh_manual_override()
+                if OVERRIDE_PATH.exists() or CONFIG_PATH.exists():
+                    _status(status="config_present_but_invalid")
                 sleep(CYCLE_SECONDS)
                 continue
             cycle(
