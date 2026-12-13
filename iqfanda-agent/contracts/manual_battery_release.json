@@ -728,6 +728,13 @@
       "revision": 104,
       "runtime_fingerprint": "6413459ee75f434b04864dbecc5ab774b6ba6192f036933215d3e614d4d72644",
       "source_fingerprint": "310c094d03938eaed745bbfe9b9bc0e8e42315d51c02ee7867061c7a27b6e770"
+    },
+    {
+      "agent_version": "0.1.238",
+      "reason": "00013 zigbee_switch_set remap to local_manual for mixer servo (command_worker)",
+      "revision": 105,
+      "runtime_fingerprint": "f14783d5f25ad2d5500976a5847df0a08eb2b847eed49fab3c1b9ed2fb5ebdbf",
+      "source_fingerprint": "3d4c334cc5e63494b6494910497a9d204a323e8716c7cb4fc37af53c0fbaf866"
     }
   ],
   "feature": "local_manual_battery",
@@ -752,7 +759,7 @@
     "iqfanda-agent/docs/F58_FOXESS_ONLY_0_1_175_RELEASE.md": "0cebdcbb0432fbea4a5962b5848a86ed2530c8a41201bb66c57f239c84959c06",
     "iqfanda-agent/rootfs/app/VERSION": "d18c3e8288d48a97ba2eed6d4d4578e062d58732d55d15d94c9945dde97fa46b",
     "iqfanda-agent/rootfs/app/battery_control_canary.py": "27d4538b8388bd8ca065c26f1cab4fc9e26d026e603a338c3f79a4b667f07a9d",
-    "iqfanda-agent/rootfs/app/command_worker.py": "adf044dd83c64a50d70130f293dd789a0735e2781add8a3772eb01f71acfa64d",
+    "iqfanda-agent/rootfs/app/command_worker.py": "3be00a7738e1d7eb6c462b05434948cf2a0c0869e3c9a0126a9fa3953181f58a",
     "iqfanda-agent/rootfs/app/communication/battery_control_safety.py": "c1637e26fb9b9a17e17c405b7e0e5f92c2d18dcb0165eaf4727793804c518284",
     "iqfanda-agent/rootfs/app/communication/battery_feature_guard.py": "6a50a7bcbece37cdb41232bbec412cd12991a5e0d3478cb50337c9d742732482",
     "iqfanda-agent/rootfs/app/communication/deye_50_hybrid_hv.py": "038c647411355663bb10662f499a26bfc3680c276d7efbcd457ddce2791bc172",
@@ -939,7 +946,7 @@
       "unavailable_reason": null
     }
   },
-  "runtime_fingerprint": "6413459ee75f434b04864dbecc5ab774b6ba6192f036933215d3e614d4d72644",
+  "runtime_fingerprint": "f14783d5f25ad2d5500976a5847df0a08eb2b847eed49fab3c1b9ed2fb5ebdbf",
   "schema_version": 1,
-  "source_fingerprint": "310c094d03938eaed745bbfe9b9bc0e8e42315d51c02ee7867061c7a27b6e770"
+  "source_fingerprint": "3d4c334cc5e63494b6494910497a9d204a323e8716c7cb4fc37af53c0fbaf866"
 }

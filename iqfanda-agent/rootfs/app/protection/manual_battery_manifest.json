@@ -8,7 +8,7 @@
   "files": {
     "VERSION": "d18c3e8288d48a97ba2eed6d4d4578e062d58732d55d15d94c9945dde97fa46b",
     "battery_control_canary.py": "27d4538b8388bd8ca065c26f1cab4fc9e26d026e603a338c3f79a4b667f07a9d",
-    "command_worker.py": "adf044dd83c64a50d70130f293dd789a0735e2781add8a3772eb01f71acfa64d",
+    "command_worker.py": "3be00a7738e1d7eb6c462b05434948cf2a0c0869e3c9a0126a9fa3953181f58a",
     "communication/battery_control_safety.py": "c1637e26fb9b9a17e17c405b7e0e5f92c2d18dcb0165eaf4727793804c518284",
     "communication/battery_feature_guard.py": "6a50a7bcbece37cdb41232bbec412cd12991a5e0d3478cb50337c9d742732482",
     "communication/deye_50_hybrid_hv.py": "038c647411355663bb10662f499a26bfc3680c276d7efbcd457ddce2791bc172",
@@ -69,6 +69,6 @@
   "rootfs_files": {
     "etc/services.d/iqfanda/run": "14f3f2fbe262d2884bf40082a75876b25c300085995d69c4d3e67e4c670fe735"
   },
-  "runtime_fingerprint": "6413459ee75f434b04864dbecc5ab774b6ba6192f036933215d3e614d4d72644",
+  "runtime_fingerprint": "f14783d5f25ad2d5500976a5847df0a08eb2b847eed49fab3c1b9ed2fb5ebdbf",
   "schema_version": 1
 }
