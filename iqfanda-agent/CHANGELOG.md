@@ -1,5 +1,17 @@
 # TNG IQ FANDA Agent – poznámky k vydání
 
+## 0.1.239 – Univerzální třícestný ventil (vlastnost instalace)
+
+- **mixing_valve_v1:** Agent umí běžet směšovač na **kterékoli** Fandě, když
+  cloud uloží vlastnost + Zigbee vazby (`mixing_valve_runtime` + instance
+  soubor). **00013** zůstává na facade `f47_local_mixer_00013` / stejné
+  cesty `/config/f47_00013_*` — žádná regrese.
+- Heartbeat: univerzální klíč `three_point_mixing_valve` + legacy
+  `f47_local_mixing_00013` u Laciny.
+- Commandy setpoint/calibrate/manual/enable routují přes runtime resolver.
+- Staví se na **0.1.238**. Pořadí 00013: 237 → 238 → **239**.
+- **Nenasazovat bez schválení.** Jen git/PR.
+
 ## 0.1.238 – Ventil bez limitu AKU + kalibrace na 0 při 48 °C
 
 - **Odhad saturuje 0…100 + 2. kalibrace OPEN:** OPEN za full travel / kumulovaný stroke(+rezerva) **natvrdo sync na známých 100 %** (`endstop_open_snap`, calibrated); doběh drží 100 % (žádný wrap/restart od 0). CLOSE snižuje až při skutečném zavírání; CLOSE full-travel → známých 0 %. Thermal heal **neseeduje ~10 %** / **newrapuje**; po prokázaném OPEN dorazu heal nespouští zbytečnou CLOSE kalibraci. UI drží **100 %** (ne „neznámá“`). OPEN/CLOSE timing beze změny.

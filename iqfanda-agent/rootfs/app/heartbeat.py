@@ -473,47 +473,54 @@ def send_heartbeat(config: dict) -> dict:
             type(exc).__name__,
         )
 
-    if config.get("device_uuid")=="014a0d23-d440-4131-abb4-28a860595043":
-        try:
-            from f47_local_mixer_00013 import STATUS_PATH, _load
-            local_status=_load(STATUS_PATH)
-            if local_status:
-                allowed=("mode","status","updated_utc","pulse_seconds",
-                         "pause_seconds","pulse_seconds_min","pulse_seconds_max",
-                         "pulse_error_ref_c","target_c","target_source",
-                         "setpoint_accepted","setpoint_status_cs","action","direction",
-                         "temperature_c","sensor_age_seconds","reason",
-                         "off_commands_ok","completed_pulses_on_sample",
-                         "max_pulses_per_report","max_pulse_sample_age_s",
-                         "position_percent","position_calibrated","position_source",
-                         "motion","stroke_seconds","calibration_active",
-                         "calibration_mode","calibration_phase",
-                         "calibration_remaining_s","last_calibrated_utc",
-                         "last_calibrate_duration_s","last_calibrate_motor_on_s",
-                         "thermal_mismatch_since_utc","last_thermal_heal_utc",
-                         "last_thermal_heal_reason","position_thermal_heal",
-                         "seconds","auto_calibrate","kind",
-                         "regulation_state","regulation_enabled",
-                         "regulation_phase","phase_remaining_s","planned_pulse_s",
-                         "last_pulse_seconds",                         "settle_pause_s","time_based_step",
-                         "sample_stale","applied_on_seconds","approach_band_c",
-                         "closed_waiting_pump",
-                         "temperature_mode","outdoor_c",
-                         "relay_open","relay_close","relays_both_off",
-                         "relays_both_on",
-                         "channel1_role","channel1_entity","channel2_entity",
-                         "channel1_label_cs","channel2_label_cs",
-                         "open_entity","close_entity",
-                         "manual_mode_active","manual_entered_utc",
-                         "manual_timeout_s","manual_remaining_s",
-                         "manual_pulse_seconds","manual_last_action")
-                communication_state["f47_local_mixing_00013"]={
-                    key:local_status[key]
-                    for key in allowed if key in local_status
-                }
-        except Exception as exc:
-            logging.warning("F47 read-only local mixing status not available: %s",
-                            type(exc).__name__)
+    try:
+        from mixing_valve_runtime import STATUS_KEY, status_snapshot
+        local_status = status_snapshot()
+        if local_status:
+            allowed = (
+                "mode", "status", "updated_utc", "pulse_seconds",
+                "pause_seconds", "pulse_seconds_min", "pulse_seconds_max",
+                "pulse_error_ref_c", "target_c", "target_source",
+                "setpoint_accepted", "setpoint_status_cs", "action", "direction",
+                "temperature_c", "sensor_age_seconds", "reason",
+                "off_commands_ok", "completed_pulses_on_sample",
+                "max_pulses_per_report", "max_pulse_sample_age_s",
+                "position_percent", "position_calibrated", "position_source",
+                "motion", "stroke_seconds", "calibration_active",
+                "calibration_mode", "calibration_phase",
+                "calibration_remaining_s", "last_calibrated_utc",
+                "last_calibrate_duration_s", "last_calibrate_motor_on_s",
+                "thermal_mismatch_since_utc", "last_thermal_heal_utc",
+                "last_thermal_heal_reason", "position_thermal_heal",
+                "seconds", "auto_calibrate", "kind",
+                "regulation_state", "regulation_enabled",
+                "regulation_phase", "phase_remaining_s", "planned_pulse_s",
+                "last_pulse_seconds", "settle_pause_s", "time_based_step",
+                "sample_stale", "applied_on_seconds", "approach_band_c",
+                "closed_waiting_pump",
+                "temperature_mode", "outdoor_c",
+                "relay_open", "relay_close", "relays_both_off",
+                "relays_both_on",
+                "channel1_role", "channel1_entity", "channel2_entity",
+                "channel1_label_cs", "channel2_label_cs",
+                "open_entity", "close_entity",
+                "manual_mode_active", "manual_entered_utc",
+                "manual_timeout_s", "manual_remaining_s",
+                "manual_pulse_seconds", "manual_last_action",
+            )
+            snap = {
+                key: local_status[key]
+                for key in allowed if key in local_status
+            }
+            communication_state[STATUS_KEY] = snap
+            # Lacina portal overlays still read the historic heartbeat key.
+            if config.get("device_uuid") == "014a0d23-d440-4131-abb4-28a860595043":
+                communication_state["f47_local_mixing_00013"] = snap
+    except Exception as exc:
+        logging.warning(
+            "Mixing valve read-only status not available: %s",
+            type(exc).__name__,
+        )
 
     network_state = network_telemetry.get(
         "network_state"

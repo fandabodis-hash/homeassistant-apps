@@ -202,8 +202,12 @@ def spustit_telemetrii_modulu() -> None:
 
 
 def spustit_lokalni_smesovani_00013() -> None:
-    """Adaptive local HA mixing loop; no cloud decision or polling."""
-    from f47_local_mixer_00013 import run_forever
+    """Adaptive local HA mixing loop; no cloud decision or polling.
+
+    00013 uses the historic facade; other units run only when
+    mixing_valve_v1 instance is armed on disk (install property).
+    """
+    from mixing_valve_runtime import run_forever
     run_forever()
 
 
