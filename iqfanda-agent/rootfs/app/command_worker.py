@@ -1988,6 +1988,23 @@ def reconcile_pending_agent_update(
     )
 
     if installed_version == target_version:
+        try:
+            from agent_watchdog import (
+                clear_ota_failure,
+                mark_last_known_good,
+            )
+
+            mark_last_known_good(
+                version=installed_version,
+                reason="ota_version_confirmed_after_restart",
+                source_version=marker.get("source_version"),
+            )
+            clear_ota_failure()
+        except Exception:
+            logging.exception(
+                "Watchdog last_known_good po OTA selhal."
+            )
+
         submit_command_result(
             identity=identity,
             command_id=command_id,
@@ -2047,6 +2064,20 @@ def reconcile_pending_agent_update(
         and age_seconds
         >= AGENT_UPDATE_TIMEOUT_SECONDS
     ):
+        try:
+            from agent_watchdog import mark_ota_failure
+
+            mark_ota_failure(
+                installed_version=installed_version,
+                target_version=target_version,
+                source_version=marker.get("source_version"),
+                phase="update_timeout",
+            )
+        except Exception:
+            logging.exception(
+                "Watchdog OTA failure marker selhal."
+            )
+
         submit_command_result(
             identity=identity,
             command_id=command_id,
@@ -2073,6 +2104,10 @@ def reconcile_pending_agent_update(
                     marker.get(
                         "trigger_error"
                     )
+                ),
+                "rollback_hint_cs": (
+                    "OTA timeout — obnov addon ze Supervizor "
+                    "zálohy (backup=true) nebo Restart Agent."
                 ),
             },
             error_message=(
@@ -4361,6 +4396,16 @@ def execute_command(
         )
         return
 
+    if command_type == "agent_self_restart":
+        from agent_self_restart import execute_agent_self_restart
+        execute_agent_self_restart(
+            identity=identity,
+            command_id=command_id,
+            command_payload=command_payload,
+            submit_result=submit_command_result,
+        )
+        return
+
     if command_type == "zigbee_topology_refresh":
         execute_zigbee_topology_refresh(
             identity=identity,
@@ -4773,6 +4818,16 @@ def main() -> None:
     logging.info(
         "Command Worker TNG IQ FANDA byl spusten."
     )
+    try:
+        from agent_watchdog import record_boot
+
+        record_boot(
+            installed_version=read_installed_agent_version()
+        )
+    except Exception:
+        logging.exception(
+            "Agent boot watchdog zapis selhal."
+        )
 
     while True:
         sleep_seconds = CLAIM_INTERVAL_SECONDS

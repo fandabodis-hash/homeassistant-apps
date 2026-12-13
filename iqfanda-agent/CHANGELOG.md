@@ -1,5 +1,27 @@
 # TNG IQ FANDA Agent – poznámky k vydání
 
+## 0.1.236 – Vzdálený recovery + OTA diagnostika + fail-safe topení
+
+- **OTA:** přesnější chyby u `find_agent_update_entity` (missing vs
+  `version_drift` vs jiné title); Supervisor fallback (`/addons/self/update`)
+  zůstává při „nebyla nalezena“ (včetně driftu). Zachován store/reload.
+- **`agent_self_restart`:** cloud může restartovat jen addon Agent
+  (Supervisor `/addons/self/restart`, confirm + cooldown 10 min) — bez
+  návštěvy a bez Reset OS (Core).
+- **Watchdog:** boot crash-loop (3×/15 min) + `last_known_good` po
+  potvrzeném OTA; při OTA timeout marker + rollback hint do heartbeatu
+  (`agent_health_v1`). Automatický Supervisor restore snapshotu nechá
+  Fandovi (backup=true).
+- **Fail-safe R87:** nedostupné pokojové čidlo drží poslední
+  `house_demand` (`house_sensor_hold`), nesbíhá do OFF.
+- **Supervisor watchdog** na ingress `:8099` — při pádu procesu Supervisor
+  doplněk znovu nastartuje.
+- Zachováno 0.1.235 (sensor age + manual override) a 0.1.234 (disarm +
+  Supervisor OTA).
+- **Nenasazovat bez schválení.** Jen git/PR. Starší jednotky (0.1.229):
+  bootstrap pořád přes HA Doplňky Aktualizovat / Reset OS spekulativně /
+  telefon — teprve od 0.1.234+ funguje Supervisor OTA z portálu.
+
 ## 0.1.235 – Zigbee stáří + ruční override z portálu
 
 - **Čidla:** OWON/SNZB při stabilní teplotě neodesílají reporty; HA drží poslední

@@ -453,6 +453,16 @@ def send_heartbeat(config: dict) -> dict:
 
     # F47 R161: outbound status ONLY. The regulation thread never reads this
     # cloud response or sends any motor commands through the internet.
+    try:
+        from agent_watchdog import health_snapshot
+
+        communication_state["agent_health_v1"] = health_snapshot()
+    except Exception as exc:
+        logging.warning(
+            "Agent health snapshot unavailable: %s",
+            type(exc).__name__,
+        )
+
     if config.get("device_uuid")=="014a0d23-d440-4131-abb4-28a860595043":
         try:
             from f47_local_mixer_00013 import STATUS_PATH, _load

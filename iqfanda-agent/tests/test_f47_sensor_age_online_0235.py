@@ -211,7 +211,8 @@ class LacinaSilentSensorReplay(unittest.TestCase):
         # Age stays informative in persisted state.
         self.assertGreater(p._load(p.STATE_PATH).get("room_meta"), 300)
 
-    def test_offline_room_clears_house_demand(self):
+    def test_offline_room_holds_last_house_demand(self):
+        # 0.1.236 fail-safe: unavailable room keeps previous demand (not OFF).
         rig = Rig(room=20.2, floor=21.3, age=SILENT_S, pump="on")
         identity = self.arm(rig)
         p._save_state(house_demand=True, fire_demand=False, floor_pump_on=True, fire_pump_on=False)
@@ -225,10 +226,9 @@ class LacinaSilentSensorReplay(unittest.TestCase):
             now_local=datetime(2026, 12, 13, 12, 4, 34, tzinfo=PRAGUE),
         )
         self.assertFalse(out["sensor_ok"]["room"])
-        self.assertIsNone(out["decision"]["house_demand"])
-        self.assertEqual(out["decision"]["house_reason"], "house_sensor_unavailable")
-        # Without fire dump, floor follows idle (house None → no demand).
-        self.assertFalse(out["decision"]["floor_pump"])
+        self.assertTrue(out["decision"]["house_demand"])
+        self.assertEqual(out["decision"]["house_reason"], "house_sensor_hold")
+        self.assertTrue(out["decision"]["floor_pump"])
 
     def test_overheat_latch_uses_last_value_despite_age(self):
         """48 °C protection still latches from last known supply after silence."""

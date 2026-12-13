@@ -42,6 +42,8 @@
   value while the HA entity is online; age is telemetry + a long fuse.
 - 0.1.235: portal manual override — temporary cloud drive of _5/_6 while
   R87 stays armed; confirm + timeout, then auto resume. 48 °C latch stays.
+- 0.1.236: room sensor unavailable holds last house_demand (fail-safe),
+  instead of dropping demand to OFF / cold house.
 """
 from __future__ import annotations
 
@@ -747,7 +749,11 @@ def decide_house_demand(
     if not configured:
         return None, "house_not_configured"
     if not sensor_ok or room_c is None or target_c is None:
-        return None, "house_sensor_unavailable"
+        # 0.1.236 fail-safe: hold last demand (like fireplace), do not drop
+        # to OFF when Zigbee room entity goes unavailable/unknown.
+        if previous_demand is None:
+            return None, "house_sensor_unavailable"
+        return bool(previous_demand), "house_sensor_hold"
     if room_c <= target_c - hysteresis_c:
         return True, "house_demand"
     if room_c >= target_c + hysteresis_c:
