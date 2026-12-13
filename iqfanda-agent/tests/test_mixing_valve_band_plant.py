@@ -328,9 +328,20 @@ class BandPlantReplay(unittest.TestCase):
                 slams += 1
             if out["action"] == "hold_waiting_for_target":
                 waited = True
-                self.assertGreaterEqual(self._position(), 99.0)
+                pos = self._position()
+                self.assertGreaterEqual(pos, 99.0)
+                # Open-limit wait: keep a real % (no wrap/neznámá / fake ~10 %).
+                disk = m._load(m.POSITION_PATH)
+                self.assertIsNotNone(disk.get("position_percent"))
+                self.assertGreaterEqual(float(disk["position_percent"]), 99.0)
+                self.assertNotAlmostEqual(
+                    float(disk["position_percent"]), 10.0, places=0
+                )
             if waited and out["action"] == "close":
                 closed_after = True
+                # CLOSE decreases from the held open %, not from a reset 0.
+                self.assertLess(self._position(), 100.0)
+                self.assertGreater(self._position(), 0.0)
             if out["action"] in ("open", "close"):
                 dt = float(out["seconds"]) + float(out.get("settle_pause_s") or 0)
             else:

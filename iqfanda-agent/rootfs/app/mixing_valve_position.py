@@ -10,8 +10,11 @@ never writes position_percent — drift is local dead-reckoning only.
 
 0.1.238 additive: thermal heal never invents a seed % (10) and never wraps
 100→0. Dead-reckon saturates in [0, 100]: further OPEN at 100 stays 100;
-further CLOSE at 0 stays 0. Decrease only on real CLOSE pulses. During
-active calibration telemetry reports unknown until CLOSE stroke finishes.
+further CLOSE at 0 stays 0. Decrease only on real CLOSE pulses. Cumulative
+OPEN >= stroke (+ reserve = calibration_seconds) hard-syncs known 100 %
+(endstop_open_snap, calibrated=True) — second calibration without CLOSE.
+Symmetric CLOSE full-travel → known 0 %. During active CLOSE calibration
+telemetry reports unknown until that stroke finishes.
 
 Local disk only; no cloud imports.
 """
@@ -117,6 +120,9 @@ class ValvePositionStore:
             "thermal_mismatch_since_utc": None,
             "last_thermal_heal_utc": None,
             "last_thermal_heal_reason": None,
+            # Cumulative motor ON in the current direction (reset on reverse).
+            "open_travel_s": 0.0,
+            "close_travel_s": 0.0,
         }
 
     def read(self) -> dict:
@@ -172,12 +178,41 @@ class ValvePositionStore:
         data["motion"] = "hold"
         return self.write(data)
 
+    def _travel_s(self, data: dict, key: str) -> float:
+        try:
+            v = float(data.get(key) or 0.0)
+        except (TypeError, ValueError):
+            v = 0.0
+        if not math.isfinite(v) or v < 0.0:
+            v = 0.0
+        return v
+
+    def _snap_known_open(self, data: dict) -> None:
+        """Second calibration: physical OPEN endstop → known 100 %."""
+        data["position_percent"] = 100.0
+        data["calibrated"] = True
+        data["last_calibrated_utc"] = _iso(_now())
+        data["source"] = "endstop_open_snap"
+        data["thermal_mismatch_since_utc"] = None
+
+    def _snap_known_closed(self, data: dict, *, source: str = "endstop_close_snap") -> None:
+        """CLOSE full-travel → known 0 % (must not be overwritten by heal wrap)."""
+        data["position_percent"] = 0.0
+        data["calibrated"] = True
+        data["last_calibrated_utc"] = _iso(_now())
+        data["source"] = source
+        data["thermal_mismatch_since_utc"] = None
+
     def apply_pulse(self, direction: str, seconds: float) -> dict:
         """Dead-reckon opening. direction is 'open' or 'close'.
 
         Saturates in [0, 100]: OPEN past full travel stays at 100 % (overrun
         / doběh does not wrap or restart from 0). CLOSE past full travel
         stays at 0 %. Percent only decreases on real CLOSE pulses.
+
+        Known-position sync (second calibration): cumulative OPEN in one
+        direction >= stroke, or >= calibration_seconds (stroke+reserve),
+        hard-sets calibrated 100 %. Symmetric CLOSE full travel → 0 %.
         """
         if direction not in ("open", "close"):
             raise ValueError("direction_invalid")
@@ -185,6 +220,7 @@ class ValvePositionStore:
             raise ValueError("seconds_invalid")
         data = self.read()
         stroke = max(1.0, self.stroke_seconds)
+        open_sync_s = max(stroke, float(self.calibration_seconds))
         delta = (float(seconds) / stroke) * 100.0
         current = data.get("position_percent")
         if current is None:
@@ -206,29 +242,49 @@ class ValvePositionStore:
             else:
                 data["source"] = "dead_reckoning_uncalibrated"
         if direction == "open":
-            if current + 1e-9 >= 100.0:
+            open_travel = self._travel_s(data, "open_travel_s") + float(seconds)
+            data["open_travel_s"] = open_travel
+            data["close_travel_s"] = 0.0
+            was_below = current + 1e-9 < 100.0
+            if not was_below:
                 # Already saturated open: further OPEN pulses keep 100 %.
                 current = 100.0
-                data["source"] = "endstop_open_snap"
             else:
                 current = min(100.0, current + delta)
-                if current + 1e-9 >= 100.0 or float(seconds) >= stroke:
-                    current = 100.0
-                    data["source"] = "endstop_open_snap"
+            reached_full = current + 1e-9 >= 100.0
+            travel_proof = (
+                float(seconds) + 1e-9 >= stroke
+                or open_travel + 1e-9 >= stroke
+                or open_travel + 1e-9 >= open_sync_s
+            )
+            crossed_to_full = was_below and reached_full
+            if reached_full:
+                current = 100.0
+                # Known-position sync only when we actually drove to the
+                # endstop (crossed into 100) or cumulative OPEN proves doraz.
+                # A false 100 % after thermal heal must stay uncalibrated
+                # until travel_proof — otherwise open-limit wait returns too soon.
+                if crossed_to_full or travel_proof:
+                    self._snap_known_open(data)
+                else:
+                    data["position_percent"] = 100.0
             data["motion"] = "opening"
         else:
+            close_travel = self._travel_s(data, "close_travel_s") + float(seconds)
+            data["close_travel_s"] = close_travel
+            data["open_travel_s"] = 0.0
             if current <= 1e-9:
                 current = 0.0
-                data["calibrated"] = True
-                data["last_calibrated_utc"] = _iso(_now())
-                data["source"] = "endstop_close_snap"
             else:
                 current = max(0.0, current - delta)
-                if current <= 1e-9 or float(seconds) >= stroke:
-                    current = 0.0
-                    data["calibrated"] = True
-                    data["last_calibrated_utc"] = _iso(_now())
-                    data["source"] = "endstop_close_snap"
+            if (
+                current <= 1e-9
+                or float(seconds) + 1e-9 >= stroke
+                or close_travel + 1e-9 >= stroke
+                or close_travel + 1e-9 >= open_sync_s
+            ):
+                self._snap_known_closed(data)
+                current = 0.0
             data["motion"] = "closing"
         data["position_percent"] = current
         data["hold_in_band_since_utc"] = None
@@ -236,13 +292,11 @@ class ValvePositionStore:
 
     def snap_closed(self, *, source: str = "calibrated_close") -> dict:
         data = self.read()
-        data["position_percent"] = 0.0
-        data["calibrated"] = True
-        data["source"] = source
+        self._snap_known_closed(data, source=source)
         data["motion"] = "hold"
-        data["last_calibrated_utc"] = _iso(_now())
         data["hold_in_band_since_utc"] = None
-        data["thermal_mismatch_since_utc"] = None
+        data["open_travel_s"] = 0.0
+        data["close_travel_s"] = 0.0
         return self.write(data)
 
     def invalidate_estimate(
@@ -288,6 +342,10 @@ class ValvePositionStore:
 
         Does not drive the motor — marks estimate uncalibrated (keeps saturated
         %) so the mixer can bypass open-limit waiting without wrapping 100→0.
+
+        Skips heal when OPEN endstop is already known (cumulative full-travel
+        sync): cold floor then means unreachable target / cold AKU, not a fake
+        %, and must not trigger a pointless full CLOSE calibration.
         """
         data = self.read()
         pct = data.get("position_percent")
@@ -295,6 +353,18 @@ class ValvePositionStore:
             pct_f = float(pct) if pct is not None else None
         except (TypeError, ValueError):
             pct_f = None
+        # Known OPEN doraz: cumulative full-travel (2nd calibration) proved 100 %.
+        # Mere calibrated/endstop labels without travel proof can still be false.
+        if (
+            pct_f is not None
+            and pct_f + 1e-9 >= 100.0
+            and self._travel_s(data, "open_travel_s") + 1e-9
+            >= max(1.0, self.stroke_seconds)
+        ):
+            if data.get("thermal_mismatch_since_utc"):
+                data["thermal_mismatch_since_utc"] = None
+                return self.write(data)
+            return data
         floor_ok = (
             floor_c is not None
             and type(floor_c) in (float, int)
