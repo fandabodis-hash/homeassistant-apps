@@ -1,5 +1,17 @@
 # TNG IQ FANDA Agent – poznámky k vydání
 
+## 0.1.237 – OTA: Supervisor wait + stale hláška + addon_store_v1
+
+- Supervisor fallback **čeká** až `version_latest` = cíl (180 s), během čekání
+  `store/reload` max jednou za 30 s. Neinstaluje dvakrát.
+- Hláška obsahuje **„nevidi verzi“** i „nevidi cilovou verzi“ → portál
+  klasifikuje stale store, ne obecný fail.
+- Heartbeat `addon_store_v1` (verze / latest) — **bez** reload a bez
+  `agent_update_probe` (probe by uměl omylem splést s instalací).
+- 0.1.236.1 nejde: OTA/`check_agent_version` jen `X.Y.Z`. Ventil (původně
+  plánované 0.1.237) → **0.1.238** po tomto tipu.
+- Zachováno 0.1.236 recovery / fail-safe. **Nenasazovat bez Fandy.**
+
 ## 0.1.236 – Vzdálený recovery + OTA diagnostika + fail-safe topení
 
 - **OTA:** přesnější chyby u `find_agent_update_entity` (missing vs

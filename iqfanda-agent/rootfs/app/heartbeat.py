@@ -463,6 +463,16 @@ def send_heartbeat(config: dict) -> dict:
             type(exc).__name__,
         )
 
+    try:
+        from agent_updater import snapshot_addon_store
+
+        communication_state["addon_store_v1"] = snapshot_addon_store()
+    except Exception as exc:
+        logging.warning(
+            "Addon store snapshot unavailable: %s",
+            type(exc).__name__,
+        )
+
     if config.get("device_uuid")=="014a0d23-d440-4131-abb4-28a860595043":
         try:
             from f47_local_mixer_00013 import STATUS_PATH, _load
