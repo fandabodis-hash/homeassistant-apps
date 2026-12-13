@@ -2200,10 +2200,24 @@ def execute_agent_update(
 
         return
 
-    entity_id = str(
-        validation[
-            "update_entity_id"
-        ]
+    raw_entity = validation.get("update_entity_id")
+    entity_id = (
+        str(raw_entity).strip()
+        if raw_entity
+        else None
+    )
+    update_path = str(
+        validation.get("update_path")
+        or (
+            "supervisor_self"
+            if not entity_id
+            else "core_update_entity"
+        )
+    )
+    executor_name = (
+        "supervisor_self_agent_update"
+        if update_path == "supervisor_self"
+        else "home_assistant_core_agent_update"
     )
 
     submit_command_result(
@@ -2212,10 +2226,7 @@ def execute_agent_update(
         status="running",
         result={
             "worker": "command_worker",
-            "executor": (
-                "home_assistant_core_"
-                "agent_update"
-            ),
+            "executor": executor_name,
             "phase": "update_validated",
             "source_version": (
                 current_version
@@ -2226,6 +2237,7 @@ def execute_agent_update(
             "update_entity_id": (
                 entity_id
             ),
+            "update_path": update_path,
             "backup": True,
         },
         error_message=None,
@@ -2233,7 +2245,7 @@ def execute_agent_update(
 
     #
     # Marker MUSI existovat jeste pred
-    # volanim update.install.
+    # volanim update.install / supervisor update.
     #
     save_pending_agent_update(
         {
@@ -2249,10 +2261,8 @@ def execute_agent_update(
             "update_entity_id": (
                 entity_id
             ),
-            "executor": (
-                "home_assistant_core_"
-                "agent_update"
-            ),
+            "update_path": update_path,
+            "executor": executor_name,
             "requested_at": (
                 utc_now_iso()
             ),
@@ -2266,6 +2276,7 @@ def execute_agent_update(
         trigger_agent_update(
             entity_id=entity_id,
             backup=True,
+            update_path=update_path,
         )
 
     except Exception as exc:
@@ -3744,6 +3755,70 @@ def execute_zigbee_pumps_local_program_v1(
     )
 
 
+def execute_zigbee_pumps_local_disarm_v1(
+    *, identity: dict[str, Any], command_id: str,
+    command_payload: dict[str, Any],
+) -> None:
+    """Emergency: drop local R87 ownership so cloud may drive _5/_6."""
+    from f47_local_pumps_00013 import disarm, LocalSafetyStop
+    try:
+        result = disarm(identity=identity, payload=command_payload)
+    except Exception as exc:
+        code = str(exc)
+        if not isinstance(exc, LocalSafetyStop) or len(code) > 90 or any(
+            c not in "abcdefghijklmnopqrstuvwxyz0123456789_" for c in code
+        ):
+            code = "local_pumps_disarm_rejected"
+        submit_command_result(
+            identity=identity, command_id=command_id, status="failed",
+            result={"worker": "command_worker",
+                    "executor": "zigbee_pumps_local_disarm_v1",
+                    "phase": "local_pumps_disarm_rejected", "reason": code,
+                    "actuation": False},
+            error_message="00013 local R87 disarm blocked: " + code,
+        )
+        return
+    submit_command_result(
+        identity=identity, command_id=command_id, status="succeeded",
+        result={"worker": "command_worker",
+                "executor": "zigbee_pumps_local_disarm_v1",
+                "phase": "local_r87_pumps_disarmed", "actuation": False,
+                "details": result},
+    )
+
+
+def execute_zigbee_servo_local_disarm_v1(
+    *, identity: dict[str, Any], command_id: str,
+    command_payload: dict[str, Any],
+) -> None:
+    """Emergency: drop local mixer ownership so cloud may drive open/close."""
+    from f47_local_mixer_00013 import disarm, LocalSafetyStop
+    try:
+        result = disarm(identity=identity, payload=command_payload)
+    except Exception as exc:
+        code = str(exc)
+        if not isinstance(exc, LocalSafetyStop) or len(code) > 90 or any(
+            c not in "abcdefghijklmnopqrstuvwxyz0123456789_" for c in code
+        ):
+            code = "local_mixer_disarm_rejected"
+        submit_command_result(
+            identity=identity, command_id=command_id, status="failed",
+            result={"worker": "command_worker",
+                    "executor": "zigbee_servo_local_disarm_v1",
+                    "phase": "local_mixer_disarm_rejected", "reason": code,
+                    "actuation": False},
+            error_message="00013 local mixer disarm blocked: " + code,
+        )
+        return
+    submit_command_result(
+        identity=identity, command_id=command_id, status="succeeded",
+        result={"worker": "command_worker",
+                "executor": "zigbee_servo_local_disarm_v1",
+                "phase": "local_mixer_disarmed", "actuation": False,
+                "details": result},
+    )
+
+
 # PHASE47_R150_00013_FEEDBACK_CLOSE_10S
 def execute_zigbee_servo_feedback_close_10_v1(
     *,
@@ -4300,6 +4375,20 @@ def execute_command(
 
     if command_type == "zigbee_pumps_local_program_v1":
         execute_zigbee_pumps_local_program_v1(
+            identity=identity,command_id=command_id,
+            command_payload=command_payload,
+        )
+        return
+
+    if command_type == "zigbee_pumps_local_disarm_v1":
+        execute_zigbee_pumps_local_disarm_v1(
+            identity=identity,command_id=command_id,
+            command_payload=command_payload,
+        )
+        return
+
+    if command_type == "zigbee_servo_local_disarm_v1":
+        execute_zigbee_servo_local_disarm_v1(
             identity=identity,command_id=command_id,
             command_payload=command_payload,
         )

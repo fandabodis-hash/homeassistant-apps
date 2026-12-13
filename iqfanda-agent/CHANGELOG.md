@@ -1,5 +1,12 @@
 # TNG IQ FANDA Agent – poznámky k vydání
 
+## 0.1.234 – 00013 emergency disarm + OTA bez update.* entity
+
+- **`zigbee_pumps_local_disarm_v1` / `zigbee_servo_local_disarm_v1`:** cloud může odzbrojit lokální R87 i směšovač (smaže disk config) → znovu povolí `zigbee_switch_set` na `_5`/`_6` a open/close. Handoff `cloud_emergency_manual`.
+- **OTA bez Core `update.*`:** když entita chybí (Lacina), po `store/reload` validuje Supervisor `/addons/self/info` a instaluje přes `POST /addons/self/update` (backup=true).
+- Short-cycle/oscilace zůstává opravena z **0.1.230–233** (latch 48 °C/60 s, návrat 46,5 °C, pump-off close, wait at 100 %).
+- **Nenasazovat bez schválení.** Na jednotkách ještě na 0.1.229: nejdřív HA Doplňky → Aktualizovat (nebo 0.1.234 tip), teprve pak cloud emergency / portál OTA.
+
 ## 0.1.233 – OTA: Supervisor store/reload před update (portál)
 
 - **Příčina:** portálový `agent_update` na čerstvý tip (např. 0.1.229→0.1.232) selhával, protože Agent jen volal Core `update_entity` a HA často nechal stale `latest_version`. Publish na GitHub `main` přitom byl v pořádku.

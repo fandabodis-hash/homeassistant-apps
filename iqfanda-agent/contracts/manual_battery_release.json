@@ -1,5 +1,5 @@
 {
-  "agent_version": "0.1.233",
+  "agent_version": "0.1.234",
   "change_history": [
     {
       "agent_version": "0.1.168",
@@ -679,6 +679,20 @@
       "revision": 97,
       "runtime_fingerprint": "746443f69048352bbbd851570106f5dd9775386a749c164571f29f0823d717f7",
       "source_fingerprint": "30cc72ac5a2b87c0a5374aecd0154dc95b31390b6e7d388c072b59e572f4f66f"
+    },
+    {
+      "agent_version": "0.1.234",
+      "reason": "0.1.234: 00013 R87/mixer disarm + Supervisor OTA without Core update entity",
+      "revision": 98,
+      "runtime_fingerprint": "pending",
+      "source_fingerprint": "pending"
+    },
+    {
+      "agent_version": "0.1.234",
+      "reason": "0.1.234: admit F106 successor allowlist for disarm/OTA fallback",
+      "revision": 99,
+      "runtime_fingerprint": "pending",
+      "source_fingerprint": "pending"
     }
   ],
   "feature": "local_manual_battery",

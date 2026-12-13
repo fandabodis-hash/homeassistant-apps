@@ -34,6 +34,9 @@
   while _5 reads off under the band; it holds then closes to 0 %.
 - 0.1.232: pump logic unchanged. Mixer again opens to 100 % and waits when
   short of the band (waiting at 100 % is not a fault / short_of_heat).
+- 0.1.234: zigbee_pumps_local_disarm_v1 deletes disk config so cloud may
+  drive _5/_6 again (emergency heat). Program sync must not re-arm while
+  cloud holds the emergency flag.
 """
 from __future__ import annotations
 
@@ -233,6 +236,41 @@ def owns_outputs(identity: dict) -> bool:
     if identity.get("device_uuid") != UUID:
         return False
     return is_armed(identity)
+
+
+def disarm(*, identity: dict, payload: dict | None = None) -> dict:
+    """Cloud emergency: drop local R87 ownership. No relay writes.
+
+    Deletes the armed config (+ status/state). After this returns,
+    owns_outputs() is false so zigbee_switch_set on _5/_6 is allowed again.
+    Idempotent when already disarmed.
+    """
+    require(identity.get("device_uuid") == UUID, "wrong_device")
+    body = payload if isinstance(payload, dict) else {}
+    require(body.get("serial") == SERIAL, "disarm_serial_invalid")
+    require(body.get("mode") == "local_r87_disarm_v1", "disarm_mode_invalid")
+    require(body.get("handoff") == "cloud_emergency_manual", "disarm_handoff_invalid")
+    was_armed = is_armed(identity)
+    with MODEL_LOCK:
+        for path in (CONFIG_PATH, STATE_PATH):
+            try:
+                path.unlink(missing_ok=True)
+            except TypeError:
+                if path.exists():
+                    path.unlink()
+        _status(
+            status="disarmed",
+            cloud_commands_refused=False,
+            note="cloud_emergency_manual_disarm",
+            was_armed=was_armed,
+        )
+    return {
+        "status": "disarmed" if was_armed else "already_disarmed",
+        "actuation": False,
+        "runtime": "cloud_manual_allowed",
+        "cloud_commands_refused": False,
+        "was_armed": was_armed,
+    }
 
 
 def _status(**data) -> None:

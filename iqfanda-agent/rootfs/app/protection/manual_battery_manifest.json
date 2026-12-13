@@ -1,5 +1,5 @@
 {
-  "agent_version": "0.1.233",
+  "agent_version": "0.1.234",
   "build_inputs": {
     "Dockerfile": "663f98d078e3873a5ba253a9b1703dc3158f5b5840b974bb41b6a2737d91f1ef",
     "config.yaml": "232b82d8da32ce4582f2668112d664818d8eff18245d3b5d2fc0d32af8436269"
