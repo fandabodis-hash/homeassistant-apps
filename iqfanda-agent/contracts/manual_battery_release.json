@@ -700,11 +700,18 @@
       "revision": 100,
       "runtime_fingerprint": "460a9b9be457f833975ed17ec774859d575db9cab8ba2973ce3cfeb40f607647",
       "source_fingerprint": "f7dfbf4030ba0d18cc3fe4c8729cee94c353981c98eb50a7fec8a30a5b40cd58"
+    },
+    {
+      "agent_version": "0.1.235",
+      "reason": "Agent 0.1.235: F106 admit 0.1.235 + F171 stale age 6h for sensor-age policy",
+      "revision": 101,
+      "runtime_fingerprint": "460a9b9be457f833975ed17ec774859d575db9cab8ba2973ce3cfeb40f607647",
+      "source_fingerprint": "429d85252c60278ed3e5139d11971ce2712d624a67358295d311aa28ccb53b8f"
     }
   ],
   "feature": "local_manual_battery",
   "files": {
-    ".github/workflows/f106-midea-00019-readonly.yml": "21b2629024ac3c4205fd6955b81859088bcfbe7823798b8ae681daee36b00c08",
+    ".github/workflows/f106-midea-00019-readonly.yml": "2335e962efdb186ca7497e71a305c5cf83a5e3a5e46b2c69554db6ab6be784c1",
     ".github/workflows/f114-r72-00015-candidate.yml": "50fd24be385bfb7f85d63548ae7be04ea4360d1b97118f7d89f2e8ee9d03b5db",
     ".github/workflows/f173-r5-00019-model-tests.yml": "9ce6a6cf528e5c686e969da707647380a7d9b901f84d32040b30ba545983f405",
     ".github/workflows/f181-solareast-cumulative-0188.yml": "d4f243a3caff73f3b8b81346062a583c679bf6d92bcb0f10b954bd4366e15088",
@@ -814,8 +821,8 @@
     "iqfanda-agent/tests/test_f114_tuv_r69.py": "ca2ca9580dab8a73a95ad7f7830687101ff469521652749f112fd573c7e60256",
     "iqfanda-agent/tests/test_f169_agent.py": "d4c7836ff02d8ec188ea6920e89ab3ddb8639a6c71ddcd2aa824358d64457b56",
     "iqfanda-agent/tests/test_f169_release_paths.py": "b81f61bc65a214fd465834e58ac93a83d9f245dd5611d558b31ffa5d437ff5e3",
-    "iqfanda-agent/tests/test_f171_midea_00019_thermostat.py": "ac30083336190993aa05dfa2b9fb073bf03497069ae96c716520ba221a28b95d",
-    "iqfanda-agent/tests/test_f171_offline.py": "f3d582ce806c6fab6216b9378de4f730863c5c79f41733e385d91be042a349fc",
+    "iqfanda-agent/tests/test_f171_midea_00019_thermostat.py": "b8fabb3ac5524fcc4da1de0059d2015f63d9833f933901fd66f43968f76daeea",
+    "iqfanda-agent/tests/test_f171_offline.py": "9e166c1ec305d72547efa545a2908570ae2cb2b38f2dbfb4403c38d01b91e225",
     "iqfanda-agent/tests/test_f171_release_contract.py": "261b23591b480739c4634296df4d1b24bb3393929cf1a3e832e10038f9742f89",
     "iqfanda-agent/tests/test_f173_r13_unified_0196.py": "25867bdfada7322c59fdddd073ecb1dc2b41882ba53b699c2d58fe13a3c7da3e",
     "iqfanda-agent/tests/test_f173_r4_power_recovery.py": "03efeeba5cb05b5dd46f4154a8007c52db6519946fab7cb0a5fe495daf3e0134",
@@ -913,5 +920,5 @@
   },
   "runtime_fingerprint": "460a9b9be457f833975ed17ec774859d575db9cab8ba2973ce3cfeb40f607647",
   "schema_version": 1,
-  "source_fingerprint": "f7dfbf4030ba0d18cc3fe4c8729cee94c353981c98eb50a7fec8a30a5b40cd58"
+  "source_fingerprint": "429d85252c60278ed3e5139d11971ce2712d624a67358295d311aa28ccb53b8f"
 }

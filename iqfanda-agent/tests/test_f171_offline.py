@@ -20,7 +20,7 @@ class LocalHA(HA):
     def get_entity_state(self, entity):
         state = super().get_entity_state(entity)
         if entity in (m.ROOM, m.KITCHEN) and isinstance(state, dict) and state.get('state') not in (None, 'unknown', 'unavailable'):
-            state['last_reported'] = (datetime.now(timezone.utc) - timedelta(seconds=1801 if self.stale else 1)).isoformat()
+            state['last_reported'] = (datetime.now(timezone.utc) - timedelta(seconds=(6*3600+1) if self.stale else 1)).isoformat()
         return state
 
 class EndCycle(BaseException):
