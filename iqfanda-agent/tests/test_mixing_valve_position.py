@@ -113,12 +113,12 @@ class PositionStoreTests(unittest.TestCase):
         )
         self.assertEqual(healed["source"], "thermal_inconsistency_reset")
         self.assertFalse(healed["calibrated"])
-        # Must clear to unknown — never invent a closed % without CLOSE pulse.
-        self.assertIsNone(healed["position_percent"])
+        # Keep saturated 100 % — never invent 10 % and never wrap to 0.
+        self.assertAlmostEqual(healed["position_percent"], 100.0, places=1)
         self.assertIsNone(healed.get("thermal_mismatch_since_utc"))
         tel = self.store.telemetry()
         self.assertTrue(tel["position_thermal_heal"])
-        self.assertTrue(tel["position_unknown"])
+        self.assertFalse(tel["position_unknown"])
         self.assertEqual(tel["last_thermal_heal_reason"], "thermal_inconsistency_reset")
 
     def test_thermal_heal_ignores_plausible_open(self):
@@ -132,8 +132,8 @@ class PositionStoreTests(unittest.TestCase):
         self.assertAlmostEqual(out["position_percent"], before, places=1)
         self.assertNotEqual(out.get("source"), "thermal_inconsistency_reset")
 
-    def test_thermal_heal_no_invented_percent_then_open_from_zero(self):
-        """Fanda 100→14 screenshot: heal must not invent ~10 % without CLOSE."""
+    def test_thermal_heal_keeps_saturated_100_on_further_open(self):
+        """Heal must not wrap 100→0 while OPEN continues (Fanda observation)."""
         self.store.write(
             {
                 **self.store.blank(),
@@ -146,16 +146,30 @@ class PositionStoreTests(unittest.TestCase):
         data = self.store.read()
         data["thermal_mismatch_since_utc"] = past.isoformat()
         self.store.write(data)
-        # Screenshot numbers: floor 35 / target 44 (Δ≥8), was ≥70 %.
         healed = self.store.note_thermal_consistency(
             floor_c=35.0, target_c=44.0, hold_seconds=90.0
         )
-        self.assertIsNone(healed["position_percent"])
+        self.assertAlmostEqual(healed["position_percent"], 100.0, places=1)
         self.assertEqual(healed["source"], "thermal_inconsistency_reset")
-        # First physical OPEN advances from 0, not from a fake seed.
         after = self.store.apply_pulse("open", 5.0)
-        self.assertAlmostEqual(after["position_percent"], 5.0 / 120.0 * 100.0, places=1)
-        self.assertEqual(after["source"], "dead_reckoning_uncalibrated")
+        self.assertAlmostEqual(after["position_percent"], 100.0, places=1)
+        self.assertEqual(after["source"], "endstop_open_snap")
+
+    def test_open_saturates_at_100_then_close_decreases(self):
+        """Long OPEN > full travel stays 100; only CLOSE lowers the estimate."""
+        self.store.snap_closed()
+        # One full-stroke OPEN → 100 %.
+        self.store.apply_pulse("open", 120.0)
+        self.assertAlmostEqual(self.store.read()["position_percent"], 100.0, places=1)
+        # Overrun OPEN pulses (doběh) must not wrap/restart from 0.
+        for _ in range(5):
+            out = self.store.apply_pulse("open", 30.0)
+            self.assertAlmostEqual(out["position_percent"], 100.0, places=1)
+        # Real CLOSE finally decreases.
+        closed = self.store.apply_pulse("close", 12.0)  # 10 %
+        self.assertAlmostEqual(closed["position_percent"], 90.0, places=1)
+        more = self.store.apply_pulse("close", 120.0)
+        self.assertAlmostEqual(more["position_percent"], 0.0, places=1)
 
     def test_calibration_telemetry_reports_unknown_until_finish(self):
         cal = self.store.request_calibration(mode="manual")

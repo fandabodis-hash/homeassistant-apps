@@ -2,7 +2,7 @@
 
 ## 0.1.238 – Ventil bez limitu AKU + kalibrace na 0 při 48 °C
 
-- **Odhad bez skoku:** thermal heal (100 % + studená podlaha) už **neseeduje ~10 %** — poloha jde na **neznámá (None)** bez fyzického CLOSE. Při aktivní kalibraci telemetrie taky hlásí unknown, dokud CLOSE stroke nedoběhne. OPEN/CLOSE timing beze změny.
+- **Odhad saturuje 0…100:** OPEN za full travel drží **100 %** (žádný wrap/restart od 0 při doběhu); CLOSE snižuje až při skutečném zavírání. Thermal heal **neseeduje ~10 %** a **newrapuje 100→0** — drží saturaci, jen odznačí calibrated (open-limit bypass). Při aktivní kalibraci telemetrie hlásí unknown, dokud CLOSE stroke nedoběhne. OPEN/CLOSE timing beze změny.
 - Admin Zigbee `zigbee_switch_set` na spinac_3/_4 už **neodmítá**: remap na local manual enter+pulse/stop (Fanda kanál 1 „servo otevřeno“).
 
 - Staví se na **0.1.237** (OTA Supervisor wait + stale hláška). Pořadí 00013:

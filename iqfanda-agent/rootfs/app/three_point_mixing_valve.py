@@ -1861,8 +1861,8 @@ class MixingValve:
         ):
             overheat_resume = True
         # 0.1.219/238: dead-reckon % ignores temperature. If estimate claims
-        # mostly open while floor stays far below target, clear to unknown
-        # (None) — never invent a closed %. Does not skip OPEN/CLOSE pulses.
+        # mostly open while floor stays far below target, mark heal (keep
+        # saturated %) — never invent a closed % / wrap 100→0.
         store.note_thermal_consistency(floor_c=temp, target_c=target)
         # 0.1.238: below the band only open (then wait at 100 %). Above the
         # setpoint or the 45 °C ceiling only close. Inside the band, hold.
@@ -1876,10 +1876,15 @@ class MixingValve:
             )
         except (TypeError, ValueError):
             position_percent = None
+        # After thermal heal, bypass open-limit hold so OPEN can continue
+        # while the estimate stays saturated at 100 % (no wrap to 0).
+        decide_pct = position_percent
+        if pos_row.get("source") == "thermal_inconsistency_reset":
+            decide_pct = None
         decision = decide_three_point(
             supply_c=temp,
             target_c=target,
-            position_percent=position_percent,
+            position_percent=decide_pct,
             pump_on=True,
             band_below_c=p.hold_band_below_c,
             supply_ceiling_c=p.supply_ceiling_c,

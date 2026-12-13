@@ -8,9 +8,10 @@ Calibration drives CLOSE for stroke+margin (~150 s) then snaps to 0 %.
 target for a sustained window, invalidate the estimate (thermal heal). Cloud
 never writes position_percent — drift is local dead-reckoning only.
 
-0.1.238 additive: thermal heal clears to unknown (None), never invents a
-seed % like 10 — no position jump without a physical pulse. During active
-calibration telemetry also reports unknown until CLOSE stroke finishes.
+0.1.238 additive: thermal heal never invents a seed % (10) and never wraps
+100→0. Dead-reckon saturates in [0, 100]: further OPEN at 100 stays 100;
+further CLOSE at 0 stays 0. Decrease only on real CLOSE pulses. During
+active calibration telemetry reports unknown until CLOSE stroke finishes.
 
 Local disk only; no cloud imports.
 """
@@ -29,8 +30,9 @@ from typing import Any
 CALIBRATION_START_GRACE_S = 600.0
 
 # Thermal inconsistency heal (estimate vs floor temperature).
-# High % + large below-target ΔT for THERMAL_HEAL_HOLD_S → clear estimate
-# to unknown (None). Never invent a closed-% without a CLOSE pulse.
+# High % + large below-target ΔT for THERMAL_HEAL_HOLD_S → mark uncalibrated
+# / heal flag so open-limit waiting can be bypassed. Never invent a closed %
+# and never wrap a saturated 100 % back to 0 without a CLOSE pulse.
 THERMAL_HEAL_HIGH_PCT = 70.0
 THERMAL_HEAL_DELTA_C = 8.0
 THERMAL_HEAL_HOLD_S = 90.0
@@ -171,7 +173,12 @@ class ValvePositionStore:
         return self.write(data)
 
     def apply_pulse(self, direction: str, seconds: float) -> dict:
-        """Dead-reckon opening. direction is 'open' or 'close'."""
+        """Dead-reckon opening. direction is 'open' or 'close'.
+
+        Saturates in [0, 100]: OPEN past full travel stays at 100 % (overrun
+        / doběh does not wrap or restart from 0). CLOSE past full travel
+        stays at 0 %. Percent only decreases on real CLOSE pulses.
+        """
         if direction not in ("open", "close"):
             raise ValueError("direction_invalid")
         if not (type(seconds) in (float, int) and math.isfinite(seconds) and seconds > 0):
@@ -181,33 +188,48 @@ class ValvePositionStore:
         delta = (float(seconds) / stroke) * 100.0
         current = data.get("position_percent")
         if current is None:
-            # Unknown: bootstrap from the endstop opposite the motion so the
-            # first physical pulse advances from a direction-honest base
-            # (no invented mid-50 / seed-10 without travel).
+            # True unknown only: bootstrap from the endstop opposite the motion.
+            # Never use this path to wrap a prior 100 % back to 0 while OPEN.
             current = 0.0 if direction == "open" else 100.0
             data["source"] = "dead_reckoning_uncalibrated"
             data["calibrated"] = False
         else:
             current = float(current)
+            if not math.isfinite(current):
+                current = 0.0 if direction == "open" else 100.0
+                data["calibrated"] = False
+            # Hard saturate before integrating so overrun cannot accumulate
+            # into a value that a later buggy path could mis-wrap.
+            current = max(0.0, min(100.0, current))
             if data.get("calibrated"):
                 data["source"] = "dead_reckoning"
             else:
                 data["source"] = "dead_reckoning_uncalibrated"
         if direction == "open":
-            current += delta
-            data["motion"] = "opening"
-            if float(seconds) >= stroke:
+            if current + 1e-9 >= 100.0:
+                # Already saturated open: further OPEN pulses keep 100 %.
                 current = 100.0
                 data["source"] = "endstop_open_snap"
+            else:
+                current = min(100.0, current + delta)
+                if current + 1e-9 >= 100.0 or float(seconds) >= stroke:
+                    current = 100.0
+                    data["source"] = "endstop_open_snap"
+            data["motion"] = "opening"
         else:
-            current -= delta
-            data["motion"] = "closing"
-            if float(seconds) >= stroke:
+            if current <= 1e-9:
                 current = 0.0
                 data["calibrated"] = True
                 data["last_calibrated_utc"] = _iso(_now())
                 data["source"] = "endstop_close_snap"
-        # write() clamps 0–100; endstop_open_snap is display-only (not calibrated).
+            else:
+                current = max(0.0, current - delta)
+                if current <= 1e-9 or float(seconds) >= stroke:
+                    current = 0.0
+                    data["calibrated"] = True
+                    data["last_calibrated_utc"] = _iso(_now())
+                    data["source"] = "endstop_close_snap"
+            data["motion"] = "closing"
         data["position_percent"] = current
         data["hold_in_band_since_utc"] = None
         return self.write(data)
@@ -229,11 +251,21 @@ class ValvePositionStore:
         reason: str = "thermal_inconsistency_reset",
         seed_percent: float | None = None,
     ) -> dict:
-        """Clear false high-% open estimate to unknown — never invent a %."""
+        """Mark estimate untrusted without wrapping 100→0 or inventing a %.
+
+        Keeps the saturated dead-reckon percent (so further OPEN stays at 100
+        until a real CLOSE). seed_percent is accepted for API compat and ignored.
+        """
         data = self.read()
-        # seed_percent accepted for API compat; ignored (no fake closed %).
         _ = seed_percent
-        data["position_percent"] = None
+        pct = data.get("position_percent")
+        try:
+            pct_f = float(pct) if pct is not None else None
+        except (TypeError, ValueError):
+            pct_f = None
+        if pct_f is not None and math.isfinite(pct_f):
+            data["position_percent"] = round(max(0.0, min(100.0, pct_f)), 1)
+        # Do not set None / seed 10 — that caused UI wrap 100→0 while OPEN.
         data["calibrated"] = False
         data["source"] = reason
         data["motion"] = "hold"
@@ -254,9 +286,8 @@ class ValvePositionStore:
     ) -> dict:
         """Track estimate vs floor; heal when mostly-open claim contradicts cold floor.
 
-        Does not drive the motor — clears dead-reckoning to unknown (None) so
-        open-limit waiting cannot stick on a false 100 %, without inventing a
-        closed % that never moved.
+        Does not drive the motor — marks estimate uncalibrated (keeps saturated
+        %) so the mixer can bypass open-limit waiting without wrapping 100→0.
         """
         data = self.read()
         pct = data.get("position_percent")
