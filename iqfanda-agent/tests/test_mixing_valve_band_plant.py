@@ -156,11 +156,17 @@ class DecideThreePointTests(unittest.TestCase):
         high = tp.decide_three_point(
             supply_c=41.8, target_c=42.0, position_percent=55.0, pump_on=True,
         )
-        self.assertEqual(high["action"], "close")
+        self.assertEqual(high["action"], "hold")
+        self.assertEqual(high["reason"], "in_band")
         low = tp.decide_three_point(
             supply_c=40.1, target_c=42.0, position_percent=55.0, pump_on=True,
         )
-        self.assertEqual(low["action"], "open")
+        self.assertEqual(low["action"], "hold")
+        self.assertEqual(low["reason"], "in_band")
+        below = tp.decide_three_point(
+            supply_c=39.5, target_c=42.0, position_percent=55.0, pump_on=True,
+        )
+        self.assertEqual(below["action"], "open")
         off = tp.decide_three_point(
             supply_c=41.0, target_c=42.0, position_percent=55.0, pump_on=False,
         )
@@ -291,8 +297,8 @@ class BandPlantReplay(unittest.TestCase):
         for i in range(90):
             if waited and t_hot < 45.0:
                 # Hot enough to cross the 42 °C target into the band / just
-                # over it, but not a sustained ≥48 °C floor overheat.
-                t_hot = 48.0
+                # over it, but stay under the 48 °C calibrate-to-0 stop.
+                t_hot = 47.0
             now = base + timedelta(seconds=sim_s)
             decision = pumps.decide_r87(
                 room_c=22.0, room_ok=True, fire_c=44.0, fire_ok=True,
@@ -322,9 +328,20 @@ class BandPlantReplay(unittest.TestCase):
                 slams += 1
             if out["action"] == "hold_waiting_for_target":
                 waited = True
-                self.assertGreaterEqual(self._position(), 99.0)
+                pos = self._position()
+                self.assertGreaterEqual(pos, 99.0)
+                # Open-limit wait: keep a real % (no wrap/neznámá / fake ~10 %).
+                disk = m._load(m.POSITION_PATH)
+                self.assertIsNotNone(disk.get("position_percent"))
+                self.assertGreaterEqual(float(disk["position_percent"]), 99.0)
+                self.assertNotAlmostEqual(
+                    float(disk["position_percent"]), 10.0, places=0
+                )
             if waited and out["action"] == "close":
                 closed_after = True
+                # CLOSE decreases from the held open %, not from a reset 0.
+                self.assertLess(self._position(), 100.0)
+                self.assertGreater(self._position(), 0.0)
             if out["action"] in ("open", "close"):
                 dt = float(out["seconds"]) + float(out.get("settle_pause_s") or 0)
             else:
@@ -395,9 +412,11 @@ class BandPlantReplay(unittest.TestCase):
             rig.reported_at = datetime.now(timezone.utc)
             before = self._position()
             out = m.cycle(**rig.kwargs())
-            if sample > 42.0 or sample > 41.6:
+            if sample > 42.0:
                 self.assertIn(out["action"], ("close", "hold_in_band"))
-            if sample < 40.4:
+            elif 40.0 <= sample <= 42.0:
+                self.assertEqual(out["action"], "hold_in_band")
+            if sample < 40.0:
                 self.assertIn(out["action"], ("open", "hold_waiting_for_target"))
             if out["action"] in ("open", "close"):
                 self.assertLess(float(out["seconds"]), far)
@@ -533,9 +552,153 @@ class BandPlantReplay(unittest.TestCase):
         self.assertGreater(min(positions), 20.0)
         self.assertLess(max(positions[-8:]) - min(positions[-8:]), 2.0)
         self.assertTrue(any(a == "open" for a in actions))
-        self.assertTrue(any(a == "close" for a in actions))
         self.assertGreater(seen, 43.0)
         self.assertLess(seen, 45.5)
+        self.assertNotEqual(self._position(), 0.0)
+        self.assertTrue(
+            any(a == "hold_in_band" for a in actions) or any(a == "close" for a in actions)
+        )
+
+    def test_falling_aku_does_not_close_valve_in_band(self):
+        """Target 45 °C, supply in band, AKU/source falling: hold, then 100 % wait.
+
+        0.1.236 closed on the 45 °C ceiling / band_high edge while Fanda's
+        rule is only [target-2, target] on the floor sensor — never on AKU.
+        """
+        rig = _Rig(temp=44.2)
+        self.arm(rig, 45.0)
+        self._seed(72.0)
+        t_hot = 50.0
+        temp = 44.2
+        closes_while_in_band = 0
+        waited = False
+        for _ in range(40):
+            rig.temp = temp
+            rig.reported_at = datetime.now(timezone.utc)
+            out = m.cycle(**rig.kwargs())
+            if 43.0 <= temp <= 45.0:
+                self.assertEqual(out["action"], "hold_in_band", temp)
+                if out["action"] == "close":
+                    closes_while_in_band += 1
+            if temp < 43.0:
+                self.assertIn(out["action"], ("open", "hold_waiting_for_target"))
+                self.assertNotEqual(out["action"], "close")
+            if out["action"] == "hold_waiting_for_target":
+                waited = True
+                self.assertGreaterEqual(self._position(), 99.0)
+            if out["action"] in ("open", "close"):
+                dt = float(out["seconds"]) + float(out.get("settle_pause_s") or 0)
+            else:
+                dt = 2.0
+            t_hot = max(32.0, t_hot - 0.8)
+            temp = self._blend(temp, t_hot=t_hot, t_ret=28.0, tau=25.0, dt=dt)
+        self.assertEqual(closes_while_in_band, 0)
+        self.assertTrue(waited)
+        self.assertGreaterEqual(self._position(), 99.0)
+
+    def test_fireplace_on_spike_48_calibrates_zero_then_opens_to_band(self):
+        """Fanda 0.1.238: krbové čerpadlo ON, skok >48 °C → kalibrace na 0,
+        pak postupné otevírání do [target-2, target] bez čekání na AKU.
+        """
+        import f47_local_pumps_00013 as pumps
+        from test_f47_local_pumps_00013 import fire_cfg, house_cfg
+
+        now = datetime(2026, 12, 13, 18, 0, tzinfo=timezone.utc)
+        r87 = pumps.decide_r87(
+            room_c=22.0, room_ok=True, fire_c=55.0, fire_ok=True,
+            floor_c=49.2, floor_ok=True,
+            house=house_cfg(constant_target_c=23.0, hysteresis_c=0.2),
+            fireplace=fire_cfg(44.0, 39.0),
+            heating_allowed=True, floor_hot_limit_c=45.0,
+            previous_house_demand=True, previous_fire_on=True,
+            now_utc=now,
+        )
+        self.assertTrue(r87["fire_pump"])
+        self.assertTrue(r87["floor_pump"])
+        self.assertEqual(r87["floor_overheat_reason"], "floor_hot_confirming")
+
+        rig = _Rig(temp=49.2)
+        self.arm(rig, 45.0)
+        self._seed(80.0)
+        rig.pump = "on"
+        rig.reported_at = datetime.now(timezone.utc)
+        calibrated = m.cycle(**rig.kwargs())
+        self.assertEqual(calibrated["action"], "closing_overheat_done")
+        self.assertEqual(float(calibrated["position_percent"]), 0.0)
+        self.assertTrue(calibrated.get("overheat_calibrated"))
+        self.assertIn((m.CLOSE, True), rig.writes)
+        self.assertNotIn((m.OPEN, True), rig.writes)
+        held = m.cycle(**rig.kwargs())
+        self.assertEqual(held["action"], "hold_overheat_closed")
+        self.assertEqual(self._position(), 0.0)
+
+        # Cool under 48 °C with a cold AKU: open gradually from 0, never wait
+        # on the tank, never slam open with a far pulse.
+        actual = 40.0
+        seen = 40.0
+        sim_s = 0.0
+        trail = [(0.0, 40.0)]
+        t_hot = 36.0
+        opened = 0
+        far = m.PULSE_SECONDS_FAR
+        max_open_s = 0.0
+        for _ in range(90):
+            rig.temp = seen
+            rig.reported_at = datetime.now(timezone.utc)
+            out = m.cycle(**rig.kwargs())
+            self.assertNotEqual(out["action"], "close")
+            self.assertNotEqual(out["action"], "closing_pump_off_done")
+            if out["action"] == "open":
+                opened += 1
+                pulse = float(out["seconds"])
+                max_open_s = max(max_open_s, pulse)
+                self.assertLess(pulse, far)
+                self.assertEqual(pulse, float(m.PULSE_SECONDS_NEAR))
+                self.assertTrue(out.get("overheat_resume"))
+                dt = pulse + float(out.get("settle_pause_s") or 0)
+            elif out["action"] == "hold_waiting_for_target":
+                self.assertGreaterEqual(self._position(), 99.0)
+                dt = 2.0
+            else:
+                dt = 2.0
+            actual = self._blend(actual, t_hot=t_hot, t_ret=28.0, tau=20.0, dt=dt)
+            sim_s += dt
+            trail.append((sim_s, actual))
+            cutoff = sim_s - 20.0
+            seen = next((s for stamp, s in reversed(trail) if stamp <= cutoff), trail[0][1])
+        self.assertGreaterEqual(opened, 4)
+        self.assertLess(max_open_s, far)
+        self.assertGreaterEqual(self._position(), 99.0)
+        self.assertLess(seen, 43.0)
+
+        # Source recovers: climb into the band and hold, no second 0 % slam.
+        t_hot = 52.0
+        in_band = False
+        slams = 0
+        for _ in range(50):
+            rig.temp = seen
+            rig.reported_at = datetime.now(timezone.utc)
+            out = m.cycle(**rig.kwargs())
+            if out["action"] in ("closing_overheat_done", "closing_pump_off_done"):
+                slams += 1
+            if out["action"] in ("open", "close"):
+                dt = float(out["seconds"]) + float(out.get("settle_pause_s") or 0)
+            else:
+                dt = 2.0
+            if 43.0 <= seen <= 45.0:
+                in_band = True
+                self.assertIn(out["action"], ("hold_in_band", "close", "open"))
+            actual = self._blend(actual, t_hot=t_hot, t_ret=28.0, tau=18.0, dt=dt)
+            sim_s += dt
+            trail.append((sim_s, actual))
+            cutoff = sim_s - 20.0
+            seen = next((s for stamp, s in reversed(trail) if stamp <= cutoff), trail[0][1])
+            if seen > 47.5:
+                seen = 47.5
+                actual = 47.5
+        self.assertEqual(slams, 0)
+        self.assertTrue(in_band)
+        self.assertGreater(self._position(), 10.0)
         self.assertNotEqual(self._position(), 0.0)
 
     def test_supply_spike_to_48_closes_without_dropping_the_pump(self):
@@ -559,16 +722,14 @@ class BandPlantReplay(unittest.TestCase):
         self.assertEqual(decision["floor_overheat_reason"], "floor_hot_confirming")
         rig.temp = 48.2
         rig.reported_at = datetime.now(timezone.utc)
-        before = self._position()
         out = m.cycle(
             identity={"device_uuid": m.UUID},
             read=rig.read, registry=rig.registry, devices=rig.devices,
             switch=rig.switch, wait=rig.sleep,
         )
-        self.assertEqual(out["action"], "close")
+        self.assertEqual(out["action"], "closing_overheat_done")
         self.assertNotEqual(out["action"], "closing_pump_off_done")
-        self.assertGreater(self._position(), 50.0)
-        self.assertLess(self._position(), before)
+        self.assertEqual(self._position(), 0.0)
         later = now + timedelta(seconds=61)
         held = pumps.decide_r87(
             room_c=22.0, room_ok=True, fire_c=44.0, fire_ok=True,
@@ -587,7 +748,7 @@ class BandPlantReplay(unittest.TestCase):
             switch=rig.switch, wait=rig.sleep, pump_off_for_s=5.0,
         )
         self.assertEqual(pending["action"], "hold_pump_off_pending")
-        self.assertGreater(self._position(), 50.0)
+        self.assertEqual(self._position(), 0.0)
         slammed = m.cycle(
             identity={"device_uuid": m.UUID},
             read=rig.read, registry=rig.registry, devices=rig.devices,

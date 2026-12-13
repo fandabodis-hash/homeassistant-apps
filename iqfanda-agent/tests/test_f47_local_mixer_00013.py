@@ -440,10 +440,9 @@ class LocalMixerTests(unittest.TestCase):
         out=m.cycle(**rig.kwargs())
         self.assertEqual(out["action"],"open")
         disk=m._load(m.POSITION_PATH)
-        # Heal seeds ~10 %, then OPEN pulse raises estimate (not stuck at 100).
+        # Heal keeps saturated 100 %; OPEN still commanded (open-limit bypass).
         pos=float(disk["position_percent"])
-        self.assertLess(pos,100.0)
-        self.assertGreater(pos,10.0)
+        self.assertAlmostEqual(pos,100.0,places=1)
         self.assertEqual(disk.get("last_thermal_heal_reason"),"thermal_inconsistency_reset")
         self.assertFalse(disk.get("calibrated"))
         self.assertIn((m.OPEN,True),rig.writes)
@@ -737,12 +736,13 @@ class LocalMixerTests(unittest.TestCase):
             m.cycle(**rig.kwargs())
         self.assertEqual(rig.writes,[])
     def test_high_temp_stops(self):
-        # 48 °C is a real supply: close while the pump is on. Only an absurd
-        # reading freezes the valve.
+        # 48 °C is a real supply: full CLOSE calibration to 0 % while the
+        # pump is on. Only an absurd reading freezes the valve.
         rig=self.activate(Rig(temp=35))
         rig.temp=float(m.MAX_FLOOR_C)
         out=m.cycle(**rig.kwargs())
-        self.assertEqual(out["action"],"close")
+        self.assertEqual(out["action"],"closing_overheat_done")
+        self.assertEqual(float(out["position_percent"]),0.0)
         self.assertIn((m.CLOSE,True),rig.writes)
         rig.temp=70.0
         rig.writes=[]
@@ -1404,7 +1404,8 @@ class OfflineLocalMixerTests(unittest.TestCase):
         out=m.cycle(**{"identity":{"device_uuid":m.UUID},"read":rig.read,
                        "registry":rig.registry,"devices":rig.devices,
                        "switch":rig.switch,"wait":rig.sleep})
-        self.assertEqual(out["action"],"close")
+        self.assertEqual(out["action"],"closing_overheat_done")
+        self.assertEqual(float(out["position_percent"]),0.0)
         rig.temp=70.0
         rig.writes=[]
         with self.assertRaises(m.LocalSafetyStop) as caught:

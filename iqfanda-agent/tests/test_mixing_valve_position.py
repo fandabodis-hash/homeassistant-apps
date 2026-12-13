@@ -113,10 +113,12 @@ class PositionStoreTests(unittest.TestCase):
         )
         self.assertEqual(healed["source"], "thermal_inconsistency_reset")
         self.assertFalse(healed["calibrated"])
-        self.assertAlmostEqual(healed["position_percent"], 10.0, places=1)
+        # Keep saturated 100 % — never invent 10 % and never wrap to 0.
+        self.assertAlmostEqual(healed["position_percent"], 100.0, places=1)
         self.assertIsNone(healed.get("thermal_mismatch_since_utc"))
         tel = self.store.telemetry()
         self.assertTrue(tel["position_thermal_heal"])
+        self.assertFalse(tel["position_unknown"])
         self.assertEqual(tel["last_thermal_heal_reason"], "thermal_inconsistency_reset")
 
     def test_thermal_heal_ignores_plausible_open(self):
@@ -129,6 +131,109 @@ class PositionStoreTests(unittest.TestCase):
         )
         self.assertAlmostEqual(out["position_percent"], before, places=1)
         self.assertNotEqual(out.get("source"), "thermal_inconsistency_reset")
+
+    def test_thermal_heal_keeps_saturated_100_on_further_open(self):
+        """Heal must not wrap 100→0 while OPEN continues (Fanda observation)."""
+        self.store.write(
+            {
+                **self.store.blank(),
+                "position_percent": 100.0,
+                "calibrated": True,
+                "source": "endstop_open_snap",
+            }
+        )
+        past = datetime.now(timezone.utc) - timedelta(seconds=95)
+        data = self.store.read()
+        data["thermal_mismatch_since_utc"] = past.isoformat()
+        self.store.write(data)
+        # Without open_travel proof this is a *false* 100 % → heal keeps %
+        # but clears calibrated so OPEN can continue past open-limit.
+        healed = self.store.note_thermal_consistency(
+            floor_c=35.0, target_c=44.0, hold_seconds=90.0
+        )
+        self.assertAlmostEqual(healed["position_percent"], 100.0, places=1)
+        self.assertEqual(healed["source"], "thermal_inconsistency_reset")
+        after = self.store.apply_pulse("open", 5.0)
+        # Short overrun keeps saturated 100 % but does not yet claim known doraz.
+        self.assertAlmostEqual(after["position_percent"], 100.0, places=1)
+        self.assertFalse(after["calibrated"])
+        # Cumulative OPEN to stroke → second calibration known 100 %.
+        for _ in range(4):
+            after = self.store.apply_pulse("open", 30.0)
+            self.assertAlmostEqual(after["position_percent"], 100.0, places=1)
+        self.assertTrue(after["calibrated"])
+        self.assertEqual(after["source"], "endstop_open_snap")
+
+    def test_open_saturates_at_100_then_close_decreases(self):
+        """Long OPEN > full travel stays 100; only CLOSE lowers the estimate."""
+        self.store.snap_closed()
+        # One full-stroke OPEN → known 100 % (second calibration / doraz).
+        opened = self.store.apply_pulse("open", 120.0)
+        self.assertAlmostEqual(opened["position_percent"], 100.0, places=1)
+        self.assertTrue(opened["calibrated"])
+        self.assertEqual(opened["source"], "endstop_open_snap")
+        # Overrun OPEN pulses (doběh) must not wrap/restart from 0.
+        for _ in range(5):
+            out = self.store.apply_pulse("open", 30.0)
+            self.assertAlmostEqual(out["position_percent"], 100.0, places=1)
+            self.assertTrue(out["calibrated"])
+            self.assertEqual(out["source"], "endstop_open_snap")
+        # Real CLOSE finally decreases.
+        closed = self.store.apply_pulse("close", 12.0)  # 10 %
+        self.assertAlmostEqual(closed["position_percent"], 90.0, places=1)
+        more = self.store.apply_pulse("close", 120.0)
+        self.assertAlmostEqual(more["position_percent"], 0.0, places=1)
+        self.assertTrue(more["calibrated"])
+        self.assertEqual(more["source"], "endstop_close_snap")
+
+    def test_cumulative_open_travel_syncs_known_100(self):
+        """Cumulative OPEN while already at 100 % → known sync (2nd calibration)."""
+        self.store.write(
+            {
+                **self.store.blank(),
+                "position_percent": 100.0,
+                "calibrated": False,
+                "source": "dead_reckoning_uncalibrated",
+                "open_travel_s": 0.0,
+            }
+        )
+        # 5 × 30 s = 150 s (= calibration_seconds stroke+reserve).
+        for _ in range(4):
+            out = self.store.apply_pulse("open", 30.0)
+            self.assertAlmostEqual(out["position_percent"], 100.0, places=1)
+        # After stroke (120 s) already known; reserve path also covered.
+        self.assertTrue(self.store.read()["calibrated"])
+        self.assertEqual(self.store.read()["source"], "endstop_open_snap")
+        # Known open + cold floor must not heal-wrap or invent unknown.
+        past = datetime.now(timezone.utc) - timedelta(seconds=95)
+        data = self.store.read()
+        data["thermal_mismatch_since_utc"] = past.isoformat()
+        self.store.write(data)
+        held = self.store.note_thermal_consistency(
+            floor_c=24.0, target_c=42.0, hold_seconds=90.0
+        )
+        self.assertAlmostEqual(held["position_percent"], 100.0, places=1)
+        self.assertEqual(held["source"], "endstop_open_snap")
+        self.assertTrue(held["calibrated"])
+
+    def test_calibration_telemetry_reports_unknown_until_finish(self):
+        cal = self.store.request_calibration(mode="manual")
+        self.assertTrue(cal.get("active"))
+        self.store.write(
+            {**self.store.read(), "position_percent": 79.0, "calibrated": True}
+        )
+        tel = self.store.telemetry()
+        self.assertTrue(tel["calibration_active"])
+        self.assertIsNone(tel["position_percent"])
+        self.assertTrue(tel["position_unknown"])
+        self.assertEqual(tel["position_source"], "calibration_unknown")
+        self.store.mark_calibration_running()
+        finished = self.store.finish_calibration()
+        self.assertEqual(finished["position_percent"], 0.0)
+        tel2 = self.store.telemetry()
+        self.assertFalse(tel2["calibration_active"])
+        self.assertEqual(tel2["position_percent"], 0.0)
+        self.assertFalse(tel2["position_unknown"])
 
     def test_adaptive_cadence_pulse_sum(self):
         self.store.snap_closed()

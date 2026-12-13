@@ -186,5 +186,21 @@ class SupervisorWait0237(unittest.TestCase):
         self.assertEqual(snap["version_latest"], "0.1.237")
 
 
+class OtaHardenPreservedOn238(unittest.TestCase):
+    """0.1.238 mixer tip must keep 0.1.237 Supervisor wait / stale phrasing."""
+
+    def test_wait_stale_and_store_telemetry_still_present(self):
+        src = (APP / "agent_updater.py").read_text(encoding="utf-8")
+        self.assertIn("SUPERVISOR_LATEST_WAIT_SECONDS = 180", src)
+        self.assertIn("SUPERVISOR_RELOAD_RETRY_SECONDS = 30", src)
+        self.assertIn("nevidi cilovou verzi", src)
+        self.assertIn("nevidi verzi", src)
+        self.assertIn("addon_store_v1", src)
+        self.assertNotIn("def agent_update_probe", src)
+        hb = (APP / "heartbeat.py").read_text(encoding="utf-8")
+        self.assertIn("addon_store_v1", hb)
+        self.assertEqual((APP / "VERSION").read_text().strip(), "0.1.238")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -3,12 +3,15 @@
 Modulating open/close relay mixer: mixes buffer/AKU supply toward a target
 circuit temperature. Control loop is local HA only — never import or call cloud.
 
-0.1.228 law (`decide_three_point`): while supply is below the hold band, open
-toward 100 % and then wait with no timeout and no close. After the target is
-reached, close slowly into [target-2 °C, target] and nudge inside that band.
-Never open above the setpoint or the 45 °C supply ceiling. Pump off still
-closes to 0 % and waits. Installations differ only by MixingValveProfile
-(entities, band, ceiling). 00013 keeps its on-disk config unchanged.
+0.1.238 law (`decide_three_point`): while supply is below the hold band, open
+toward 100 % and then wait with no timeout and no close — including when the
+AKU/source is too cold to reach the target. Inside [target-2 °C, target] the
+valve holds (no AKU-based close, no in-band motor nudge). Above the setpoint
+it only closes toward the band. At/above max_supply_c (48 °C) the cycle runs
+a full CLOSE calibration to 0 %, then opens gradually back into the band.
+Never wait on AKU temperature. Pump off still closes to 0 % and waits.
+Installations differ only by MixingValveProfile. 00013 keeps its on-disk
+config unchanged.
 
 Distinct from gen2 spring-return diverter (`three_way_spring_return_diverter`).
 Instance 00013 is the first profile; see f47_local_mixer_00013.py.
@@ -175,10 +178,11 @@ def decide_three_point(
     Below the band the valve only opens, up to open_limit_percent, then waits
     until the supply climbs — forever if needed. Sitting at 100 % without
     reaching the target is normal (cold AKU / heat pump), not a fault: do not
-    close, calibrate, or stop the pump for that alone. Above the setpoint, or
-    above supply_ceiling_c, it only closes toward the band
-    [target − band, min(target, ceiling)]. Inside the band it holds, with a
-    slow nudge at the edges.
+    close, calibrate, or stop the pump for that alone. Motion never waits on
+    AKU temperature. Above the setpoint, or above supply_ceiling_c, it only
+    closes toward the band [target − band, min(target, ceiling)]. Inside the
+    band it holds still. A ≥48 °C sample is handled by the cycle as a full
+    calibrate-to-0, not by this function.
     """
     try:
         band = float(band_below_c)
@@ -239,15 +243,10 @@ def decide_three_point(
         if at_open_limit:
             return pack("waiting_for_target", "hold", "open_limit_waiting")
         return pack("opening", "open", "below_band")
-    # In band. Nudge the edges slowly; stay quiet in the middle.
-    # At the mechanical stop, do not open further and do not close off a
-    # still-low reading — that close is what hunted when the source was cold.
-    if supply > high - edge:
-        return pack("holding", "close", "band_high")
-    if supply < low + edge:
-        if at_open_limit:
-            return pack("waiting_for_target", "hold", "open_limit_band_low")
-        return pack("holding", "open", "band_low")
+    # In band [target − band, target]: hold. Do not close because AKU dropped
+    # and do not chase the edges — Fanda 0.1.238: only the floor supply vs
+    # this band drives the motor.
+    _ = edge  # kept on the signature for profile/telemetry compatibility
     return pack("holding", "hold", "in_band")
 
 
@@ -958,6 +957,9 @@ class MixingValve:
         prior = self._load(self.paths.status)
         if "manual_mode" not in data and isinstance(prior.get("manual_mode"), dict):
             data = {**data, "manual_mode": prior["manual_mode"]}
+        for key in ("overheat_calibrated", "overheat_resume"):
+            if key not in data and key in prior:
+                data = {**data, key: prior[key]}
         merged = {**pos, **cmap, **data}
         man = self.manual_state({**prior, **merged})
         for key, val in man.items():
@@ -1402,16 +1404,76 @@ class MixingValve:
                 return False
         return False
 
+    def _overheat_already_closed(self, store=None) -> bool:
+        """True when valve is known at 0 % after a ≥48 °C calibrate-close."""
+        st = store or self.position_store()
+        tele = st.telemetry()
+        prior = self._load(self.paths.status)
+        if prior.get("overheat_calibrated") or prior.get("regulation_phase") in (
+            "overheat_closed",
+            "closing_overheat",
+        ):
+            pct = tele.get("position_percent")
+            try:
+                return pct is not None and float(pct) <= 1.0
+            except (TypeError, ValueError):
+                return False
+        return False
+
     def _run_pump_off_close(
         self, *, read, registry, devices, switch, wait=time.sleep, monotonic=time.monotonic
     ) -> dict:
-        """Full CLOSE stroke (+ reserve) after circuit pump OFF → snap 0 %.
+        """Full CLOSE stroke after circuit pump OFF → snap 0 %."""
+        return self._run_full_close_stroke(
+            read=read,
+            registry=registry,
+            devices=devices,
+            switch=switch,
+            wait=wait,
+            monotonic=monotonic,
+            kind="pump_off",
+        )
 
-        Prevents hot AKU water dumping into the floor when the pump restarts.
-        Uses the same interlock + watchdog pattern as calibrate-close; does not
-        require a fresh floor sample (pump may already be off).
+    def _run_overheat_calibrate_close(
+        self, *, read, registry, devices, switch, wait=time.sleep, monotonic=time.monotonic
+    ) -> dict:
+        """Full CLOSE calibration to 0 % while the circuit pump may still be ON.
+
+        Fireplace dump can spike floor above 48 °C with _5 still running
+        (R87 confirms 60 s before latch). Fanda: calibrate to 0, then open
+        gradually into [target-2, target]. Position estimate is snapped to 0
+        (lost/restored), not left mid-stroke.
         """
+        return self._run_full_close_stroke(
+            read=read,
+            registry=registry,
+            devices=devices,
+            switch=switch,
+            wait=wait,
+            monotonic=monotonic,
+            kind="overheat",
+        )
+
+    def _run_full_close_stroke(
+        self,
+        *,
+        read,
+        registry,
+        devices,
+        switch,
+        wait=time.sleep,
+        monotonic=time.monotonic,
+        kind: str = "pump_off",
+    ) -> dict:
+        """Full CLOSE stroke (+ reserve) → snap 0 %. Pump-off or 48 °C overheat."""
         p = self.profile
+        overheat = kind == "overheat"
+        running = "closing_overheat" if overheat else "closing_pump_off"
+        done = "closing_overheat_done" if overheat else "closing_pump_off_done"
+        hold_action = "hold_overheat_closed" if overheat else "hold_pump_off_closed"
+        reason = "floor_overheat_calibrate_zero" if overheat else "pump_off_valve_closed"
+        phase = "overheat_closed" if overheat else "closed_waiting_pump"
+        snap_source = "overheat_calibrate" if overheat else "pump_off_close"
         store = self.position_store()
         self._confirm_hardware(registry, devices)
         open_e, close_e = self.open_close_entities()
@@ -1420,14 +1482,16 @@ class MixingValve:
         tele0 = {k: v for k, v in store.telemetry().items() if k != "motion"}
         self._status(
             "local_running",
-            action="closing_pump_off",
+            action=running,
             direction="close",
             seconds=remaining,
             planned_pulse_s=remaining,
             phase_remaining_s=remaining,
-            regulation_phase="closing_pump_off",
-            regulation_state="closing_pump_off",
+            regulation_phase=running,
+            regulation_state=running,
             closed_waiting_pump=False,
+            overheat_calibrated=False,
+            overheat_resume=False,
             relay_open="off",
             relay_close="on",
             motion="closing",
@@ -1457,12 +1521,13 @@ class MixingValve:
                 if stopped.wait(0.5):
                     return
 
+        suffix = "overheat-close" if overheat else "pump-off-close"
         guard = threading.Thread(
-            target=watchdog, name=p.thread_name + "-pump-off-close", daemon=True
+            target=watchdog, name=p.thread_name + "-" + suffix, daemon=True
         )
         lock_guard = threading.Thread(
             target=interlock_watch,
-            name=p.thread_name + "-pump-off-interlock",
+            name=p.thread_name + "-" + suffix + "-interlock",
             daemon=True,
         )
         guard.start()
@@ -1497,18 +1562,20 @@ class MixingValve:
             if elapsed + 1e-6 >= remaining * 0.5
             else remaining
         )
-        pos = store.snap_closed(source="pump_off_close")
+        pos = store.snap_closed(source=snap_source)
         tele = {
             **{k: v for k, v in store.telemetry().items() if k != "motion"},
             **{k: v for k, v in snap.items() if k != "motion"},
         }
         self._status(
             "hold",
-            action="hold_pump_off_closed",
-            reason="pump_off_valve_closed",
-            regulation_phase="closed_waiting_pump",
-            regulation_state="closed_waiting_pump",
-            closed_waiting_pump=True,
+            action=hold_action,
+            reason=reason,
+            regulation_phase=phase,
+            regulation_state=phase,
+            closed_waiting_pump=not overheat,
+            overheat_calibrated=overheat,
+            overheat_resume=False,
             seconds=remaining,
             applied_on_seconds=applied,
             phase_remaining_s=0.0,
@@ -1517,12 +1584,14 @@ class MixingValve:
             **tele,
         )
         return {
-            "action": "closing_pump_off_done",
+            "action": done,
             "seconds": remaining,
             "applied_on_seconds": applied,
-            "regulation_phase": "closed_waiting_pump",
-            "regulation_state": "closed_waiting_pump",
-            "closed_waiting_pump": True,
+            "regulation_phase": phase,
+            "regulation_state": phase,
+            "closed_waiting_pump": not overheat,
+            "overheat_calibrated": overheat,
+            "overheat_resume": False,
             "position_percent": pos.get("position_percent"),
             **tele,
         }
@@ -1556,6 +1625,57 @@ class MixingValve:
                 **tele,
             }
         return self._run_pump_off_close(
+            read=read, registry=registry, devices=devices, switch=switch, wait=wait
+        )
+
+    def _handle_overheat_close(
+        self,
+        *,
+        read,
+        registry,
+        devices,
+        switch,
+        wait=time.sleep,
+        target_meta=None,
+        temperature_c=None,
+        sensor_age_seconds=None,
+    ) -> dict:
+        """≥48 °C with pump ON → calibrate to 0 %, then hold closed until cooler."""
+        store = self.position_store()
+        store.note_hold_in_band(False)
+        meta = target_meta if isinstance(target_meta, dict) else {}
+        extra = {}
+        if temperature_c is not None:
+            extra["temperature_c"] = temperature_c
+        if sensor_age_seconds is not None:
+            extra["sensor_age_seconds"] = sensor_age_seconds
+        if self._overheat_already_closed(store):
+            tele = store.telemetry()
+            self._status(
+                "hold",
+                action="hold_overheat_closed",
+                reason="floor_overheat_waiting_cool",
+                regulation_phase="overheat_closed",
+                regulation_state="overheat_closed",
+                closed_waiting_pump=False,
+                overheat_calibrated=True,
+                overheat_resume=False,
+                phase_remaining_s=0.0,
+                **meta,
+                **extra,
+                **tele,
+            )
+            return {
+                "action": "hold_overheat_closed",
+                "regulation_phase": "overheat_closed",
+                "regulation_state": "overheat_closed",
+                "overheat_calibrated": True,
+                "overheat_resume": False,
+                **meta,
+                **extra,
+                **tele,
+            }
+        return self._run_overheat_calibrate_close(
             read=read, registry=registry, devices=devices, switch=switch, wait=wait
         )
 
@@ -1718,13 +1838,35 @@ class MixingValve:
             )
         temp, age, reported_epoch = self._supply(read)
         abs_err = abs(temp - target)
-        # 0.1.219: dead-reckon % ignores temperature. If estimate claims mostly
-        # open while floor stays far below target, invalidate (seed near-closed).
-        # Does not skip OPEN/CLOSE pulses — only stops a false 100 % clamp story.
+        # 0.1.238: ≥48 °C → full CLOSE calibration to 0 % while the pump may
+        # still be ON (fireplace dump / R87 confirm window). Do not wait for
+        # AKU. After snap-to-0, hold closed until supply is under the stop.
+        if temp >= float(p.max_supply_c):
+            return self._handle_overheat_close(
+                read=read,
+                registry=registry,
+                devices=devices,
+                switch=switch,
+                wait=wait,
+                target_meta={**target_meta, "target_c": target},
+                temperature_c=temp,
+                sensor_age_seconds=age,
+            )
+        overheat_resume = bool(prior.get("overheat_resume"))
+        pos_hint = store.read()
+        if (
+            prior.get("overheat_calibrated")
+            or prior.get("regulation_phase") == "overheat_closed"
+            or pos_hint.get("source") == "overheat_calibrate"
+        ):
+            overheat_resume = True
+        # 0.1.219/238: dead-reckon % ignores temperature. If estimate claims
+        # mostly open while floor stays far below target, mark heal (keep
+        # saturated %) — never invent a closed % / wrap 100→0.
         store.note_thermal_consistency(floor_c=temp, target_c=target)
-        # 0.1.228: below the band only open (then wait at 100 %). Above the
-        # setpoint or the 45 °C ceiling only close. Inside the band, hold or
-        # a slow edge nudge. Motion still does not wait for a fresher sample.
+        # 0.1.238: below the band only open (then wait at 100 %). Above the
+        # setpoint or the 45 °C ceiling only close. Inside the band, hold.
+        # Motion still does not wait for a fresher sample or for AKU.
         pos_row = store.read()
         try:
             position_percent = (
@@ -1734,10 +1876,15 @@ class MixingValve:
             )
         except (TypeError, ValueError):
             position_percent = None
+        # After thermal heal, bypass open-limit hold so OPEN can continue
+        # while the estimate stays saturated at 100 % (no wrap to 0).
+        decide_pct = position_percent
+        if pos_row.get("source") == "thermal_inconsistency_reset":
+            decide_pct = None
         decision = decide_three_point(
             supply_c=temp,
             target_c=target,
-            position_percent=position_percent,
+            position_percent=decide_pct,
             pump_on=True,
             band_below_c=p.hold_band_below_c,
             supply_ceiling_c=p.supply_ceiling_c,
@@ -1749,6 +1896,9 @@ class MixingValve:
             store.note_hold_in_band(not waiting)
             action = "hold_waiting_for_target" if waiting else "hold_in_band"
             phase = decision["state"]
+            resume_now = bool(overheat_resume) and not (
+                waiting or decision["reason"] == "in_band"
+            )
             self._status(
                 "local_running",
                 action=action,
@@ -1763,6 +1913,8 @@ class MixingValve:
                 band_low_c=decision["band_low_c"],
                 band_high_c=decision["band_high_c"],
                 supply_ceiling_c=decision["supply_ceiling_c"],
+                overheat_calibrated=False,
+                overheat_resume=resume_now,
                 **target_meta,
                 **store.telemetry(),
             )
@@ -1780,15 +1932,21 @@ class MixingValve:
                 "band_low_c": decision["band_low_c"],
                 "band_high_c": decision["band_high_c"],
                 "supply_ceiling_c": decision["supply_ceiling_c"],
+                "overheat_calibrated": False,
+                "overheat_resume": resume_now,
                 **target_meta,
                 **store.telemetry(),
             }
         store.note_hold_in_band(False)
         direction = decision["action"]
         timing = self.timing_from_config()
-        # In-band edge nudges stay at the short pulse. Opening toward the
-        # stop and closing a real overshoot keep the proportional step.
-        if decision["state"] == "holding":
+        # After a 48 °C calibrate-to-0, open with the short pulse so the
+        # mix cannot slam back over the band. Other opens/closes stay
+        # proportional to |ΔT|.
+        resume_now = bool(overheat_resume) and direction == "open"
+        if resume_now:
+            on_seconds = round(float(timing["pulse_seconds_min"]), 2)
+        elif decision["state"] == "holding":
             on_seconds = round(float(timing["pulse_seconds_min"]), 2)
         else:
             on_seconds = self.pulse_seconds_for_error(abs_err, timing)
@@ -1845,6 +2003,8 @@ class MixingValve:
             sample_stale=sample_stale,
             completed_pulses_on_sample=count,
             max_pulses_per_report=sample_budget,
+            overheat_calibrated=False,
+            overheat_resume=resume_now,
             **target_meta,
             **store.telemetry(),
         )
@@ -1886,6 +2046,8 @@ class MixingValve:
             "supply_ceiling_c": decision["supply_ceiling_c"],
             "phase_remaining_s": 0.0,
             "planned_pulse_s": on_seconds,
+            "overheat_calibrated": False,
+            "overheat_resume": resume_now,
             **target_meta,
             **self.position_store().telemetry(),
         }

@@ -4354,15 +4354,109 @@ def execute_command(
     }
     if (identity.get("device_uuid")==local_servo_uuid
         and (local_servo_armed(identity) or local_servo_config_path.exists())
-        and (command_type in servo_commands or
-             (command_type=="zigbee_switch_set" and
-              command_payload.get("entity_id") in
-                  (local_servo_open,local_servo_close)))):
+        and command_type in servo_commands):
+        # Legacy cloud motor commands stay refused — local mixer owns the loop.
         submit_command_result(
             identity=identity,command_id=command_id,status="failed",
             result={"worker":"command_worker","phase":"local_servo_owns_outputs",
                     "actuation":False,"reason":"local_ha_only_cloud_read_only"},
             error_message="Servo model 00013 je rizeno lokalne. Cloud je pouze pro zobrazeni.",
+        )
+        return
+
+    # Fanda: admin Zigbee „servo otevřeno“ (kanál 1 / spinac_3) must still move
+    # the valve. Remap zigbee_switch_set → local manual enter+pulse/stop instead
+    # of refusing (R161 refuse broke admin Zapnout on live 0.1.236).
+    if (identity.get("device_uuid")==local_servo_uuid
+        and (local_servo_armed(identity) or local_servo_config_path.exists())
+        and command_type=="zigbee_switch_set"
+        and command_payload.get("entity_id") in
+            (local_servo_open, local_servo_close)):
+        from f47_local_mixer_00013 import (
+            SERIAL as local_servo_serial,
+            LocalSafetyStop as _ServoLocalSafetyStop,
+            enter_manual_mode as _servo_enter_manual,
+            manual_pulse as _servo_manual_pulse,
+            manual_stop as _servo_manual_stop,
+        )
+        entity = str(command_payload.get("entity_id") or "")
+        target = str(command_payload.get("target_state") or "").strip().lower()
+        try:
+            seconds = float(command_payload.get("pulse_seconds") or 15.0)
+        except (TypeError, ValueError):
+            seconds = 15.0
+        base = {
+            "serial": local_servo_serial,
+            "mode": "local_manual_v1",
+        }
+        try:
+            if target == "on":
+                direction = "open" if entity == local_servo_open else "close"
+                _servo_enter_manual(
+                    identity=identity,
+                    payload={
+                        **base,
+                        "action": "enter",
+                        "timeout_s": 180.0,
+                        "pulse_seconds": seconds,
+                    },
+                )
+                detail = _servo_manual_pulse(
+                    identity=identity,
+                    payload={
+                        **base,
+                        "action": "pulse_" + direction,
+                        "direction": direction,
+                        "pulse_seconds": seconds,
+                    },
+                )
+            else:
+                _servo_enter_manual(
+                    identity=identity,
+                    payload={
+                        **base,
+                        "action": "enter",
+                        "timeout_s": 60.0,
+                        "pulse_seconds": 5.0,
+                    },
+                )
+                detail = _servo_manual_stop(
+                    identity=identity,
+                    payload={**base, "action": "stop"},
+                )
+        except _ServoLocalSafetyStop as exc:
+            submit_command_result(
+                identity=identity, command_id=command_id, status="failed",
+                result={
+                    "worker": "command_worker",
+                    "phase": "local_servo_admin_switch_remap",
+                    "actuation": False,
+                    "reason": str(exc),
+                },
+                error_message="local manual refused: " + str(exc),
+            )
+            return
+        except Exception as exc:
+            submit_command_result(
+                identity=identity, command_id=command_id, status="failed",
+                result={
+                    "worker": "command_worker",
+                    "phase": "local_servo_admin_switch_remap",
+                    "actuation": False,
+                    "reason": type(exc).__name__,
+                },
+                error_message="local manual error: " + type(exc).__name__,
+            )
+            return
+        submit_command_result(
+            identity=identity, command_id=command_id, status="succeeded",
+            result={
+                "worker": "command_worker",
+                "phase": "local_servo_admin_switch_remap",
+                "executor": "zigbee_switch_set_via_local_manual",
+                "details": detail,
+                "actuation": bool(detail.get("actuation")),
+            },
         )
         return
 
