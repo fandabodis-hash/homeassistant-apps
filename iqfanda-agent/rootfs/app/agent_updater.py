@@ -54,6 +54,8 @@ SUPERVISOR_UPDATE_TIMEOUT_SECONDS = 300
 
 UPDATE_ENTITY_REFRESH_TIMEOUT_SECONDS = 180
 UPDATE_ENTITY_WAIT_SECONDS = 180
+SUPERVISOR_LATEST_WAIT_SECONDS = 180
+SUPERVISOR_RELOAD_RETRY_SECONDS = 30
 
 VERSION_PATTERN = re.compile(
     r"^[0-9]+\.[0-9]+\.[0-9]+$"
@@ -824,19 +826,7 @@ def validate_update_target(
     }
 
 
-def validate_supervisor_self_update(
-    *,
-    current_version: str,
-    target_version: str,
-    store_reload_error: str | None = None,
-    entity_error: str | None = None,
-) -> dict[str, Any]:
-    """Fallback when Core update.* entity is missing (00013).
-
-    Relies on Supervisor store already reloaded. Reads /addons/self/info
-    and requires version_latest == target (or update_available with matching
-    version). Does not install yet — only validates.
-    """
+def _supervisor_self_info() -> dict[str, Any]:
     info = supervisor_request(
         method="GET",
         path=f"/addons/{ADDON_SUPERVISOR_SLUG}/info",
@@ -849,59 +839,125 @@ def validate_supervisor_self_update(
             "Supervisor /addons/self/info "
             "nevratil data (update bez entity)."
         )
+    return data
+
+
+def snapshot_addon_store() -> dict[str, Any]:
+    """Heartbeat telemetry. Never reloads store or installs."""
+    stamp = utc_now_iso()
+    try:
+        data = _supervisor_self_info()
+    except Exception as exc:
+        return {
+            "schema": "addon_store_v1",
+            "ok": False,
+            "error": str(exc)[:220],
+            "fetched_at": stamp,
+        }
     installed = str(
-        data.get("version")
-        or data.get("installed")
-        or current_version
-        or ""
+        data.get("version") or data.get("installed") or ""
     ).strip()
     latest = str(
-        data.get("version_latest")
-        or data.get("latest_version")
-        or ""
+        data.get("version_latest") or data.get("latest_version") or ""
     ).strip()
-    if installed and installed != current_version:
-        # Prefer live Supervisor reading over /app/VERSION drift.
-        current_version = installed
-    if current_version == target_version:
-        return {
-            "current_version": current_version,
-            "latest_version": current_version,
-            "target_version": target_version,
-            "already_current": True,
-            "update_entity_id": None,
-            "update_path": "supervisor_self",
-            "supported_features": None,
-            "metadata_refresh_error": store_reload_error,
-            "entity_lookup_error": entity_error,
-        }
-    if latest != target_version:
-        detail = (
-            f" Supervisor latest={latest or '—'};"
-            f" store/reload={store_reload_error or 'ok'}."
-        )
-        raise AgentUpdateError(
-            "Supervisor nevidi cilovou verzi "
-            f"{target_version} pro addon self "
-            "(update entita chybi)."
-            + detail
-        )
     return {
-        "current_version": current_version,
-        "latest_version": latest,
-        "target_version": target_version,
-        "requested_target_version": target_version,
-        "effective_target_version": target_version,
-        "final_target_version": target_version,
-        "staged_update": False,
-        "staged_reason": None,
-        "already_current": False,
-        "update_entity_id": None,
-        "update_path": "supervisor_self",
-        "supported_features": None,
-        "metadata_refresh_error": store_reload_error,
-        "entity_lookup_error": entity_error,
+        "schema": "addon_store_v1",
+        "ok": True,
+        "addon_version": installed or None,
+        "version_latest": latest or None,
+        "update_available": bool(data.get("update_available")),
+        "state": str(data.get("state") or "") or None,
+        "fetched_at": stamp,
+        "error": None,
     }
+
+
+def validate_supervisor_self_update(
+    *,
+    current_version: str,
+    target_version: str,
+    store_reload_error: str | None = None,
+    entity_error: str | None = None,
+) -> dict[str, Any]:
+    """Fallback when Core update.* entity is missing (00013).
+
+    After the initial store/reload, wait until Supervisor version_latest
+    equals the portal target (same budget as Core entity wait). Extra
+    store/reload at most once per SUPERVISOR_RELOAD_RETRY_SECONDS.
+    Does not install — only validates.
+    """
+    deadline = time.monotonic() + SUPERVISOR_LATEST_WAIT_SECONDS
+    next_reload_at = time.monotonic() + SUPERVISOR_RELOAD_RETRY_SECONDS
+    last_latest = ""
+    last_reload_error = store_reload_error
+    reload_attempts = 1 if store_reload_error is None else 0
+
+    while True:
+        data = _supervisor_self_info()
+        installed = str(
+            data.get("version")
+            or data.get("installed")
+            or current_version
+            or ""
+        ).strip()
+        latest = str(
+            data.get("version_latest")
+            or data.get("latest_version")
+            or ""
+        ).strip()
+        last_latest = latest
+        if installed and installed != current_version:
+            current_version = installed
+        if current_version == target_version:
+            return {
+                "current_version": current_version,
+                "latest_version": current_version,
+                "target_version": target_version,
+                "already_current": True,
+                "update_entity_id": None,
+                "update_path": "supervisor_self",
+                "supported_features": None,
+                "metadata_refresh_error": last_reload_error,
+                "entity_lookup_error": entity_error,
+            }
+        if latest == target_version:
+            return {
+                "current_version": current_version,
+                "latest_version": latest,
+                "target_version": target_version,
+                "requested_target_version": target_version,
+                "effective_target_version": target_version,
+                "final_target_version": target_version,
+                "staged_update": False,
+                "staged_reason": None,
+                "already_current": False,
+                "update_entity_id": None,
+                "update_path": "supervisor_self",
+                "supported_features": None,
+                "metadata_refresh_error": last_reload_error,
+                "entity_lookup_error": entity_error,
+            }
+
+        now = time.monotonic()
+        if now >= deadline:
+            detail = (
+                f" Posledni latest={last_latest or '—'}."
+                f" store/reload={last_reload_error or 'ok'}"
+                f" reload_attempts={reload_attempts}."
+            )
+            raise AgentUpdateError(
+                "Supervisor nevidi verzi "
+                f"{target_version} pro addon self "
+                "(update entita chybi; nevidi cilovou verzi)."
+                + detail
+            )
+
+        if now >= next_reload_at:
+            last_reload_error = reload_addon_store() or last_reload_error
+            reload_attempts += 1
+            next_reload_at = now + SUPERVISOR_RELOAD_RETRY_SECONDS
+
+        time.sleep(1)
 
 
 def trigger_agent_update_via_supervisor(
