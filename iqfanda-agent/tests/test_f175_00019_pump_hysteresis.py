@@ -1,4 +1,4 @@
-"""F175 / Agent 0.1.240: selectable sensor, ±hyst/2, min dwell, sensor fail-safe (00019 only)."""
+"""F175 / Agent 0.1.241: selectable sensor, ±hyst/2, min dwell, sensor fail-safe (00019 only)."""
 import copy
 import tempfile
 import unittest
@@ -211,6 +211,36 @@ class F175Cycle(unittest.TestCase):
         self.assertEqual(s["room_entity"], m.KITCHEN)
         self.assertFalse(s["desired_on"])
         self.assertEqual(self.h.calls, [])
+
+    def test_hallway_selected_ignores_admin_kitchen_mapping(self):
+        # Live 00019: SEB maps kitchen, portal selects hallway — must not hold entity_registry_mismatch.
+        self.c["regulation_sensor"] = "hallway"
+        self.c["room_reg"] = RREG
+        self.h.kitchen = 10.0
+        self.h.hallway = 22.0
+        kitchen_bind = {
+            "entity_id": m.KITCHEN,
+            "transport": "zigbee",
+            "device_id": m.KITCHEN_IEEE,
+            "source_device_uuid": m.UUID,
+            "capability": "temperature",
+        }
+        payload = cloud(self.c)
+        payload["module_runtime_configurations"][0]["configuration"]["schema_entity_bindings_v1"][
+            "midea19-room-temperature"
+        ] = kitchen_bind
+        s = m.cycle(IDENT, payload, self.h, now=self.now, state_path=self.p, wait=lambda _: None)
+        self.assertTrue(s["shadow_ready"])
+        self.c["phase"] = "armed"
+        payload = cloud(self.c)
+        payload["module_runtime_configurations"][0]["configuration"]["schema_entity_bindings_v1"][
+            "midea19-room-temperature"
+        ] = kitchen_bind
+        s = m.cycle(IDENT, payload, self.h, now=self.now, state_path=self.p, wait=lambda _: None)
+        self.assertTrue(s["physical_control_active"], s.get("reason"))
+        self.assertEqual(s["reason"], "thermostat_active")
+        self.assertEqual(s["room_entity"], m.ROOM)
+        self.assertFalse(s["desired_on"])
 
     def test_hallway_sensor_selection(self):
         self.c["regulation_sensor"] = "hallway"

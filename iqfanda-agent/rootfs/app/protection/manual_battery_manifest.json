@@ -1,12 +1,12 @@
 {
-  "agent_version": "0.1.240",
+  "agent_version": "0.1.241",
   "build_inputs": {
     "Dockerfile": "663f98d078e3873a5ba253a9b1703dc3158f5b5840b974bb41b6a2737d91f1ef",
-    "config.yaml": "e826fdded7ab0125e478733f76f2a66f0b63c8e84f30e97cbc8061469ee5e0d8"
+    "config.yaml": "584eec492dd4384925ec655fa79dd6d525d9d8784c795b7a0bc5cd8acc50f510"
   },
   "feature": "local_manual_battery",
   "files": {
-    "VERSION": "cffb4d549b20f90101984147a6fd024f32c20ca26c11f8f5df2827b69967a60e",
+    "VERSION": "0fe09750351f6f549aaab15de7e382624fbe61731aa8ec81027b1d74a528e81f",
     "battery_control_canary.py": "27d4538b8388bd8ca065c26f1cab4fc9e26d026e603a338c3f79a4b667f07a9d",
     "command_worker.py": "3aab42b6220c60bb508dc219cf72589192024b3c4a99bfed5fe90c2607747b2b",
     "communication/battery_control_safety.py": "c1637e26fb9b9a17e17c405b7e0e5f92c2d18dcb0165eaf4727793804c518284",
@@ -27,7 +27,7 @@
     "communication/inverter_profiles/goodwe_et_15_30kw.json": "35ce7a5b99f4ff092a209847e260e600e7abf955b3b568b2dbe56b6e318cad3f",
     "communication/inverter_profiles/solax_x3_hybrid_g4.json": "2e571117bbc0a1c455890388f618319b5417f3cf2bf548e1e51222179a811e38",
     "communication/json_utils.py": "5e622e084388923234c044aec1a6199d67a545306649430734c1d8453dc3f8ac",
-    "communication/midea_00019_power.py": "93e3fef16d05fb20335077b296b29bc7689fff745867ca4c8961ad9b0b952d5c",
+    "communication/midea_00019_power.py": "90dfd1e6e13e4f505904ef72e50462b3f0707c30ab5347ad525646edf68f72fc",
     "communication/modbus_bus_lock.py": "a5b1e7366e816545e0e3eefbfb1c99c609f85271144d21727b54acbfff4da00c",
     "communication/solareast_00016_heartbeat.py": "d7d48594039835911ccf83df2c29a319b46468646ccbfa0f026e5f25cbbfc4f1",
     "communication/solareast_00016_live.py": "08a135730fc82e807629ff8d81fefc93004575a3643f1f8019a211955d6becbc",
@@ -54,7 +54,7 @@
     "f114_tuv_local_r70.py": "85f2ffae104f03eaddf9328ad10d89910e0b99fecdb3b130dae629c0f2160ee4",
     "f114_tuv_priority_r70.py": "69e39f0d5f697e426eea4ca1b02a98ce9b5e06d53de401a919f752d52ef19cbd",
     "f114_tuv_settings_r69.py": "52d869f3823a35e8a52eb51aececa516cce05a7920c2c9fdd25b56cae3f445d0",
-    "f171_midea_00019_thermostat.py": "49d3b5d2b67a19e6da13d136862a488278c8d709e33faf14b233e63f9df6f352",
+    "f171_midea_00019_thermostat.py": "6de40beac6ca09f816cc6942c563a0415814fb58cc47045c4236fc4d6ffd2f89",
     "foxess_00018_owner_recovery.py": "ccdce2c0ba98ee80b8b447a8242797c86aba2064bcff843995866760e4c1cf9c",
     "foxess_start_diagnostics.py": "c9d5c697f8a3f61f6333aea0216a1f4e3fc126db2f0c7427062c51133ba31557",
     "foxess_zero_remote_release.py": "be53097b8d74433c0d51276b5d53c52fb3af515a4376b7d8c8aa76ee6705abac",
@@ -69,6 +69,6 @@
   "rootfs_files": {
     "etc/services.d/iqfanda/run": "14f3f2fbe262d2884bf40082a75876b25c300085995d69c4d3e67e4c670fe735"
   },
-  "runtime_fingerprint": "2c9521963a80317610f6861c801ec5ab81e3dfc3685e8e45b3ce14e6c5d800c6",
+  "runtime_fingerprint": "f8e5437802c85453b42a0474ade83585d572fdb184555541d769c551513ffac7",
   "schema_version": 1
 }

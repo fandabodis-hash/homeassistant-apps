@@ -1,4 +1,14 @@
-# TNG IQ FANDA Agent – poznámky k vydání
+﻿# TNG IQ FANDA Agent – poznámky k vydání
+
+## 0.1.241 – F175 selected_sensor vs SEB room registry
+
+- **Jen exact 00019:** při `regulation=selected_sensor` `check_hardware`
+  ověřuje `room_reg` proti portálem vybranému čidlu (kuchyň|chodba), ne proti
+  admin SEB `midea19-room-temperature` (display metadata).
+- Odstraňuje `hold` / `entity_registry_mismatch`, když Fando zvolí Chodbu
+  a SEB zůstane na kuchyni.
+- Replay: `test_hallway_selected_ignores_admin_kitchen_mapping`.
+- Staví se na **0.1.240**. **Nenasazovat bez schválení.** Jen git/PR.
 
 ## 0.1.240 – F175 regulace čerpadla 00019 (výběr čidla + hystereze)
 
