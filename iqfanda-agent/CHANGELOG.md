@@ -1,5 +1,15 @@
 # TNG IQ FANDA Agent – poznámky k vydání
 
+## 0.1.240 – F175 regulace čerpadla 00019 (výběr čidla + hystereze)
+
+- **Jen exact 00019** (`F800711-TNG-00019`): výběr regulačního čidla
+  kuchyň|chodba, konfigurovatelná hystereze (±hyst/2), zapnout/vypnout
+  automatiku, min. doba zapnutí/vypnutí 120 s, fail-safe protizámraz 5 °C
+  při výpadku čidla, ruční zásah má přednost (lock).
+- Legacy dual OR konfigurace bez nových polí zůstává beze změny.
+- 00012/00013/00015 a ostatní beze změny. Staví se na **0.1.239**.
+- **Nenasazovat bez schválení.** Jen git/PR.
+
 ## 0.1.239 – Univerzální třícestný ventil (vlastnost instalace)
 
 - **mixing_valve_v1:** Agent umí běžet směšovač na **kterékoli** Fandě, když

@@ -36,6 +36,15 @@ STATE_PATH=Path('/config/f171-midea-00019-thermostat.json')
 # 0.1.235: sleepy Zigbee room probes — last value + online; long emergency fuse.
 ROOM_MAX_AGE=6*3600
 POLL_SECONDS=15
+# F175: selectable kitchen|hallway sensor, ±hysteresis/2, min dwell, antifreeze fail-safe.
+DEFAULT_HYSTERESIS_C=Decimal('0.5')
+MIN_HYSTERESIS_C=Decimal('0.2')
+MAX_HYSTERESIS_C=Decimal('2.0')
+MIN_ON_SECONDS=120
+MIN_OFF_SECONDS=120
+ANTIFREEZE_C=Decimal('5')
+LEGACY_CONFIG_FIELDS=frozenset({'schema','phase','commission_id','revision','mode','comfort_c','frost_c','pump_reg','room_reg','module_id'})
+CONFIG_FIELDS=LEGACY_CONFIG_FIELDS|frozenset({'regulation_sensor','hysteresis_c','automation_enabled'})
 # F173 R4: local restart recovery for the previously commissioned 00019 owner.
 BOOT_ID_PATH=Path('/proc/sys/kernel/random/boot_id')
 RESTART_SETTLE_SECONDS=30
@@ -68,7 +77,7 @@ def targets(mode,comfort_c,frost_c):
     return comfort if mode=='comfort' else frost
 
 def decide(mode,comfort_c,frost_c,kitchen_c,hallway_c,pump_on):
-    """Dual indoor sensors: OR for ON, kitchen-only for OFF."""
+    """Legacy dual indoor sensors: OR for ON, kitchen-only for OFF (pre-F175 configs)."""
     target=targets(mode,comfort_c,frost_c)
     require(type(pump_on) is bool,'unknown_relay_state')
     hyst=Decimal('0.3'); on_at=target-hyst
@@ -86,6 +95,47 @@ def decide(mode,comfort_c,frost_c,kitchen_c,hallway_c,pump_on):
         desired=pump_on
     return {'target_c':float(target),'on_at_c':float(on_at),'off_at_c':float(target),'desired_on':desired,
             'kitchen_c':None if kitchen is None else float(kitchen),'hallway_c':None if hallway is None else float(hallway)}
+
+def hysteresis_band(target,hysteresis_c=None):
+    hyst=DEFAULT_HYSTERESIS_C if hysteresis_c is None else number(hysteresis_c,float(MIN_HYSTERESIS_C),float(MAX_HYSTERESIS_C),tenths=True)
+    half=hyst/Decimal('2')
+    return hyst,target-half,target+half
+
+def decide_selected(mode,comfort_c,frost_c,room_c,pump_on,*,hysteresis_c=None,sensor_ok=True,last_known_c=None):
+    """F175 single selected sensor: ON at target−hyst/2, OFF at target+hyst/2; antifreeze on sensor loss."""
+    target=targets(mode,comfort_c,frost_c)
+    require(type(pump_on) is bool,'unknown_relay_state')
+    hyst,on_at,off_at=hysteresis_band(target,hysteresis_c)
+    if not sensor_ok or room_c is None:
+        known=None if last_known_c is None else number(last_known_c,-20,60)
+        # Fail-safe: protect freeze when unknown or at/below antifreeze floor; otherwise hold.
+        if known is None or known<=ANTIFREEZE_C:
+            desired=True
+            reason='sensor_fail_antifreeze'
+        else:
+            desired=pump_on
+            reason='sensor_fail_hold'
+        return {'target_c':float(target),'on_at_c':float(on_at),'off_at_c':float(off_at),'desired_on':desired,
+                'hysteresis_c':float(hyst),'sensor_ok':False,'fail_safe_reason':reason,
+                'room_c':None if known is None else float(known)}
+    room=number(room_c,-20,60)
+    if room<=on_at:desired=True
+    elif room>=off_at:desired=False
+    else:desired=pump_on
+    return {'target_c':float(target),'on_at_c':float(on_at),'off_at_c':float(off_at),'desired_on':desired,
+            'hysteresis_c':float(hyst),'sensor_ok':True,'fail_safe_reason':None,'room_c':float(room)}
+
+def apply_min_dwell(desired_on,pump_on,last_change_utc,now):
+    """Hold previous relay state until min on/off seconds elapsed."""
+    require(type(desired_on) is bool and type(pump_on) is bool,'unknown_relay_state')
+    if desired_on==pump_on or last_change_utc is None:
+        return desired_on,None
+    try:elapsed=(now-stamp(last_change_utc)).total_seconds()
+    except Hold:return desired_on,None
+    if elapsed<0:return desired_on,None
+    if pump_on and not desired_on and elapsed<MIN_ON_SECONDS:return True,'min_on_dwell'
+    if (not pump_on) and desired_on and elapsed<MIN_OFF_SECONDS:return False,'min_off_dwell'
+    return desired_on,None
 
 def load_state(path):
     try:
@@ -124,8 +174,9 @@ def config(identity,cloud):
     require(isinstance(cloud,dict) and cloud.get('device_uuid')==UUID,'foreign_or_missing_config')
     settings=cloud.get('settings'); c=settings.get(KEY) if isinstance(settings,dict) else None
     if c is None: return None
-    required={'schema','phase','commission_id','revision','mode','comfort_c','frost_c','pump_reg','room_reg','module_id'}
-    require(isinstance(c,dict) and set(c)==required and c['schema']==1 and type(c['schema']) is int,'invalid_config_contract')
+    require(isinstance(c,dict) and c.get('schema')==1 and type(c['schema']) is int,'invalid_config_contract')
+    keys=set(c)
+    require(keys==LEGACY_CONFIG_FIELDS or keys==CONFIG_FIELDS,'invalid_config_contract')
     require(c['phase'] in ('shadow','armed','disarmed'),'invalid_phase')
     require(isinstance(c['commission_id'],str) and re.fullmatch('[0-9a-f]{32}',c['commission_id']),'invalid_commission_id')
     require(type(c['revision']) is int and c['revision']>0,'invalid_revision')
@@ -133,6 +184,13 @@ def config(identity,cloud):
     require(c['pump_reg']!=c['room_reg'],'duplicate_registry_id')
     require(c['module_id']==MODULE,'owner_module_identity_changed')
     targets(c['mode'],c['comfort_c'],c['frost_c'])
+    if keys==CONFIG_FIELDS:
+        require(c['regulation_sensor'] in ('kitchen','hallway'),'invalid_regulation_sensor')
+        number(c['hysteresis_c'],float(MIN_HYSTERESIS_C),float(MAX_HYSTERESIS_C),tenths=True)
+        require(type(c['automation_enabled']) is bool,'invalid_automation_enabled')
+        c={**c,'regulation':'selected_sensor'}
+    else:
+        c={**c,'regulation':'dual_kitchen_or_hallway_on_kitchen_off'}
     if c['phase']=='disarmed': return c
     modules=cloud.get('module_runtime_configurations')
     require(isinstance(modules,list),'runtime_modules_missing')
@@ -365,18 +423,23 @@ def cycle(identity,cloud,ha,*,now=None,state_path=None,wait=time.sleep,boot_id=N
         if prev.get('locked') is True and isinstance(prev.get('latched_reason'),str):s['latched_reason']=prev['latched_reason']
         recheck=restart_recheck(prev,boot)
         if recheck is not None:s['restart_recheck']=recheck
-        for key in ('commission_id','pump_reg','room_reg','relay_on','revision','mode','comfort_c','frost_c'):
+        for key in ('commission_id','pump_reg','room_reg','relay_on','revision','mode','comfort_c','frost_c','regulation_sensor','hysteresis_c','automation_enabled','last_relay_change_utc'):
             if key in prev:s[key]=prev[key]
         def done():atomic(path,s);return s
         try:
             c=config(identity,cloud)
             if c is None: s['reason']='no_settings';return done()
+            selected_fields=('mode','comfort_c','frost_c')
+            if c.get('regulation')=='selected_sensor':
+                selected_fields=('mode','comfort_c','frost_c','regulation_sensor','hysteresis_c','automation_enabled')
             if prev.get('owns_relay'):
                 require(prev.get('commission_id')==c['commission_id'] and all(prev.get(k)==c[k] for k in ('pump_reg','room_reg')),'owned_identity_changed')
                 require(type(prev.get('revision')) is int and c['revision']>=prev['revision'],'config_revision_rollback')
                 if c['revision']==prev['revision']:
-                    require(all(prev.get(k)==c[k] for k in ('mode','comfort_c','frost_c')),'config_changed_without_revision')
+                    require(all(prev.get(k)==c[k] for k in selected_fields),'config_changed_without_revision')
             s.update({k:c[k] for k in ('commission_id','revision','phase','mode','comfort_c','frost_c','pump_reg','room_reg')})
+            if c.get('regulation')=='selected_sensor':
+                s.update(regulation_sensor=c['regulation_sensor'],hysteresis_c=float(c['hysteresis_c']),automation_enabled=c['automation_enabled'])
             if c['phase']=='disarmed':
                 for k in ('restart_recheck','latched_reason','last_verified_relay_on'):s.pop(k,None)
                 s.update(status='disarmed',owns_relay=False,locked=False,reason='explicit_disarm_no_write');return done()
@@ -395,15 +458,34 @@ def cycle(identity,cloud,ha,*,now=None,state_path=None,wait=time.sleep,boot_id=N
                     sensor_errors.append(str(exc)); continue
                 if slot=='kitchen': kitchen,kitchen_t=value,ts
                 else: hallway,hallway_t=value,ts
-            require(kitchen is not None or hallway is not None,(sensor_errors[0] if sensor_errors else 'room_temperature_unavailable'))
-            # Primary OFF authority and cloud-compatible room_* fields prefer kitchen.
-            primary_entity=KITCHEN if kitchen is not None else HALLWAY
-            primary_c=kitchen if kitchen is not None else hallway
-            primary_t=kitchen_t if kitchen_t is not None else hallway_t
-            s.update(kitchen_c=kitchen,hallway_c=hallway,kitchen_observed_utc=kitchen_t,hallway_observed_utc=hallway_t,
-                     room_c=primary_c,room_observed_utc=primary_t,room_entity=primary_entity,
-                     mapped_room_entity=mapped,regulation='dual_kitchen_or_hallway_on_kitchen_off')
-            s.update(decide(c['mode'],c['comfort_c'],c['frost_c'],kitchen,hallway,actual))
+            regulation=c.get('regulation')
+            if regulation=='selected_sensor':
+                selected_entity=KITCHEN if c['regulation_sensor']=='kitchen' else HALLWAY
+                selected_c=kitchen if selected_entity==KITCHEN else hallway
+                selected_t=kitchen_t if selected_entity==KITCHEN else hallway_t
+                sensor_ok=selected_c is not None
+                last_known=prev.get('room_c') if prev.get('room_entity')==selected_entity else None
+                decision=decide_selected(c['mode'],c['comfort_c'],c['frost_c'],selected_c,actual,
+                                         hysteresis_c=c['hysteresis_c'],sensor_ok=sensor_ok,last_known_c=last_known)
+                primary_entity=selected_entity
+                primary_c=selected_c if sensor_ok else decision.get('room_c')
+                primary_t=selected_t if selected_t is not None else prev.get('room_observed_utc')
+                if primary_t is None:primary_t=now.isoformat()
+                s.update(kitchen_c=kitchen,hallway_c=hallway,kitchen_observed_utc=kitchen_t,hallway_observed_utc=hallway_t,
+                         room_c=primary_c,room_observed_utc=primary_t,room_entity=primary_entity,
+                         mapped_room_entity=mapped,regulation='selected_sensor',
+                         sensor_ok=sensor_ok,fail_safe_reason=decision.get('fail_safe_reason'))
+                s.update({k:decision[k] for k in ('target_c','on_at_c','off_at_c','desired_on','hysteresis_c')})
+            else:
+                require(kitchen is not None or hallway is not None,(sensor_errors[0] if sensor_errors else 'room_temperature_unavailable'))
+                # Primary OFF authority and cloud-compatible room_* fields prefer kitchen.
+                primary_entity=KITCHEN if kitchen is not None else HALLWAY
+                primary_c=kitchen if kitchen is not None else hallway
+                primary_t=kitchen_t if kitchen_t is not None else hallway_t
+                s.update(kitchen_c=kitchen,hallway_c=hallway,kitchen_observed_utc=kitchen_t,hallway_observed_utc=hallway_t,
+                         room_c=primary_c,room_observed_utc=primary_t,room_entity=primary_entity,
+                         mapped_room_entity=mapped,regulation='dual_kitchen_or_hallway_on_kitchen_off')
+                s.update(decide(c['mode'],c['comfort_c'],c['frost_c'],kitchen,hallway,actual))
             same=prev.get('commission_id')==c['commission_id']
             if c['phase']=='shadow':
                 require(not prev.get('owns_relay'),'disarm_before_shadow')
@@ -412,16 +494,26 @@ def cycle(identity,cloud,ha,*,now=None,state_path=None,wait=time.sleep,boot_id=N
                 s.update(status='shadow',locked=False,shadow_ready=True,readback_verified=True,reason='shadow_no_write');return done()
             require(same and not prev.get('locked'),'uncommissioned_or_latched_fault')
             require(prev.get('owns_relay') is True or (prev.get('phase')=='shadow' and prev.get('shadow_ready') is True and prev.get('revision')==c['revision'] and 0<=(now-stamp(prev.get('updated_utc'))).total_seconds()<=120),'fresh_matching_shadow_required')
+            # Owner may disable automation without admin disarm; keep ownership, never write.
+            if regulation=='selected_sensor' and c.get('automation_enabled') is False:
+                s.update(status='automation_disabled',owns_relay=True,physical_control_active=False,readback_verified=True,
+                         reason='automation_disabled_no_write',desired_on=actual)
+                return done()
             prior_relay=verified if type(verified) is bool else prev.get('relay_on')
             recovery=s.get('restart_recheck')
             reboot_proven=isinstance(recovery,dict) and recovery.get('cause')=='host_reboot' and bool(boot) and recovery.get('boot_id')==boot
-            # A transient sensor outage alone never authorizes a changed relay.
+            # Manual / external change has priority: latch and stop writing until explicit recover.
             require(reboot_proven or not (prev.get('owns_relay') and type(prior_relay) is bool and prior_relay!=actual),'unexpected_external_relay_change')
             if recovery is not None:
                 if not confirm_recheck(s,c,actual,primary_t,now):
                     s.update(status='recovering',reason='revalidating_'+recovery['cause'])
                     return done()
                 s.pop('restart_recheck',None)
+            if regulation=='selected_sensor':
+                desired,dwell_reason=apply_min_dwell(s['desired_on'],actual,prev.get('last_relay_change_utc'),now)
+                s['desired_on']=desired
+                if dwell_reason:s['dwell_reason']=dwell_reason
+                else:s.pop('dwell_reason',None)
             s['owns_relay']=True; s['status']='armed_checking';atomic(path,s)
             if s['desired_on']!=actual:
                 s['service_called']=True;s['locked']=True;atomic(path,s) # latch before uncertain I/O, even after abrupt restart
@@ -433,6 +525,7 @@ def cycle(identity,cloud,ha,*,now=None,state_path=None,wait=time.sleep,boot_id=N
                     if s['relay_on']==s['desired_on']:break
                     wait(.5)
                 require(s['relay_on']==s['desired_on'],'relay_readback_mismatch')
+                s['last_relay_change_utc']=now.isoformat()
             s.pop('restart_recheck',None);s.pop('latched_reason',None)
             s['last_verified_relay_on']=s['relay_on']
             s.update(status='active',locked=False,physical_control_active=True,readback_verified=True,reason='thermostat_active');return done()
