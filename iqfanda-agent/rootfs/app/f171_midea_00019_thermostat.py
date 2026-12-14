@@ -446,9 +446,14 @@ def cycle(identity,cloud,ha,*,now=None,state_path=None,wait=time.sleep,boot_id=N
             require(not (prev.get('owns_relay') and prev.get('commission_id')!=c['commission_id']),'explicit_disarm_before_new_owner')
             # Dual residential sensors: optional admin mapping must not block OR kitchen|hallway regulation.
             mapped=room_from_cloud(cloud)
-            # A mapping edit alone cannot replace the commissioned room registry.
-            # The cloud must explicitly disarm, reselect the registry in shadow and arm.
-            check_hardware(ha,c,mapped)
+            # F175: room_reg must match the portal-selected sensor. Admin SEB midea19-room-temperature
+            # is display metadata only and must not force entity_registry_mismatch when Fando picks hallway.
+            if c.get('regulation')=='selected_sensor':
+                hardware_room=KITCHEN if c['regulation_sensor']=='kitchen' else HALLWAY
+            else:
+                # Legacy dual: mapping edit alone cannot replace the commissioned room registry.
+                hardware_room=mapped
+            check_hardware(ha,c,hardware_room)
             actual=relay_state(ha);s['relay_on']=actual
             kitchen=hallway=None; kitchen_t=hallway_t=None; sensor_errors=[]
             for entity,slot in ((KITCHEN,'kitchen'),(HALLWAY,'hallway')):
