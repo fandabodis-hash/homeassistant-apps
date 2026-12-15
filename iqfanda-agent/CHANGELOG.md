@@ -1,5 +1,12 @@
 ﻿# TNG IQ FANDA Agent – poznámky k vydání
 
+## 0.1.243 – F114 preserve bool relay_on on hold
+
+- **F114 top:** při Hold před readbackem (např. `zigbee_device_not_available`)
+  už se **nevymaže** dříve známé `relay_on` bool. R198 heal / `original_top_claim`
+  tak nezůstane zaseknutý v `relay_on=null` smyčce.
+- Staví se na **0.1.242**. OTA jen po Fando ano (00015).
+
 ## 0.1.242 – F114 R198 null relay_on auto-heal
 
 - **Univerzální tip; heal pro každou Fandu s F114 modulem** (owner-relative,

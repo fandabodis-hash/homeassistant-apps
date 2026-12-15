@@ -42,6 +42,19 @@ class Test(unittest.TestCase):
     def test_01_no_owner_no_actuation(self):self.c['settings']={};self.assertEqual(self.cycle()['status'],'not_commissioned');self.assertEqual(self.h.calls,[])
     def test_02_foreign(self):self.assertIsNone(r.cycle({'device_uuid':'other'},self.c,self.h,now=NOW,state_path=self.p));self.assertFalse(self.p.exists());self.assertEqual(self.h.calls,[])
     def test_03_wrong_ieee(self):self.h.wrong=True;self.assertEqual(self.cycle()['reason'],'zigbee_device_identity_changed');self.assertEqual(self.h.calls,[])
+    def test_03b_hold_preserves_bool_relay_on(self):
+        # R198 heal writes relay_on=false; a later zigbee hold must not wipe it to null.
+        self.arm();self.cycle();self.h.calls.clear()
+        prev=json.loads(self.p.read_text(encoding='utf-8'))
+        prev.update(relay_on=False,status='armed_checking',physical_control_active=False,
+                    reason='r198_null_relay_on_autoheal')
+        self.p.write_text(json.dumps(prev),encoding='utf-8')
+        self.h.wrong=True
+        s=self.cycle()
+        self.assertEqual(s['reason'],'zigbee_device_identity_changed')
+        self.assertIs(s.get('relay_on'),False)
+        self.assertEqual(s['status'],'hold')
+        self.assertEqual(self.h.calls,[])
     def test_04_shadow_read_only(self):self.shadow()
     def test_05_arm_without_shadow(self):self.o['phase']='armed';self.assertEqual(self.cycle()['reason'],'no_matching_shadow_commissioning');self.assertEqual(self.h.calls,[])
     def test_06_screenshot_above_target(self):self.arm();s=self.cycle();self.assertEqual(s['target_c'],21.5);self.assertFalse(s['relay_on']);self.assertTrue(s['physical_control_active']);self.assertEqual(self.h.calls,[(r.PUMP,False)])
