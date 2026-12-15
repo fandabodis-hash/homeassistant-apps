@@ -14,8 +14,12 @@ START = datetime(2026, 12, 5, 12, 18, 53, tzinfo=timezone.utc)
 BOOT = '11111111-2222-3333-4444-555555555555'
 PREV = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
 I = dict(m.IDENTITY, device_token='simulation-only')
-O = {'commission_id': 'f'*32, 'phase': 'armed'}
+O = {'commission_id': 'f'*32, 'phase': 'armed', 'identity': deepcopy(m.IDENTITY)}
 C = {'commission_id': old.JOINT_COMMISSION, 'sensor_max_age_s': 3600}
+# Alternate F114 site identity — heal must be owner-relative, not hard-coded 00015.
+OTHER = {'serial_number': 'F800711-TNG-00999', 'device_uuid': 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
+         'site_id': '11111111-2222-3333-4444-555555555555', 'module_id': '99999999-aaaa-bbbb-cccc-dddddddddddd'}
+O_OTHER = {'commission_id': 'a'*32, 'phase': 'armed', 'identity': deepcopy(OTHER)}
 
 def top(on=True, stamp=START-timedelta(seconds=60)):
     return dict(identity=deepcopy(m.IDENTITY), commission_id=O['commission_id'], phase='armed',
@@ -132,6 +136,18 @@ class Plans(unittest.TestCase):
         self.assertIs(out['relay_on'],False);self.assertEqual(out['status'],'armed_checking')
         self.assertEqual(out['reason'],'r198_null_relay_on_autoheal');self.assertFalse(out['locked'])
         self.assertTrue(m.original_top_claim(out,O))
+    def test_null_relay_on_autoheal_any_f114_owner(self):
+        # Identity-agnostic: any commissioned F114 owner, not hard-gated to 00015.
+        j=dict(identity=deepcopy(OTHER),commission_id=O_OTHER['commission_id'],phase='armed',
+               status='hold',owns_relay=True,locked=False,physical_control_active=False,
+               readback_verified=False,relay_on=None,updated_utc=NOW.isoformat(),
+               reason='zigbee_device_not_available')
+        out=m.plan('top',j,O_OTHER,{m.PUMP:False},NOW,START,False)
+        self.assertIs(out['relay_on'],False);self.assertEqual(out['reason'],'r198_null_relay_on_autoheal')
+        self.assertEqual(out['identity'],OTHER);self.assertTrue(m.original_top_claim(out,O_OTHER))
+    def test_null_relay_on_foreign_owner_not_healed(self):
+        j=top();j.update(relay_on=None,status='hold')
+        with self.assertRaises(m.Hold):m.plan('top',j,O_OTHER,{m.PUMP:False},NOW,START,False)
     def test_null_relay_on_locked_not_healed(self):
         j=top();j.update(relay_on=None,status='hold',locked=True)
         with self.assertRaises(m.Hold):m.plan('top',j,O,{m.PUMP:False},NOW,START,False)
@@ -156,7 +172,9 @@ class Plans(unittest.TestCase):
 class Integration(unittest.TestCase):
     def setUp(self):
         self.disk={};self.tm=0;self.acts=[];self.ha=FakeHA();self.cloud={'config_version':44};self.boot=BOOT
-        self.top=types.SimpleNamespace(STATE_PATH=Path('top'),load_json=self.read,get_local_status=lambda _:self.read(Path('top')))
+        self.top=types.SimpleNamespace(STATE_PATH=Path('top'),load_json=self.read,
+                                       get_local_status=lambda _:self.read(Path('top')),
+                                       matches=lambda i: True)
         self.r=types.SimpleNamespace(JOURNAL_PATH=Path('joint'),load=self.read,
                    legacy=types.SimpleNamespace(durable=self.write),shared_lock=self.lock,
                    get_local_status=lambda _:{'physical_control_active':True,'status':'confirmed_noop','updated_utc':NOW.isoformat()})

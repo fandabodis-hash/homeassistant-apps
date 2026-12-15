@@ -161,7 +161,10 @@ def fresh_read(ha, entities):
 
 
 def original_top_claim(j, owner):
-    return (type(j) is dict and j.get('identity') == IDENTITY
+    # Owner-relative: any F114 site whose commissioned owner matches the journal.
+    return (type(j) is dict and type(owner) is dict
+            and type(owner.get('identity')) is dict
+            and j.get('identity') == owner['identity']
             and j.get('commission_id') == owner['commission_id']
             and j.get('phase') == 'armed' and j.get('owns_relay') is True
             and type(j.get('relay_on')) is bool)
@@ -210,10 +213,12 @@ def plan(scope, journal, owner, actual, now, boot_start, previous_boot_proven):
     old_boot = previous_boot_proven and preboot_record(journal, boot_start)
     new = deepcopy(journal)
     if scope == 'top':
-        # Armed owner with relay_on=null never passes original_top_claim; Agent/HA
-        # restart cannot clear it. Heal once to a bool OFF + armed_checking so the
-        # original cycle may run. No relay write here.
-        if (new.get('identity') == IDENTITY
+        # Armed F114 owner with relay_on=null never passes original_top_claim;
+        # Agent/HA restart cannot clear it. Heal once (owner-relative identity —
+        # any site with F114 installed, not a hard-coded serial) to bool OFF +
+        # armed_checking so the original cycle may run. No relay write here.
+        if (type(owner) is dict and type(owner.get('identity')) is dict
+                and new.get('identity') == owner['identity']
                 and new.get('commission_id') == owner['commission_id']
                 and new.get('phase') == 'armed' and new.get('owns_relay') is True
                 and new.get('locked') is False and new.get('relay_on') is None):
@@ -481,10 +486,12 @@ def checkpoint(scope, identity, cloud, top, r, release):
 
 
 def run_cycle(scope, original, identity, cloud, ha):
-    if not prior.exact(identity) or installed() != VERSION:
+    # Enter only when F114 heating module matches this unit. Units without F114
+    # (e.g. 00013 Lacina) take the original path — heal is a no-op for them.
+    import f114_heating_circuit_local as top
+    if not top.matches(identity) or installed() != VERSION:
         return original(identity, cloud, ha)
     require(scope in SCOPES, 'scope_invalid')
-    import f114_heating_circuit_local as top
     import f114_tuv_local_r70 as r
     import f114_joint_release_r72 as release
     try:
