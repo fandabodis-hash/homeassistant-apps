@@ -1,7 +1,9 @@
 # Agent 0.1.242 — F114 R198 null relay_on auto-heal
 
 **Agent:** 0.1.242  
-**Scope:** universal (all units; heal is identity-gated inside existing F114/R198 00015 paths)
+**Scope (FAN-26):** F114 heat-pump / top circuit only; runs only when F114 pilot
+matches exact 00015 identity (`startup` + `prior.exact`). No effect on 00013
+Lacina (R87), 00019, FoxESS, joint/AKU, or other modules.
 
 ## Problem
 
