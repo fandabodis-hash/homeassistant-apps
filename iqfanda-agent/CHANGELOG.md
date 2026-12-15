@@ -1,5 +1,17 @@
 ﻿# TNG IQ FANDA Agent – poznámky k vydání
 
+## 0.1.242 – F114 R198 null relay_on auto-heal
+
+- **Univerzální tip; heal pro každou Fandu s F114 modulem** (owner-relative,
+  ne hard-gate serial 00015): R198 `plan('top')` při
+  `journal.identity == owner.identity` + `owns_relay` + `phase=armed` +
+  `locked=false` a `relay_on=null` jednou zapíše `relay_on=false`,
+  `status=armed_checking`, `reason=r198_null_relay_on_autoheal` (žádný relay
+  write). Odblokuje `original_top_claim_invalid`.
+- Vstup: `f114_heating_circuit_local.matches(identity)` — **00013 bez F114 =
+  no-op**; joint/AKU, 00019, FoxESS beze změny.
+- R198 `VERSION` = `0.1.242` (zůstává aktivní na této verzi).
+
 ## 0.1.241 – F175 selected_sensor vs SEB room registry
 
 - **Jen exact 00019:** při `regulation=selected_sensor` `check_hardware`
