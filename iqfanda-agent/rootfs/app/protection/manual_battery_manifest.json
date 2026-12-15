@@ -49,7 +49,7 @@
     "f114_joint_release_r72.py": "ba12a1f55cfcc7a393ac7c8308dd1a55b25ed0c35990c293d6ffb7a4fe5e233a",
     "f114_joint_timing_r94.py": "dad426e250990a4687633bd4294f26a131185a63d840157d60f75eb907da1b39",
     "f114_power_recovery_r197.py": "b6f9764786467fc52194df4e79848350692fff028ca75ed8bf57070010feca9c",
-    "f114_startup_r198.py": "51f353d4713fb207c15df582221c004e16be6e0fd9fc1a1ae7277a80032fb24b",
+    "f114_startup_r198.py": "d05ebcf93b6b6293fba4842cd6b6783d099ff9b2578ef4ecadd40fd960a97525",
     "f114_tuv_decision_r69.py": "07e39e7b5202cd8dc1fb89141ba296b1d1b0fad3424deaa8633608bd17c2eb91",
     "f114_tuv_local_r70.py": "85f2ffae104f03eaddf9328ad10d89910e0b99fecdb3b130dae629c0f2160ee4",
     "f114_tuv_priority_r70.py": "69e39f0d5f697e426eea4ca1b02a98ce9b5e06d53de401a919f752d52ef19cbd",
@@ -69,6 +69,6 @@
   "rootfs_files": {
     "etc/services.d/iqfanda/run": "14f3f2fbe262d2884bf40082a75876b25c300085995d69c4d3e67e4c670fe735"
   },
-  "runtime_fingerprint": "be498040995eb2b407ada10a0a71ef5c5f3f371869c52f730f2d1d68470981a4",
+  "runtime_fingerprint": "626671cee95e2c24880ad7e4fb3329b745fbf4907a382d21127608ab7a257883",
   "schema_version": 1
 }
