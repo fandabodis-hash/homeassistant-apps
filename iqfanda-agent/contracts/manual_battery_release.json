@@ -1,5 +1,5 @@
 {
-  "agent_version": "0.1.241",
+  "agent_version": "0.1.242",
   "change_history": [
     {
       "agent_version": "0.1.168",
@@ -798,11 +798,18 @@
       "revision": 114,
       "runtime_fingerprint": "f8e5437802c85453b42a0474ade83585d572fdb184555541d769c551513ffac7",
       "source_fingerprint": "9b60437655cb02c57c69e2c5ebbe47e7ec26dbf60a39bb91730595d0b877fd8a"
+    },
+    {
+      "agent_version": "0.1.242",
+      "reason": "0.1.242: F114 R198 null relay_on auto-heal (armed owner journal); no FoxESS/manual battery behavior change",
+      "revision": 115,
+      "runtime_fingerprint": "be498040995eb2b407ada10a0a71ef5c5f3f371869c52f730f2d1d68470981a4",
+      "source_fingerprint": "9bf2f57b17a3a87356b505aed46281bb5e6a9eb6a4161a7cde0ba55b0bada13e"
     }
   ],
   "feature": "local_manual_battery",
   "files": {
-    ".github/workflows/f106-midea-00019-readonly.yml": "8adcf61110f28467655fc742ddc89dff5684c43a36e2db5c0af9a33cc620d586",
+    ".github/workflows/f106-midea-00019-readonly.yml": "6433b3fe26ad0fcd3160c9226ef8187e276545ea6fad30bcb1ee647479121540",
     ".github/workflows/f114-r72-00015-candidate.yml": "50fd24be385bfb7f85d63548ae7be04ea4360d1b97118f7d89f2e8ee9d03b5db",
     ".github/workflows/f173-r5-00019-model-tests.yml": "9ce6a6cf528e5c686e969da707647380a7d9b901f84d32040b30ba545983f405",
     ".github/workflows/f181-solareast-cumulative-0188.yml": "d4f243a3caff73f3b8b81346062a583c679bf6d92bcb0f10b954bd4366e15088",
@@ -811,7 +818,7 @@
     ".github/workflows/manual-battery-release-guard.yml": "385b1d05f7da7a049e57ea4397f2260acf77f86a107aa6c3818e1d4ea3eabe3b",
     "iqfanda-agent/Dockerfile": "663f98d078e3873a5ba253a9b1703dc3158f5b5840b974bb41b6a2737d91f1ef",
     "iqfanda-agent/MANUAL_BATTERY_RELEASE.md": "0af74076c43d28bd5cb94e9f312f95fed2aebe6f7ce794de4ee5e80c34fdc65d",
-    "iqfanda-agent/config.yaml": "584eec492dd4384925ec655fa79dd6d525d9d8784c795b7a0bc5cd8acc50f510",
+    "iqfanda-agent/config.yaml": "ddf50ba040df52eff4a68104675c0c75eed1bc09e6fed868073a99a6dae8e154",
     "iqfanda-agent/docs/F114_R108_CUMULATIVE_0189_DEYE.md": "50f31873b526d7d31a67217084a6345722d5998801b77070ec39c7112ee84575",
     "iqfanda-agent/docs/F114_R110_DEYE_IDENTITY_0190.md": "38bc23c2339783453bb3561eed9bf997270761704cf10fa3767522590c9351e9",
     "iqfanda-agent/docs/F114_R117_DEYE_NATIVE_PV_TOTAL_0192.md": "288bbb8a95ce0e6cc5fa10b92e9f06c1177ade4f84154aaf32fc99b3c2232f9f",
@@ -820,7 +827,7 @@
     "iqfanda-agent/docs/F181_CUMULATIVE_0188_CANDIDATE.md": "9bacb354f4dc17d9d9e2910909439a4296a1e6a3fc296c77fbd7c549e697c68d",
     "iqfanda-agent/docs/F187_SOLAREAST_00016_IDENTITY_INVENTORY_0191.md": "fe0c5757dbc2f8b03c0dea7054bdc7b651833f1107b8405d8b44e15c7bdafc65",
     "iqfanda-agent/docs/F58_FOXESS_ONLY_0_1_175_RELEASE.md": "0cebdcbb0432fbea4a5962b5848a86ed2530c8a41201bb66c57f239c84959c06",
-    "iqfanda-agent/rootfs/app/VERSION": "0fe09750351f6f549aaab15de7e382624fbe61731aa8ec81027b1d74a528e81f",
+    "iqfanda-agent/rootfs/app/VERSION": "5f917373ad5b62e16b051e7ef72cbd05b4115404f91346c5e805c39bcbba27e1",
     "iqfanda-agent/rootfs/app/battery_control_canary.py": "27d4538b8388bd8ca065c26f1cab4fc9e26d026e603a338c3f79a4b667f07a9d",
     "iqfanda-agent/rootfs/app/command_worker.py": "3aab42b6220c60bb508dc219cf72589192024b3c4a99bfed5fe90c2607747b2b",
     "iqfanda-agent/rootfs/app/communication/battery_control_safety.py": "c1637e26fb9b9a17e17c405b7e0e5f92c2d18dcb0165eaf4727793804c518284",
@@ -841,7 +848,7 @@
     "iqfanda-agent/rootfs/app/communication/inverter_profiles/goodwe_et_15_30kw.json": "35ce7a5b99f4ff092a209847e260e600e7abf955b3b568b2dbe56b6e318cad3f",
     "iqfanda-agent/rootfs/app/communication/inverter_profiles/solax_x3_hybrid_g4.json": "2e571117bbc0a1c455890388f618319b5417f3cf2bf548e1e51222179a811e38",
     "iqfanda-agent/rootfs/app/communication/json_utils.py": "5e622e084388923234c044aec1a6199d67a545306649430734c1d8453dc3f8ac",
-    "iqfanda-agent/rootfs/app/communication/midea_00019_power.py": "90dfd1e6e13e4f505904ef72e50462b3f0707c30ab5347ad525646edf68f72fc",
+    "iqfanda-agent/rootfs/app/communication/midea_00019_power.py": "a3153d4bbb610d78790516bd73613de82e64520860240d421afc82d1a9b5a51a",
     "iqfanda-agent/rootfs/app/communication/modbus_bus_lock.py": "a5b1e7366e816545e0e3eefbfb1c99c609f85271144d21727b54acbfff4da00c",
     "iqfanda-agent/rootfs/app/communication/solareast_00016_heartbeat.py": "d7d48594039835911ccf83df2c29a319b46468646ccbfa0f026e5f25cbbfc4f1",
     "iqfanda-agent/rootfs/app/communication/solareast_00016_live.py": "08a135730fc82e807629ff8d81fefc93004575a3643f1f8019a211955d6becbc",
@@ -863,7 +870,7 @@
     "iqfanda-agent/rootfs/app/f114_joint_release_r72.py": "ba12a1f55cfcc7a393ac7c8308dd1a55b25ed0c35990c293d6ffb7a4fe5e233a",
     "iqfanda-agent/rootfs/app/f114_joint_timing_r94.py": "dad426e250990a4687633bd4294f26a131185a63d840157d60f75eb907da1b39",
     "iqfanda-agent/rootfs/app/f114_power_recovery_r197.py": "b6f9764786467fc52194df4e79848350692fff028ca75ed8bf57070010feca9c",
-    "iqfanda-agent/rootfs/app/f114_startup_r198.py": "1f916993bcfc2f19672475410ee95d37d78c830f67c0d6e4b7b3f61d8f282cf8",
+    "iqfanda-agent/rootfs/app/f114_startup_r198.py": "51f353d4713fb207c15df582221c004e16be6e0fd9fc1a1ae7277a80032fb24b",
     "iqfanda-agent/rootfs/app/f114_tuv_decision_r69.py": "07e39e7b5202cd8dc1fb89141ba296b1d1b0fad3424deaa8633608bd17c2eb91",
     "iqfanda-agent/rootfs/app/f114_tuv_local_r70.py": "85f2ffae104f03eaddf9328ad10d89910e0b99fecdb3b130dae629c0f2160ee4",
     "iqfanda-agent/rootfs/app/f114_tuv_priority_r70.py": "69e39f0d5f697e426eea4ca1b02a98ce9b5e06d53de401a919f752d52ef19cbd",
@@ -907,7 +914,7 @@
     "iqfanda-agent/tests/test_f114_r117_pv_lifetime_0192.py": "f0aaf992ce105274ecc0b869e7fe42d29d9f81fd84924008952423c6244bb785",
     "iqfanda-agent/tests/test_f114_r197_cumulative.py": "78c746c39a38dc60215e9d5b13f9c5a95dc7c2281fbc80860c0b738da8644a45",
     "iqfanda-agent/tests/test_f114_r198_cumulative.py": "ad81e9012fba8a5d6a7b2e9250e88a466bc59341d220323f9b67e901fa4d66af",
-    "iqfanda-agent/tests/test_f114_startup_r198.py": "3a0f8d6e51ac7dd305702af95f3dc21abd869183bebdb599036d1bb47ea6b7af",
+    "iqfanda-agent/tests/test_f114_startup_r198.py": "814a9cd631e20630c1728e44a0ccef9941452213617b246d3b705c975ba9f5b7",
     "iqfanda-agent/tests/test_f114_tuv_priority_r70.py": "5775b6d5d9beaac3aca7b8dd1619974f68f200780f6f3aab372fb052622e22c3",
     "iqfanda-agent/tests/test_f114_tuv_r69.py": "ca2ca9580dab8a73a95ad7f7830687101ff469521652749f112fd573c7e60256",
     "iqfanda-agent/tests/test_f169_agent.py": "d4c7836ff02d8ec188ea6920e89ab3ddb8639a6c71ddcd2aa824358d64457b56",
@@ -1009,7 +1016,7 @@
       "unavailable_reason": null
     }
   },
-  "runtime_fingerprint": "f8e5437802c85453b42a0474ade83585d572fdb184555541d769c551513ffac7",
+  "runtime_fingerprint": "be498040995eb2b407ada10a0a71ef5c5f3f371869c52f730f2d1d68470981a4",
   "schema_version": 1,
-  "source_fingerprint": "9b60437655cb02c57c69e2c5ebbe47e7ec26dbf60a39bb91730595d0b877fd8a"
+  "source_fingerprint": "9bf2f57b17a3a87356b505aed46281bb5e6a9eb6a4161a7cde0ba55b0bada13e"
 }

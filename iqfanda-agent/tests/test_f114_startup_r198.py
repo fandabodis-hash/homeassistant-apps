@@ -125,6 +125,16 @@ class Plans(unittest.TestCase):
         out=m.plan('top',top(),O,{m.PUMP:False},NOW,START,True)
         self.assertEqual(out['status'],'recovered_pending_cycle');self.assertFalse(out['physical_control_active'])
         self.assertFalse(out['relay_on']);self.assertFalse(out['locked'])
+    def test_null_relay_on_autoheal(self):
+        j=top();j.update(relay_on=None,status='hold',physical_control_active=False,
+                         reason='zigbee_device_not_available',readback_verified=False)
+        out=m.plan('top',j,O,{m.PUMP:False},NOW,START,False)
+        self.assertIs(out['relay_on'],False);self.assertEqual(out['status'],'armed_checking')
+        self.assertEqual(out['reason'],'r198_null_relay_on_autoheal');self.assertFalse(out['locked'])
+        self.assertTrue(m.original_top_claim(out,O))
+    def test_null_relay_on_locked_not_healed(self):
+        j=top();j.update(relay_on=None,status='hold',locked=True)
+        with self.assertRaises(m.Hold):m.plan('top',j,O,{m.PUMP:False},NOW,START,False)
     def test_top_off_unexpected_on(self):
         with self.assertRaises(m.Hold):m.plan('top',top(False),O,{m.PUMP:True},NOW,START,True)
     def test_same_boot_off_not_reset(self):

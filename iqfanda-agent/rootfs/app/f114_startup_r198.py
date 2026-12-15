@@ -15,7 +15,7 @@ from pathlib import Path
 
 import f114_power_recovery_r197 as prior
 
-VERSION = '0.1.198'
+VERSION = '0.1.242'
 IDENTITY = prior.IDENTITY
 PUMP = prior.PUMP
 PAIR = prior.PAIR
@@ -210,6 +210,18 @@ def plan(scope, journal, owner, actual, now, boot_start, previous_boot_proven):
     old_boot = previous_boot_proven and preboot_record(journal, boot_start)
     new = deepcopy(journal)
     if scope == 'top':
+        # Armed owner with relay_on=null never passes original_top_claim; Agent/HA
+        # restart cannot clear it. Heal once to a bool OFF + armed_checking so the
+        # original cycle may run. No relay write here.
+        if (new.get('identity') == IDENTITY
+                and new.get('commission_id') == owner['commission_id']
+                and new.get('phase') == 'armed' and new.get('owns_relay') is True
+                and new.get('locked') is False and new.get('relay_on') is None):
+            new.update(relay_on=False, status='armed_checking',
+                       physical_control_active=False, readback_verified=True,
+                       service_called=False, shadow_ready=False,
+                       reason='r198_null_relay_on_autoheal', updated_utc=now.isoformat())
+            return new
         require(original_top_claim(journal, owner), 'original_top_claim_invalid')
         healthy = prior.top_healthy(journal, owner)
         actual_on = actual[PUMP]
