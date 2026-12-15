@@ -1,4 +1,13 @@
-﻿# TNG IQ FANDA Agent – poznámky k vydání
+﻿## 0.1.242 – F175 disarm releases owned_identity_changed (00019)
+
+- **Jen exact 00019:** `phase=disarmed` se zpracuje *před* identity checkem
+  (`commission_id`/`pump_reg`/`room_reg`). Cloud disarm uvolní `owns_relay`
+  i když Cloud už má jiný `room_reg` než Agent prev (typicky po Uložit Kuchyň
+  při ownership).
+- Replay: `test_disarm_releases_owned_identity_when_room_reg_diverged`
+  (log 2026-12-15 status: kitchen vs hallway hold).
+- Staví se na **0.1.241**. **Nenasazovat bez schválení.** Jen git/PR.
+# TNG IQ FANDA Agent – poznámky k vydání
 
 ## 0.1.241 – F175 selected_sensor vs SEB room registry
 
@@ -309,3 +318,4 @@
 - Produkční Midea-only cloudové čtecí API (F134 R2) je nasazeno, ale nebude číst RTU bez dalšího výslovného jednorázového admin příkazu.
 
 **Pozor:** Uživatel plánuje ručně aktualizovat výhradně FANDU 00019. Ostatní zařízení na verzi 0.1.176 nepřepínat ani neaktualizovat. Po instalaci 00019 nejprve ověřit heartbeat a FTDI, potom jedno čtecí Modbus měření. 
+

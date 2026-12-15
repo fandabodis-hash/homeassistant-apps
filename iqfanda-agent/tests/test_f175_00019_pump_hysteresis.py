@@ -1,4 +1,4 @@
-"""F175 / Agent 0.1.241: selectable sensor, ±hyst/2, min dwell, sensor fail-safe (00019 only)."""
+"""F175 / Agent 0.1.242: selectable sensor, ±hyst/2, min dwell, sensor fail-safe (00019 only)."""
 import copy
 import tempfile
 import unittest
@@ -328,6 +328,38 @@ class F175Cycle(unittest.TestCase):
         s = self.arm()
         self.assertEqual(s["regulation"], "dual_kitchen_or_hallway_on_kitchen_off")
         self.assertTrue(s["desired_on"])
+
+    def test_disarm_releases_owned_identity_when_room_reg_diverged(self):
+        """Replay 2026-12-15 00019 status log: Cloud disarmed+kitchen vs Agent hallway prev.
+
+        Agent 0.1.241 checked identity before phase==disarmed → stuck owned_identity_changed.
+        0.1.242 must clear owns_relay and adopt Cloud room_reg on disarm.
+        """
+        # Arm with hallway ownership (prev room_reg = RREG).
+        self.c["regulation_sensor"] = "hallway"
+        self.c["room_reg"] = RREG
+        self.h.kitchen = 22.0
+        self.h.hallway = 10.0
+        s = self.arm()
+        self.assertTrue(s["owns_relay"])
+        self.assertEqual(s["room_reg"], RREG)
+        # Cloud flips to kitchen room_reg while still owning → hold on 0.1.241.
+        self.c["regulation_sensor"] = "kitchen"
+        self.c["room_reg"] = KREG
+        self.c["revision"] = int(self.c["revision"]) + 1
+        held = self.run_cycle()
+        self.assertEqual(held.get("reason"), "owned_identity_changed")
+        self.assertTrue(held.get("owns_relay"))
+        # Cloud admin disarm (same kitchen room_reg) — must release.
+        self.c["phase"] = "disarmed"
+        self.c["automation_enabled"] = False
+        released = self.run_cycle()
+        self.assertFalse(released["owns_relay"], released)
+        self.assertEqual(released["status"], "disarmed")
+        self.assertEqual(released["reason"], "explicit_disarm_no_write")
+        self.assertEqual(released["room_reg"], KREG)
+        self.assertEqual(released["phase"], "disarmed")
+        self.assertEqual(self.h.calls, [True])  # no further pump write on disarm
 
 
 if __name__ == "__main__":
