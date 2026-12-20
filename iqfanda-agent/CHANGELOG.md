@@ -1,5 +1,18 @@
 ﻿# TNG IQ FANDA Agent – poznámky k vydání
 
+## 0.1.245 – 00019 zóna 1 sleduje radiátorové čerpadlo
+
+- **Jen exact 00019** (UUID `648d4229-…`, site `980e5e5e-…`, SN `F800711-TNG-00019`).
+- Armed F171: čerpadlo ON → zóna 1 ON; čerpadlo OFF → zóna 1 OFF jen když
+  existující F169 OFF guards dovolí. Nikdy force OFF.
+- Pořadí: ON nejdřív zóna 1, pak čerpadlo. OFF nejdřív čerpadlo, pak zóna 1.
+- Zápis jen existující F169 FC06 holding 0 bit 1. Žádný setpoint, žádný
+  týdenní rozvrh, comfort/frost beze změny.
+- Zachovává **0.1.244** disarm/identity a **0.1.242** F114 R198 heal
+  (R198 `VERSION` = 0.1.245).
+- 0.1.243 zůstává rezervované otevřeným PR #113.
+  **Nenasazovat bez schválení.** Jen git/PR.
+
 ## 0.1.244 – F175 disarm releases owned_identity_changed (00019)
 
 - **Jen exact 00019:** Cloud `phase=disarmed` se zpracuje *před* identity

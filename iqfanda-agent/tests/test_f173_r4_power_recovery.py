@@ -4,8 +4,9 @@ import tempfile
 import unittest
 from datetime import timedelta
 from pathlib import Path
+from unittest.mock import patch
 import f171_midea_00019_thermostat as m
-from test_f171_midea_00019_thermostat import HA, IDENT, C, NOW, cloud
+from test_f171_midea_00019_thermostat import HA, IDENT, C, NOW, cloud, zone1_ok
 
 BOOT_A='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
 BOOT_B='bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
@@ -42,6 +43,7 @@ class TestPowerRecovery(unittest.TestCase):
         self.c=copy.deepcopy(C)
         self.boot=BOOT_A
         self.now=NOW
+        self._zone=patch.object(m,'follow_zone1',side_effect=zone1_ok);self._zone.start();self.addCleanup(self._zone.stop)
     def tearDown(self):
         self.tmp.cleanup()
     def poll(self,seconds=15):
