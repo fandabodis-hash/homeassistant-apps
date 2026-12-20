@@ -1,5 +1,17 @@
 ﻿# TNG IQ FANDA Agent – poznámky k vydání
 
+## 0.1.244 – F175 disarm releases owned_identity_changed (00019)
+
+- **Jen exact 00019:** Cloud `phase=disarmed` se zpracuje *před* identity
+  checkem (`commission_id` / `pump_reg` / `room_reg`). Disarm uvolní
+  `owns_relay` i když Agent drží jiný `room_reg` než Cloud (00019 hold
+  chodba vs kuchyň, inventura 2026-12-20).
+- Zachovává **0.1.242** F114 R198 null `relay_on` heal (R198 `VERSION`
+  posunut na 0.1.244, aby heal zůstal aktivní).
+- Replay: `test_disarm_releases_live_00019_owned_identity_hold`.
+- Staví se na **0.1.242**. 0.1.243 je rezervované otevřeným PR #113.
+  **Nenasazovat bez schválení.** Jen git/PR.
+
 ## 0.1.242 – F114 R198 null relay_on auto-heal
 
 - **Univerzální tip; heal pro každou Fandu s F114 modulem** (owner-relative,
