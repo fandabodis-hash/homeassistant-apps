@@ -432,6 +432,16 @@ def cycle(identity,cloud,ha,*,now=None,state_path=None,wait=time.sleep,boot_id=N
             selected_fields=('mode','comfort_c','frost_c')
             if c.get('regulation')=='selected_sensor':
                 selected_fields=('mode','comfort_c','frost_c','regulation_sensor','hysteresis_c','automation_enabled')
+            # Cloud disarm must release ownership even when commission_id / pump_reg /
+            # room_reg already diverged (owned_identity_changed). Identity hold applies
+            # only while Cloud is not disarmed. Replay 2026-12-20 00019: Cloud
+            # disarmed+kitchen vs Agent hallway prev must drop owns_relay with no write.
+            if c['phase']=='disarmed':
+                s.update({k:c[k] for k in ('commission_id','revision','phase','mode','comfort_c','frost_c','pump_reg','room_reg')})
+                if c.get('regulation')=='selected_sensor':
+                    s.update(regulation_sensor=c['regulation_sensor'],hysteresis_c=float(c['hysteresis_c']),automation_enabled=c['automation_enabled'])
+                for k in ('restart_recheck','latched_reason','last_verified_relay_on'):s.pop(k,None)
+                s.update(status='disarmed',owns_relay=False,locked=False,reason='explicit_disarm_no_write');return done()
             if prev.get('owns_relay'):
                 require(prev.get('commission_id')==c['commission_id'] and all(prev.get(k)==c[k] for k in ('pump_reg','room_reg')),'owned_identity_changed')
                 require(type(prev.get('revision')) is int and c['revision']>=prev['revision'],'config_revision_rollback')
@@ -440,9 +450,6 @@ def cycle(identity,cloud,ha,*,now=None,state_path=None,wait=time.sleep,boot_id=N
             s.update({k:c[k] for k in ('commission_id','revision','phase','mode','comfort_c','frost_c','pump_reg','room_reg')})
             if c.get('regulation')=='selected_sensor':
                 s.update(regulation_sensor=c['regulation_sensor'],hysteresis_c=float(c['hysteresis_c']),automation_enabled=c['automation_enabled'])
-            if c['phase']=='disarmed':
-                for k in ('restart_recheck','latched_reason','last_verified_relay_on'):s.pop(k,None)
-                s.update(status='disarmed',owns_relay=False,locked=False,reason='explicit_disarm_no_write');return done()
             require(not (prev.get('owns_relay') and prev.get('commission_id')!=c['commission_id']),'explicit_disarm_before_new_owner')
             # Dual residential sensors: optional admin mapping must not block OR kitchen|hallway regulation.
             mapped=room_from_cloud(cloud)
