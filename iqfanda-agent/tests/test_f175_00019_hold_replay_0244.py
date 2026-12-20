@@ -12,8 +12,10 @@ import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest.mock import patch
 
 import f171_midea_00019_thermostat as m
+from test_f171_midea_00019_thermostat import zone1_ok
 
 NOW = datetime(2026, 12, 20, 10, 26, 56, 764775, tzinfo=timezone.utc)
 IDENT = {"device_uuid": m.UUID, "site_id": m.SITE, "serial_number": m.SERIAL}
@@ -166,6 +168,9 @@ class Replay00019Hold(unittest.TestCase):
         self.path = Path(self.tmp.name) / "s.json"
         self.path.write_text(json.dumps(LOCAL), encoding="utf-8")
         self.ha = LiveHA()
+        self._zone = patch.object(m, "follow_zone1", side_effect=zone1_ok)
+        self._zone.start()
+        self.addCleanup(self._zone.stop)
 
     def tearDown(self):
         self.tmp.cleanup()

@@ -1,5 +1,6 @@
-"""F171 development candidate, exact Midea 00019. Local secondary pump only.
-No start on import. No default temperatures. No physical writes without shadow/arm.
+"""F171 development candidate, exact Midea 00019. Local secondary pump plus
+zone 1 follow via existing F169 FC06 holding 0 bit 1. No start on import.
+No default temperatures. No physical writes without shadow/arm.
 """
 from __future__ import annotations
 import functools
@@ -409,7 +410,46 @@ def guarded_ha_request(fn):
             return fn(path=path,method=method,payload=payload)
     return wrapped
 
-def cycle(identity,cloud,ha,*,now=None,state_path=None,wait=time.sleep,boot_id=None):
+def follow_zone1(identity, desired_on):
+    """Armed 00019 only: reuse F169 FC06 holding 0 bit 1 and its OFF guards."""
+    try:
+        from communication.midea_00019_power import follow_local_zone1, follow_ok
+        result = follow_local_zone1(identity, desired_on)
+        if isinstance(result, dict):
+            result = dict(result)
+            result['ok'] = follow_ok(result)
+            return result
+        return {'ok': False, 'phase': 'rejected', 'reason': 'invalid_follow_result', 'desired_on': desired_on}
+    except Exception as exc:
+        return {'ok': False, 'phase': 'rejected', 'reason': type(exc).__name__, 'desired_on': desired_on}
+
+
+def zone1_summary(result):
+    if not isinstance(result, dict):
+        return {'ok': False, 'phase': 'rejected', 'reason': 'invalid_follow_result'}
+    return {k: result.get(k) for k in ('ok', 'phase', 'reason', 'desired_on', 'before_word', 'after_word',
+                                      'writes_attempted', 'physical_transition', 'readback_verified')}
+
+
+def write_pump(ha, s, path, desired_on, wait, now):
+    s['service_called'] = True
+    s['locked'] = True
+    atomic(path, s)  # latch before uncertain I/O, even after abrupt restart
+    _LOCAL.pump_write = True
+    try:
+        ha.call_binary_power_output_service(entity_id=PUMP, desired_on=desired_on)
+    finally:
+        _LOCAL.pump_write = False
+    for _ in range(12):
+        s['relay_on'] = relay_state(ha)
+        if s['relay_on'] == desired_on:
+            break
+        wait(.5)
+    require(s['relay_on'] == desired_on, 'relay_readback_mismatch')
+    s['last_relay_change_utc'] = now.isoformat()
+
+
+def cycle(identity,cloud,ha,*,now=None,state_path=None,wait=time.sleep,boot_id=None,zone1_follow=None):
     if not matches(identity): return None
     now=now or datetime.now(timezone.utc);path=state_path or STATE_PATH
     with _LOCK:
@@ -423,7 +463,7 @@ def cycle(identity,cloud,ha,*,now=None,state_path=None,wait=time.sleep,boot_id=N
         if prev.get('locked') is True and isinstance(prev.get('latched_reason'),str):s['latched_reason']=prev['latched_reason']
         recheck=restart_recheck(prev,boot)
         if recheck is not None:s['restart_recheck']=recheck
-        for key in ('commission_id','pump_reg','room_reg','relay_on','revision','mode','comfort_c','frost_c','regulation_sensor','hysteresis_c','automation_enabled','last_relay_change_utc'):
+        for key in ('commission_id','pump_reg','room_reg','relay_on','revision','mode','comfort_c','frost_c','regulation_sensor','hysteresis_c','automation_enabled','last_relay_change_utc','zone1_follow'):
             if key in prev:s[key]=prev[key]
         def done():atomic(path,s);return s
         try:
@@ -527,17 +567,32 @@ def cycle(identity,cloud,ha,*,now=None,state_path=None,wait=time.sleep,boot_id=N
                 if dwell_reason:s['dwell_reason']=dwell_reason
                 else:s.pop('dwell_reason',None)
             s['owns_relay']=True; s['status']='armed_checking';atomic(path,s)
-            if s['desired_on']!=actual:
-                s['service_called']=True;s['locked']=True;atomic(path,s) # latch before uncertain I/O, even after abrupt restart
-                _LOCAL.pump_write=True
-                try:ha.call_binary_power_output_service(entity_id=PUMP,desired_on=s['desired_on'])
-                finally:_LOCAL.pump_write=False
-                for _ in range(12):
-                    s['relay_on']=relay_state(ha)
-                    if s['relay_on']==s['desired_on']:break
-                    wait(.5)
-                require(s['relay_on']==s['desired_on'],'relay_readback_mismatch')
-                s['last_relay_change_utc']=now.isoformat()
+            follower = follow_zone1 if zone1_follow is None else zone1_follow
+            # ON: zone 1 first, then pump. OFF: pump first, then zone 1.
+            # Never force zone 1 OFF; F169 guards may refuse and the next cycle retries.
+            if s['desired_on']:
+                zone = follower(identity, True)
+                s['zone1_follow'] = zone1_summary(zone)
+                if not (isinstance(zone, dict) and zone.get('ok') is True):
+                    s['relay_on'] = actual
+                    s.pop('restart_recheck', None)
+                    s['last_verified_relay_on'] = actual
+                    s.update(status='active', locked=False, physical_control_active=actual is True,
+                             readback_verified=True, reason='zone1_on_pending')
+                    return done()
+                if not actual:
+                    write_pump(ha, s, path, True, wait, now)
+            else:
+                if actual:
+                    write_pump(ha, s, path, False, wait, now)
+                zone = follower(identity, False)
+                s['zone1_follow'] = zone1_summary(zone)
+                if not (isinstance(zone, dict) and zone.get('ok') is True):
+                    s.pop('restart_recheck', None)
+                    s['last_verified_relay_on'] = s['relay_on']
+                    s.update(status='active', locked=False, physical_control_active=True,
+                             readback_verified=True, reason='zone1_off_pending')
+                    return done()
             s.pop('restart_recheck',None);s.pop('latched_reason',None)
             s['last_verified_relay_on']=s['relay_on']
             s.update(status='active',locked=False,physical_control_active=True,readback_verified=True,reason='thermostat_active');return done()
