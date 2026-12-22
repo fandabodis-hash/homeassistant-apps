@@ -12,7 +12,7 @@ reaches or exceeds the setpoint, close slowly and hold in
 does not chase the edges and does not close because the source cooled.
 At/above max_supply_c (48 °C) the cycle runs a safety CLOSE calibration to
 0 %, then opens again to find the requested temperature. Never wait on AKU
-temperature. Pump off still closes to 0 % and waits.
+temperature. Pump off starts the close to 0 % on that cycle.
 Installations differ only by MixingValveProfile. 00013 keeps its on-disk
 config unchanged.
 
@@ -111,10 +111,9 @@ LOCK_RECOVERY_ALARM_CS = (
     "Regulace zamčená — vyčerpány pokusy o automatickou kalibraci. "
     "Čerpadla a vytápění běží dál. Zkontrolujte Zigbee ventil / Speciální → Kalibrace."
 )
-# A one-cycle pump dropout (48 °C sample, or a Zigbee read that is not "on")
-# must not start the 150 s close-to-zero. That close is for a pump that
-# stays off. Until then the valve holds its position.
-PUMP_OFF_CLOSE_DELAY_S = 60.0
+# Confirmed pump off closes the valve to 0 %. A short off is not held open.
+# Unknown pump state still holds and does not start the close.
+PUMP_OFF_CLOSE_DELAY_S = 0.0
 # Readings at the 48 °C control stop are real water, so the valve can close
 # them. Only an absurd sensor value is a fault that freezes motion.
 SENSOR_FAULT_C = 70.0
@@ -1701,9 +1700,9 @@ class MixingValve:
     ):
         """None when the pump is on and regulation should continue.
 
-        Unknown relay state holds. Off for less than PUMP_OFF_CLOSE_DELAY_S
-        holds when the caller timed it. pump_off_for_s is None for a direct
-        cycle() that already knows the pump is off (existing safe-close).
+        Unknown relay state holds. A confirmed off starts the close to 0 %
+        on that cycle. pump_off_for_s stays on the signature for the loop,
+        but it no longer delays the close.
         """
         state = self._read_pump(read)
         if state == "on":
@@ -1715,16 +1714,7 @@ class MixingValve:
                 phase="pump_state_unknown",
                 target_meta=target_meta,
             )
-        if (
-            pump_off_for_s is not None
-            and float(pump_off_for_s) + 1e-9 < PUMP_OFF_CLOSE_DELAY_S
-        ):
-            return self._hold_pump_not_closed(
-                reason="pump_off_settling",
-                action="hold_pump_off_pending",
-                phase="pump_off_settling",
-                target_meta=target_meta,
-            )
+        _ = pump_off_for_s
         return self._handle_pump_off_unlocked(
             read=read,
             registry=registry,
@@ -1814,14 +1804,10 @@ class MixingValve:
         if not self._off_verified(read):
             self._force_both_off(read, switch)
         store = self.position_store()
-        # Pump off → hold for PUMP_OFF_CLOSE_DELAY_S, then close to 0 %.
-        # Never open or regulate while the circuit pump is off (Fanda:
-        # thermostat met → pump off → servo to 0 % and wait). A sticky /
-        # brief off (screenshot 26.9 °C under the band) is covered by the
-        # settle hold: R87 turns _5 back on within one cycle and regulation
-        # resumes from the held position. Opening with no flow was the
-        # remaining 0.1.230 confuse after a legitimate pump-off cooled the
-        # supply under the band.
+        # Pump off → close to 0 % and wait. Never open or regulate while
+        # the circuit pump is off. The close starts on the cycle that sees
+        # the pump off; 0 % is reached when that close stroke finishes.
+        # Unknown pump state holds and does not start the close.
         held = self._maybe_hold_for_pump(
             read=read,
             registry=registry,

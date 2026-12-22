@@ -782,28 +782,27 @@ class BandPlantReplay(unittest.TestCase):
         )
         self.assertFalse(held["floor_pump"])
         rig.pump = "off"
-        pending = m.cycle(
+        closed = m.cycle(
             identity={"device_uuid": m.UUID},
             read=rig.read, registry=rig.registry, devices=rig.devices,
             switch=rig.switch, wait=rig.sleep, pump_off_for_s=5.0,
         )
-        self.assertEqual(pending["action"], "hold_pump_off_pending")
+        self.assertEqual(closed["action"], "closing_pump_off_done")
         self.assertEqual(self._position(), 0.0)
-        slammed = m.cycle(
+        held = m.cycle(
             identity={"device_uuid": m.UUID},
             read=rig.read, registry=rig.registry, devices=rig.devices,
             switch=rig.switch, wait=rig.sleep, pump_off_for_s=60.0,
         )
-        self.assertEqual(slammed["action"], "closing_pump_off_done")
+        self.assertEqual(held["action"], "hold_pump_off_closed")
         self.assertEqual(self._position(), 0.0)
 
     def test_portal_26_9_target_40_holds_then_opens_when_pump_returns(self):
         """Screenshot: room 21.8/23, fire 41.7 on, AKU 30.7, supply 26.9, valve 40.
 
-        R87 still wants _5 on. A sticky off must not slam the 150 s close and
-        must not open with no flow either: hold through the settle window,
-        then open once the pump is back on. A sustained off (room satisfied)
-        still closes to 0 % even when the cooled supply sits under the band.
+        R87 still wants _5 on. If the pump is confirmed off, the valve closes
+        to 0 % on that cycle and does not open with no flow. Pump on then
+        opens again toward the setpoint.
         """
         import f47_local_pumps_00013 as pumps
         from test_f47_local_pumps_00013 import fire_cfg, house_cfg
@@ -843,28 +842,18 @@ class BandPlantReplay(unittest.TestCase):
         self._seed(60.0)
         rig.pump = "off"
         rig.reported_at = datetime.now(timezone.utc)
-        pending = m.cycle(
+        closed = m.cycle(
             identity={"device_uuid": m.UUID},
             read=rig.read, registry=rig.registry, devices=rig.devices,
             switch=rig.switch, wait=rig.sleep, pump_off_for_s=5.0,
         )
-        self.assertEqual(pending["action"], "hold_pump_off_pending")
-        self.assertEqual(self._position(), 60.0)
-        self.assertNotEqual(pending["action"], "closing_pump_off_done")
-        self.assertNotEqual(pending["action"], "open")
+        self.assertEqual(closed["action"], "closing_pump_off_done")
+        self.assertEqual(self._position(), 0.0)
+        self.assertNotEqual(closed["action"], "open")
         rig.pump = "on"
         opened = m.cycle(**rig.kwargs())
         self.assertEqual(opened["action"], "open")
-        self.assertGreater(self._position(), 60.0)
-        self._seed(60.0)
-        rig.pump = "off"
-        slam = m.cycle(
-            identity={"device_uuid": m.UUID},
-            read=rig.read, registry=rig.registry, devices=rig.devices,
-            switch=rig.switch, wait=rig.sleep, pump_off_for_s=60.0,
-        )
-        self.assertEqual(slam["action"], "closing_pump_off_done")
-        self.assertEqual(self._position(), 0.0)
+        self.assertGreater(self._position(), 0.0)
 
     def test_room_satisfied_cold_supply_still_closes_to_zero(self):
         """After the room hits target, _5 stays off and supply cools under band.
@@ -877,17 +866,10 @@ class BandPlantReplay(unittest.TestCase):
         self._seed(55.0)
         rig.pump = "off"
         rig.reported_at = datetime.now(timezone.utc)
-        pending = m.cycle(
-            identity={"device_uuid": m.UUID},
-            read=rig.read, registry=rig.registry, devices=rig.devices,
-            switch=rig.switch, wait=rig.sleep, pump_off_for_s=12.0,
-        )
-        self.assertEqual(pending["action"], "hold_pump_off_pending")
-        self.assertEqual(self._position(), 55.0)
         closed = m.cycle(
             identity={"device_uuid": m.UUID},
             read=rig.read, registry=rig.registry, devices=rig.devices,
-            switch=rig.switch, wait=rig.sleep, pump_off_for_s=60.0,
+            switch=rig.switch, wait=rig.sleep, pump_off_for_s=0.0,
         )
         self.assertEqual(closed["action"], "closing_pump_off_done")
         self.assertEqual(self._position(), 0.0)

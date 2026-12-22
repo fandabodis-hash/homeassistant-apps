@@ -8,11 +8,11 @@ Keeps **0.1.245** 00019 zone 1 follow and **0.1.242** F114 R198 null `relay_on` 
 
 ## Behavior
 
-1. Circuit pump off → valve ends at 0 %. The existing 60 s pump-off settle before the close is kept.
+1. Circuit pump off → the close to 0 % starts on that cycle. The actuator still needs the close stroke before the stored position is 0 %. An unknown pump state holds and does not start the close.
 2. Pump on → open gradually with the valve pulse/pause settings until the supply after the valve reaches the set three-way temperature.
 3. After the setpoint is reached, close slowly and hold 0 to 2 °C below that setpoint by mixing with the return.
 4. If 100 % open still does not reach the setpoint, hold 100 % until the supply reaches or exceeds it. Then close and hold the same tolerance.
-5. Supply `>= 48 °C` → safety calibration to 0 %, then open again toward the requested temperature.
+5. Supply `>= 48 °C` → safety calibration to 0 %, then open again toward the requested temperature. The existing stop already treats 48 °C as the limit. A configured target above 45 °C is refused. For a legal target up to 45 °C, the 45 °C ceiling does not block reaching that setpoint.
 
 The previous law held position anywhere inside `[target−2, target]` even before the setpoint was reached. That hold is now allowed only after the setpoint has been reached for the current target. Falling below `target−2`, or a new setpoint, opens again until the setpoint is reached.
 

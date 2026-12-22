@@ -133,7 +133,7 @@ class ReachTargetPlantReplay(unittest.TestCase):
         closed = m.cycle(
             identity={"device_uuid": m.UUID},
             read=rig.read, registry=rig.registry, devices=rig.devices,
-            switch=rig.switch, wait=rig.sleep, pump_off_for_s=60.0,
+            switch=rig.switch, wait=rig.sleep, pump_off_for_s=0.0,
         )
         self.assertEqual(closed["action"], "closing_pump_off_done")
         self.assertEqual(self._position(), 0.0)

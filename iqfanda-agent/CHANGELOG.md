@@ -5,7 +5,8 @@
 - Univerzální zákon `three_point_mixing_valve` pro každou instalaci s tímto
   ventilem (00013 i config-driven instance). 00019 bez instance ventilu
   zůstává idle; Midea chování 00019 se nemění.
-- Čerpadlo okruhu vypnuté: ventil na 0 % (stávající doběh 60 s zůstává).
+- Čerpadlo okruhu vypnuté: zavírání na 0 % začne hned v tom cyklu. Poloha
+  0 % je až po doběhu CLOSE. Neznámý stav čerpadla ventil nedotkne.
 - Čerpadlo zapnuté: ventil postupně otevírá podle pulsu/pauzy, dokud přívod
   za ventilem nedosáhne nastavené teploty. Uvnitř `[cíl−2, cíl]` už nedrží
   polohu dřív, než byl setpoint dosažen.
@@ -13,7 +14,10 @@
   nedosáhne nebo nepřekročí setpoint. Potom pomalu přivírat a držet
   0 až 2 °C pod setpointem mícháním se zpátečkou.
 - Přívod `>= 48 °C`: bezpečnostní kalibrace na 0 %, potom znovu otevírat.
-  Strop 45 °C, tepelný heal bez pohybu motoru a ostatní schopnosti zůstávají.
+  Stávající stop už bere 48 °C jako mez; měnit na ostře nad 48 by tu mez
+  oslabilo. Cíl nad 45 °C Agent odmítne (`target_max_c` 45). Při legálním
+  cíli do 45 °C strop 45 °C dosažení setpointu neblokuje.
+  Tepelný heal bez pohybu motoru a ostatní schopnosti zůstávají.
 - Zachovává **0.1.245** zónu 1 na 00019 a **0.1.242** F114 R198 heal
   (R198 `VERSION` = 0.1.246). 0.1.243 zůstává rezervované PR #113.
   **Nenasazovat bez schválení.** Jen git/PR.
