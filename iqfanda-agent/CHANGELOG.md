@@ -7,6 +7,8 @@
   `original_top_claim` tak nezůstane zaseknutý v `relay_on=null` smyčce.
 - Staví se na **0.1.248**. Původně rezervované jako 0.1.243 (PR #113);
   main mezitím posunulo tip, proto tento successor. OTA jen po Fando ano (00015).
+- Battery release history po restacku navazuje na main 0.1.248; neschválené
+  záznamy 0.1.243 z větve se do main historie nevracejí.
 - Zachovává 0.1.248 a předchozí schopnosti. **Nenasazovat bez schválení.** Jen git/PR.
 
 ## 0.1.248 – watty smartmetru SolaX z Feedin_Power
