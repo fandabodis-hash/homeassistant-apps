@@ -1,0 +1,906 @@
+{
+  "ok": true,
+  "mode": "read-only",
+  "mutate": false,
+  "unit": "F800711-TNG-00014",
+  "unit_command": false,
+  "now_utc": "2026-12-22T17:12:56.463749+00:00",
+  "now_prague": "2026-12-22T18:12:56.463749+01:00",
+  "identity": {
+    "serial": "F800711-TNG-00014",
+    "device_uuid": "90a91fdf-1ecd-46cb-b460-cc641a7bc074",
+    "device_id": "b503701c-0f44-4b7c-aa69-ed2515355855",
+    "site_id": "cd081a61-c559-4ee8-a267-8daccb7ce40e",
+    "software_version": "0.1.169",
+    "last_seen_at": "2026-12-22T17:12:01.682513+00:00",
+    "last_seen_age_s": 54.8,
+    "uuid_ok": true,
+    "site_ok": true,
+    "id_ok": true
+  },
+  "photovoltaic": {
+    "module_id": "d3a16aa0-6ae1-43bd-8777-9aecc09a2540",
+    "manufacturer": "solax",
+    "model": "X3-Hybrid G4",
+    "status": "configuration"
+  },
+  "map_note": {
+    "published_smartmeter_profile_address": 96,
+    "official_meter_active_power_address": 70,
+    "official_reactive_sum_address": 96,
+    "official_meter_phase_addresses": [
+      130,
+      132,
+      134
+    ],
+    "word_order": "little"
+  },
+  "entities": {
+    "spotreba.vykon_l2": {
+      "value": 0,
+      "unit": "W",
+      "quality": "good",
+      "source": "inverter_profile",
+      "source_address": null,
+      "module_key": "photovoltaic",
+      "captured_at": "2026-12-22T17:12:44.637000+00:00",
+      "updated_at": "2026-12-22T17:12:44.838108+00:00",
+      "age_s": 11.8,
+      "attributes": {
+        "derived_from": [
+          "stridac.vykon_l2",
+          "spotreba.sitova_slozka_l2"
+        ],
+        "device_class": "power",
+        "sign_convention": "positive_consumption",
+        "verification_status": "energy_balance_verified_00010"
+      }
+    },
+    "smartmeter.odber_dnes": {
+      "value": 42.74,
+      "unit": "kWh",
+      "quality": "good",
+      "source": "inverter_profile",
+      "source_address": 154,
+      "module_key": "photovoltaic",
+      "captured_at": "2026-12-22T17:12:44.637000+00:00",
+      "updated_at": "2026-12-22T17:12:44.838108+00:00",
+      "age_s": 11.8,
+      "attributes": {
+        "device_class": "energy",
+        "state_class": "total_increasing",
+        "verification_status": "display_verified_00010"
+      }
+    },
+    "spotreba.vykon_l1": {
+      "value": 0,
+      "unit": "W",
+      "quality": "good",
+      "source": "inverter_profile",
+      "source_address": null,
+      "module_key": "photovoltaic",
+      "captured_at": "2026-12-22T17:12:44.637000+00:00",
+      "updated_at": "2026-12-22T17:12:44.838108+00:00",
+      "age_s": 11.8,
+      "attributes": {
+        "derived_from": [
+          "stridac.vykon_l1",
+          "spotreba.sitova_slozka_l1"
+        ],
+        "device_class": "power",
+        "sign_convention": "positive_consumption",
+        "verification_status": "energy_balance_verified_00010"
+      }
+    },
+    "smartmeter.vykon_celkem": {
+      "value": 0,
+      "unit": "W",
+      "quality": "good",
+      "source": "inverter_profile",
+      "source_address": 96,
+      "module_key": "photovoltaic",
+      "captured_at": "2026-12-22T17:12:44.637000+00:00",
+      "updated_at": "2026-12-22T17:12:44.838108+00:00",
+      "age_s": 11.8,
+      "attributes": {
+        "device_class": "power",
+        "sign_convention": "negative_import_positive_export",
+        "verification_status": "energy_balance_verified_00010"
+      }
+    },
+    "spotreba.vykon_l3": {
+      "value": 0,
+      "unit": "W",
+      "quality": "good",
+      "source": "inverter_profile",
+      "source_address": null,
+      "module_key": "photovoltaic",
+      "captured_at": "2026-12-22T17:12:44.637000+00:00",
+      "updated_at": "2026-12-22T17:12:44.838108+00:00",
+      "age_s": 11.8,
+      "attributes": {
+        "derived_from": [
+          "stridac.vykon_l3",
+          "spotreba.sitova_slozka_l3"
+        ],
+        "device_class": "power",
+        "sign_convention": "positive_consumption",
+        "verification_status": "energy_balance_verified_00010"
+      }
+    },
+    "vyroba.vykon_celkem": {
+      "value": 0,
+      "unit": "W",
+      "quality": "good",
+      "source": "inverter_profile",
+      "source_address": 50,
+      "module_key": "photovoltaic",
+      "captured_at": "2026-12-22T17:12:44.637000+00:00",
+      "updated_at": "2026-12-22T17:12:44.838108+00:00",
+      "age_s": 11.8,
+      "attributes": {
+        "device_class": "power",
+        "verification_status": "field_correlated_00010"
+      }
+    },
+    "stridac.vykon_l1": {
+      "value": 0,
+      "unit": "W",
+      "quality": "good",
+      "source": "inverter_profile",
+      "source_address": 108,
+      "module_key": "photovoltaic",
+      "captured_at": "2026-12-22T17:12:44.637000+00:00",
+      "updated_at": "2026-12-22T17:12:44.838108+00:00",
+      "age_s": 11.8,
+      "attributes": {
+        "device_class": "power",
+        "verification_status": "energy_balance_verified_00010"
+      }
+    },
+    "baterie.soc": {
+      "value": 10,
+      "unit": "%",
+      "quality": "good",
+      "source": "inverter_profile",
+      "source_address": 28,
+      "module_key": "photovoltaic",
+      "captured_at": "2026-12-22T17:12:44.637000+00:00",
+      "updated_at": "2026-12-22T17:12:44.838108+00:00",
+      "age_s": 11.8,
+      "attributes": {
+        "device_class": "battery",
+        "verification_status": "display_verified_00010_primary"
+      }
+    },
+    "smartmeter.odber_celkem": {
+      "value": 3491.89,
+      "unit": "kWh",
+      "quality": "good",
+      "source": "inverter_profile",
+      "source_address": 74,
+      "module_key": "photovoltaic",
+      "captured_at": "2026-12-22T17:12:44.637000+00:00",
+      "updated_at": "2026-12-22T17:12:44.838108+00:00",
+      "age_s": 11.8,
+      "attributes": {
+        "device_class": "energy",
+        "state_class": "total_increasing",
+        "verification_status": "display_verified_00010"
+      }
+    },
+    "stridac.vykon_l3": {
+      "value": 0,
+      "unit": "W",
+      "quality": "good",
+      "source": "inverter_profile",
+      "source_address": 116,
+      "module_key": "photovoltaic",
+      "captured_at": "2026-12-22T17:12:44.637000+00:00",
+      "updated_at": "2026-12-22T17:12:44.838108+00:00",
+      "age_s": 11.8,
+      "attributes": {
+        "device_class": "power",
+        "verification_status": "energy_balance_verified_00010"
+      }
+    },
+    "baterie.vykon": {
+      "value": 0,
+      "unit": "W",
+      "quality": "good",
+      "source": "inverter_profile",
+      "source_address": 22,
+      "module_key": "photovoltaic",
+      "captured_at": "2026-12-22T17:12:44.637000+00:00",
+      "updated_at": "2026-12-22T17:12:44.838108+00:00",
+      "age_s": 11.8,
+      "attributes": {
+        "device_class": "power",
+        "sign_convention": "negative_charging_positive_discharging",
+        "verification_status": "energy_balance_verified_00010"
+      }
+    },
+    "smartmeter.vykon_l2": {
+      "value": 0,
+      "unit": "W",
+      "quality": "good",
+      "source": "inverter_profile",
+      "source_address": 101,
+      "module_key": "photovoltaic",
+      "captured_at": "2026-12-22T17:12:44.637000+00:00",
+      "updated_at": "2026-12-22T17:12:44.838108+00:00",
+      "age_s": 11.8,
+      "attributes": {
+        "device_class": "power",
+        "sign_convention": "negative_import_positive_export",
+        "verification_status": "energy_balance_verified_00010"
+      }
+    },
+    "pv2.vykon": {
+      "value": 0,
+      "unit": "W",
+      "quality": "good",
+      "source": "inverter_profile",
+      "source_address": 11,
+      "module_key": "photovoltaic",
+      "captured_at": "2026-12-22T17:12:44.637000+00:00",
+      "updated_at": "2026-12-22T17:12:44.838108+00:00",
+      "age_s": 11.8,
+      "attributes": {
+        "device_class": "power",
+        "verification_status": "field_correlated_00010"
+      }
+    },
+    "stridac.vykon_celkem": {
+      "value": 0,
+      "unit": "W",
+      "quality": "good",
+      "source": "inverter_profile",
+      "source_address": 2,
+      "module_key": "photovoltaic",
+      "captured_at": "2026-12-22T17:12:44.637000+00:00",
+      "updated_at": "2026-12-22T17:12:44.838108+00:00",
+      "age_s": 11.8,
+      "attributes": {
+        "device_class": "power",
+        "verification_status": "energy_balance_verified_00010"
+      }
+    },
+    "pv1.vykon": {
+      "value": 0,
+      "unit": "W",
+      "quality": "good",
+      "source": "inverter_profile",
+      "source_address": 10,
+      "module_key": "photovoltaic",
+      "captured_at": "2026-12-22T17:12:44.637000+00:00",
+      "updated_at": "2026-12-22T17:12:44.838108+00:00",
+      "age_s": 11.8,
+      "attributes": {
+        "device_class": "power",
+        "verification_status": "display_verified_00010"
+      }
+    },
+    "spotreba.vykon_celkem": {
+      "value": 0,
+      "unit": "W",
+      "quality": "good",
+      "source": "inverter_profile",
+      "source_address": null,
+      "module_key": "photovoltaic",
+      "captured_at": "2026-12-22T17:12:44.637000+00:00",
+      "updated_at": "2026-12-22T17:12:44.838108+00:00",
+      "age_s": 11.8,
+      "attributes": {
+        "derived_from": [
+          "spotreba.vykon_l1",
+          "spotreba.vykon_l2",
+          "spotreba.vykon_l3"
+        ],
+        "device_class": "power",
+        "sign_convention": "positive_consumption",
+        "verification_status": "energy_balance_verified_00010"
+      }
+    },
+    "smartmeter.vykon_l1": {
+      "value": 0,
+      "unit": "W",
+      "quality": "good",
+      "source": "inverter_profile",
+      "source_address": 100,
+      "module_key": "photovoltaic",
+      "captured_at": "2026-12-22T17:12:44.637000+00:00",
+      "updated_at": "2026-12-22T17:12:44.838108+00:00",
+      "age_s": 11.8,
+      "attributes": {
+        "device_class": "power",
+        "sign_convention": "negative_import_positive_export",
+        "verification_status": "energy_balance_verified_00010"
+      }
+    },
+    "stridac.vykon_l2": {
+      "value": 0,
+      "unit": "W",
+      "quality": "good",
+      "source": "inverter_profile",
+      "source_address": 112,
+      "module_key": "photovoltaic",
+      "captured_at": "2026-12-22T17:12:44.637000+00:00",
+      "updated_at": "2026-12-22T17:12:44.838108+00:00",
+      "age_s": 11.8,
+      "attributes": {
+        "device_class": "power",
+        "verification_status": "energy_balance_verified_00010"
+      }
+    },
+    "smartmeter.dodavka_celkem": {
+      "value": 7.4,
+      "unit": "kWh",
+      "quality": "good",
+      "source": "inverter_profile",
+      "source_address": 72,
+      "module_key": "photovoltaic",
+      "captured_at": "2026-12-22T17:12:44.637000+00:00",
+      "updated_at": "2026-12-22T17:12:44.838108+00:00",
+      "age_s": 11.8,
+      "attributes": {
+        "device_class": "energy",
+        "state_class": "total_increasing",
+        "verification_status": "display_verified_00010"
+      }
+    },
+    "smartmeter.vykon_l3": {
+      "value": 0,
+      "unit": "W",
+      "quality": "good",
+      "source": "inverter_profile",
+      "source_address": 102,
+      "module_key": "photovoltaic",
+      "captured_at": "2026-12-22T17:12:44.637000+00:00",
+      "updated_at": "2026-12-22T17:12:44.838108+00:00",
+      "age_s": 11.8,
+      "attributes": {
+        "device_class": "power",
+        "sign_convention": "negative_import_positive_export",
+        "verification_status": "energy_balance_verified_00010"
+      }
+    },
+    "smartmeter.dodavka_dnes": {
+      "value": 0.0,
+      "unit": "kWh",
+      "quality": "good",
+      "source": "inverter_profile",
+      "source_address": 152,
+      "module_key": "photovoltaic",
+      "captured_at": "2026-12-22T17:12:44.637000+00:00",
+      "updated_at": "2026-12-22T17:12:44.838108+00:00",
+      "age_s": 11.8,
+      "attributes": {
+        "device_class": "energy",
+        "state_class": "total_increasing",
+        "verification_status": "display_verified_00010"
+      }
+    }
+  },
+  "card": {
+    "grid_live_key": "smartmeter.vykon_celkem",
+    "published_w": 0.0,
+    "published_l1_w": 0.0,
+    "published_l2_w": 0.0,
+    "published_l3_w": 0.0,
+    "source_address": 96,
+    "import_total_kwh": 3491.89,
+    "export_total_kwh": 7.4,
+    "import_today_kwh": 42.74,
+    "export_today_kwh": 0.0,
+    "inverter_w": 0.0,
+    "pv1_w": 0.0,
+    "pv2_w": 0.0,
+    "pv_sum_w": 0,
+    "battery_w": 0.0,
+    "battery_soc": 10.0,
+    "house_load_w": 0.0,
+    "meter_active_w": null,
+    "reactive_int16_w": null,
+    "published_equals_meter": null,
+    "published_equals_reactive_int16": null,
+    "published_equals_inverter": true
+  },
+  "register_context": {
+    "maps_found": 0,
+    "best_path": null,
+    "best_registers": null,
+    "meter_active": {
+      "available": false,
+      "reason": "no_stored_register_map"
+    },
+    "inverter_reactive": {
+      "available": false,
+      "reason": "no_stored_register_map"
+    },
+    "command_hits": []
+  },
+  "recent_samples_30min": [
+    {
+      "captured_at": "2026-12-22T17:01:35.084000+00:00",
+      "entity_key": "baterie.vykon",
+      "value": 0,
+      "unit": "W"
+    },
+    {
+      "captured_at": "2026-12-22T17:01:35.084000+00:00",
+      "entity_key": "smartmeter.dodavka_dnes",
+      "value": 0.0,
+      "unit": "kWh"
+    },
+    {
+      "captured_at": "2026-12-22T17:01:35.084000+00:00",
+      "entity_key": "smartmeter.odber_dnes",
+      "value": 41.7,
+      "unit": "kWh"
+    },
+    {
+      "captured_at": "2026-12-22T17:02:35.864000+00:00",
+      "entity_key": "pv1.vykon",
+      "value": 0,
+      "unit": "W"
+    },
+    {
+      "captured_at": "2026-12-22T17:02:35.864000+00:00",
+      "entity_key": "pv2.vykon",
+      "value": 0,
+      "unit": "W"
+    },
+    {
+      "captured_at": "2026-12-22T17:02:35.864000+00:00",
+      "entity_key": "stridac.vykon_celkem",
+      "value": 0,
+      "unit": "W"
+    },
+    {
+      "captured_at": "2026-12-22T17:02:35.864000+00:00",
+      "entity_key": "smartmeter.vykon_celkem",
+      "value": 0,
+      "unit": "W"
+    },
+    {
+      "captured_at": "2026-12-22T17:02:35.864000+00:00",
+      "entity_key": "baterie.vykon",
+      "value": 0,
+      "unit": "W"
+    },
+    {
+      "captured_at": "2026-12-22T17:02:35.864000+00:00",
+      "entity_key": "smartmeter.dodavka_dnes",
+      "value": 0.0,
+      "unit": "kWh"
+    },
+    {
+      "captured_at": "2026-12-22T17:02:35.864000+00:00",
+      "entity_key": "smartmeter.odber_dnes",
+      "value": 41.8,
+      "unit": "kWh"
+    },
+    {
+      "captured_at": "2026-12-22T17:03:36.630000+00:00",
+      "entity_key": "pv1.vykon",
+      "value": 0,
+      "unit": "W"
+    },
+    {
+      "captured_at": "2026-12-22T17:03:36.630000+00:00",
+      "entity_key": "pv2.vykon",
+      "value": 0,
+      "unit": "W"
+    },
+    {
+      "captured_at": "2026-12-22T17:03:36.630000+00:00",
+      "entity_key": "stridac.vykon_celkem",
+      "value": 0,
+      "unit": "W"
+    },
+    {
+      "captured_at": "2026-12-22T17:03:36.630000+00:00",
+      "entity_key": "smartmeter.vykon_celkem",
+      "value": 0,
+      "unit": "W"
+    },
+    {
+      "captured_at": "2026-12-22T17:03:36.630000+00:00",
+      "entity_key": "baterie.vykon",
+      "value": 0,
+      "unit": "W"
+    },
+    {
+      "captured_at": "2026-12-22T17:03:36.630000+00:00",
+      "entity_key": "smartmeter.dodavka_dnes",
+      "value": 0.0,
+      "unit": "kWh"
+    },
+    {
+      "captured_at": "2026-12-22T17:03:36.630000+00:00",
+      "entity_key": "smartmeter.odber_dnes",
+      "value": 41.89,
+      "unit": "kWh"
+    },
+    {
+      "captured_at": "2026-12-22T17:04:37.412000+00:00",
+      "entity_key": "pv1.vykon",
+      "value": 0,
+      "unit": "W"
+    },
+    {
+      "captured_at": "2026-12-22T17:04:37.412000+00:00",
+      "entity_key": "pv2.vykon",
+      "value": 0,
+      "unit": "W"
+    },
+    {
+      "captured_at": "2026-12-22T17:04:37.412000+00:00",
+      "entity_key": "stridac.vykon_celkem",
+      "value": 0,
+      "unit": "W"
+    },
+    {
+      "captured_at": "2026-12-22T17:04:37.412000+00:00",
+      "entity_key": "smartmeter.vykon_celkem",
+      "value": 0,
+      "unit": "W"
+    },
+    {
+      "captured_at": "2026-12-22T17:04:37.412000+00:00",
+      "entity_key": "baterie.vykon",
+      "value": 0,
+      "unit": "W"
+    },
+    {
+      "captured_at": "2026-12-22T17:04:37.412000+00:00",
+      "entity_key": "smartmeter.dodavka_dnes",
+      "value": 0.0,
+      "unit": "kWh"
+    },
+    {
+      "captured_at": "2026-12-22T17:04:37.412000+00:00",
+      "entity_key": "smartmeter.odber_dnes",
+      "value": 41.99,
+      "unit": "kWh"
+    },
+    {
+      "captured_at": "2026-12-22T17:05:38.206000+00:00",
+      "entity_key": "pv1.vykon",
+      "value": 0,
+      "unit": "W"
+    },
+    {
+      "captured_at": "2026-12-22T17:05:38.206000+00:00",
+      "entity_key": "pv2.vykon",
+      "value": 0,
+      "unit": "W"
+    },
+    {
+      "captured_at": "2026-12-22T17:05:38.206000+00:00",
+      "entity_key": "stridac.vykon_celkem",
+      "value": 0,
+      "unit": "W"
+    },
+    {
+      "captured_at": "2026-12-22T17:05:38.206000+00:00",
+      "entity_key": "smartmeter.vykon_celkem",
+      "value": 0,
+      "unit": "W"
+    },
+    {
+      "captured_at": "2026-12-22T17:05:38.206000+00:00",
+      "entity_key": "baterie.vykon",
+      "value": 0,
+      "unit": "W"
+    },
+    {
+      "captured_at": "2026-12-22T17:05:38.206000+00:00",
+      "entity_key": "smartmeter.dodavka_dnes",
+      "value": 0.0,
+      "unit": "kWh"
+    },
+    {
+      "captured_at": "2026-12-22T17:05:38.206000+00:00",
+      "entity_key": "smartmeter.odber_dnes",
+      "value": 42.08,
+      "unit": "kWh"
+    },
+    {
+      "captured_at": "2026-12-22T17:06:39.323000+00:00",
+      "entity_key": "pv1.vykon",
+      "value": 0,
+      "unit": "W"
+    },
+    {
+      "captured_at": "2026-12-22T17:06:39.323000+00:00",
+      "entity_key": "pv2.vykon",
+      "value": 0,
+      "unit": "W"
+    },
+    {
+      "captured_at": "2026-12-22T17:06:39.323000+00:00",
+      "entity_key": "stridac.vykon_celkem",
+      "value": 0,
+      "unit": "W"
+    },
+    {
+      "captured_at": "2026-12-22T17:06:39.323000+00:00",
+      "entity_key": "smartmeter.vykon_celkem",
+      "value": 0,
+      "unit": "W"
+    },
+    {
+      "captured_at": "2026-12-22T17:06:39.323000+00:00",
+      "entity_key": "baterie.vykon",
+      "value": 0,
+      "unit": "W"
+    },
+    {
+      "captured_at": "2026-12-22T17:06:39.323000+00:00",
+      "entity_key": "smartmeter.dodavka_dnes",
+      "value": 0.0,
+      "unit": "kWh"
+    },
+    {
+      "captured_at": "2026-12-22T17:06:39.323000+00:00",
+      "entity_key": "smartmeter.odber_dnes",
+      "value": 42.17,
+      "unit": "kWh"
+    },
+    {
+      "captured_at": "2026-12-22T17:07:40.184000+00:00",
+      "entity_key": "pv1.vykon",
+      "value": 0,
+      "unit": "W"
+    },
+    {
+      "captured_at": "2026-12-22T17:07:40.184000+00:00",
+      "entity_key": "pv2.vykon",
+      "value": 0,
+      "unit": "W"
+    },
+    {
+      "captured_at": "2026-12-22T17:07:40.184000+00:00",
+      "entity_key": "stridac.vykon_celkem",
+      "value": 0,
+      "unit": "W"
+    },
+    {
+      "captured_at": "2026-12-22T17:07:40.184000+00:00",
+      "entity_key": "smartmeter.vykon_celkem",
+      "value": 0,
+      "unit": "W"
+    },
+    {
+      "captured_at": "2026-12-22T17:07:40.184000+00:00",
+      "entity_key": "baterie.vykon",
+      "value": 0,
+      "unit": "W"
+    },
+    {
+      "captured_at": "2026-12-22T17:07:40.184000+00:00",
+      "entity_key": "smartmeter.dodavka_dnes",
+      "value": 0.0,
+      "unit": "kWh"
+    },
+    {
+      "captured_at": "2026-12-22T17:07:40.184000+00:00",
+      "entity_key": "smartmeter.odber_dnes",
+      "value": 42.27,
+      "unit": "kWh"
+    },
+    {
+      "captured_at": "2026-12-22T17:08:41.574000+00:00",
+      "entity_key": "pv1.vykon",
+      "value": 0,
+      "unit": "W"
+    },
+    {
+      "captured_at": "2026-12-22T17:08:41.574000+00:00",
+      "entity_key": "pv2.vykon",
+      "value": 0,
+      "unit": "W"
+    },
+    {
+      "captured_at": "2026-12-22T17:08:41.574000+00:00",
+      "entity_key": "stridac.vykon_celkem",
+      "value": 0,
+      "unit": "W"
+    },
+    {
+      "captured_at": "2026-12-22T17:08:41.574000+00:00",
+      "entity_key": "smartmeter.vykon_celkem",
+      "value": 0,
+      "unit": "W"
+    },
+    {
+      "captured_at": "2026-12-22T17:08:41.574000+00:00",
+      "entity_key": "baterie.vykon",
+      "value": 0,
+      "unit": "W"
+    },
+    {
+      "captured_at": "2026-12-22T17:08:41.574000+00:00",
+      "entity_key": "smartmeter.dodavka_dnes",
+      "value": 0.0,
+      "unit": "kWh"
+    },
+    {
+      "captured_at": "2026-12-22T17:08:41.574000+00:00",
+      "entity_key": "smartmeter.odber_dnes",
+      "value": 42.37,
+      "unit": "kWh"
+    },
+    {
+      "captured_at": "2026-12-22T17:09:42.325000+00:00",
+      "entity_key": "pv1.vykon",
+      "value": 0,
+      "unit": "W"
+    },
+    {
+      "captured_at": "2026-12-22T17:09:42.325000+00:00",
+      "entity_key": "pv2.vykon",
+      "value": 0,
+      "unit": "W"
+    },
+    {
+      "captured_at": "2026-12-22T17:09:42.325000+00:00",
+      "entity_key": "stridac.vykon_celkem",
+      "value": 0,
+      "unit": "W"
+    },
+    {
+      "captured_at": "2026-12-22T17:09:42.325000+00:00",
+      "entity_key": "smartmeter.vykon_celkem",
+      "value": 0,
+      "unit": "W"
+    },
+    {
+      "captured_at": "2026-12-22T17:09:42.325000+00:00",
+      "entity_key": "baterie.vykon",
+      "value": 0,
+      "unit": "W"
+    },
+    {
+      "captured_at": "2026-12-22T17:09:42.325000+00:00",
+      "entity_key": "smartmeter.dodavka_dnes",
+      "value": 0.0,
+      "unit": "kWh"
+    },
+    {
+      "captured_at": "2026-12-22T17:09:42.325000+00:00",
+      "entity_key": "smartmeter.odber_dnes",
+      "value": 42.46,
+      "unit": "kWh"
+    },
+    {
+      "captured_at": "2026-12-22T17:10:43.108000+00:00",
+      "entity_key": "pv1.vykon",
+      "value": 0,
+      "unit": "W"
+    },
+    {
+      "captured_at": "2026-12-22T17:10:43.108000+00:00",
+      "entity_key": "pv2.vykon",
+      "value": 0,
+      "unit": "W"
+    },
+    {
+      "captured_at": "2026-12-22T17:10:43.108000+00:00",
+      "entity_key": "stridac.vykon_celkem",
+      "value": 0,
+      "unit": "W"
+    },
+    {
+      "captured_at": "2026-12-22T17:10:43.108000+00:00",
+      "entity_key": "smartmeter.vykon_celkem",
+      "value": 0,
+      "unit": "W"
+    },
+    {
+      "captured_at": "2026-12-22T17:10:43.108000+00:00",
+      "entity_key": "baterie.vykon",
+      "value": 0,
+      "unit": "W"
+    },
+    {
+      "captured_at": "2026-12-22T17:10:43.108000+00:00",
+      "entity_key": "smartmeter.dodavka_dnes",
+      "value": 0.0,
+      "unit": "kWh"
+    },
+    {
+      "captured_at": "2026-12-22T17:10:43.108000+00:00",
+      "entity_key": "smartmeter.odber_dnes",
+      "value": 42.56,
+      "unit": "kWh"
+    },
+    {
+      "captured_at": "2026-12-22T17:11:43.857000+00:00",
+      "entity_key": "pv1.vykon",
+      "value": 0,
+      "unit": "W"
+    },
+    {
+      "captured_at": "2026-12-22T17:11:43.857000+00:00",
+      "entity_key": "pv2.vykon",
+      "value": 0,
+      "unit": "W"
+    },
+    {
+      "captured_at": "2026-12-22T17:11:43.857000+00:00",
+      "entity_key": "stridac.vykon_celkem",
+      "value": 0,
+      "unit": "W"
+    },
+    {
+      "captured_at": "2026-12-22T17:11:43.857000+00:00",
+      "entity_key": "smartmeter.vykon_celkem",
+      "value": 0,
+      "unit": "W"
+    },
+    {
+      "captured_at": "2026-12-22T17:11:43.857000+00:00",
+      "entity_key": "baterie.vykon",
+      "value": 0,
+      "unit": "W"
+    },
+    {
+      "captured_at": "2026-12-22T17:11:43.857000+00:00",
+      "entity_key": "smartmeter.dodavka_dnes",
+      "value": 0.0,
+      "unit": "kWh"
+    },
+    {
+      "captured_at": "2026-12-22T17:11:43.857000+00:00",
+      "entity_key": "smartmeter.odber_dnes",
+      "value": 42.65,
+      "unit": "kWh"
+    },
+    {
+      "captured_at": "2026-12-22T17:12:44.637000+00:00",
+      "entity_key": "pv1.vykon",
+      "value": 0,
+      "unit": "W"
+    },
+    {
+      "captured_at": "2026-12-22T17:12:44.637000+00:00",
+      "entity_key": "pv2.vykon",
+      "value": 0,
+      "unit": "W"
+    },
+    {
+      "captured_at": "2026-12-22T17:12:44.637000+00:00",
+      "entity_key": "stridac.vykon_celkem",
+      "value": 0,
+      "unit": "W"
+    },
+    {
+      "captured_at": "2026-12-22T17:12:44.637000+00:00",
+      "entity_key": "smartmeter.vykon_celkem",
+      "value": 0,
+      "unit": "W"
+    },
+    {
+      "captured_at": "2026-12-22T17:12:44.637000+00:00",
+      "entity_key": "baterie.vykon",
+      "value": 0,
+      "unit": "W"
+    },
+    {
+      "captured_at": "2026-12-22T17:12:44.637000+00:00",
+      "entity_key": "smartmeter.dodavka_dnes",
+      "value": 0.0,
+      "unit": "kWh"
+    },
+    {
+      "captured_at": "2026-12-22T17:12:44.637000+00:00",
+      "entity_key": "smartmeter.odber_dnes",
+      "value": 42.74,
+      "unit": "kWh"
+    }
+  ],
+  "classification": "PUBLISHED_SOURCE_IS_REGISTER_96_METER_WATTS_ABSENT"
+}
