@@ -307,10 +307,11 @@ class LocalMixerTests(unittest.TestCase):
         # Interruptible settle sleeps ≤1 s chunks (wake on queued calibrate/manual).
         self.assertEqual(seen,[min(1.0, m.PAUSE_SECONDS)])
     def test_dynamic_target_38_opens_at_29_9(self):
-        # 29.0 sits in the middle of band [28, 30] and must not move.
-        # Raising the target to 38 °C is below that band, so the valve opens.
+        # 29.0 is below the 30 °C setpoint and the setpoint is not yet reached,
+        # so the valve opens. Raising the target to 38 °C keeps opening.
         rig=self.activate(Rig(temp=29.0))
-        self.assertEqual(m.cycle(**rig.kwargs())["action"],"hold_in_band")
+        self.assertEqual(m.cycle(**rig.kwargs())["action"],"open")
+        rig.writes.clear()
         target=m.set_local_target(identity={"device_uuid":m.UUID},
             payload={"serial":m.SERIAL,"mode":"local_setpoint_only",
                      "old_target_c":30.0,"target_c":38.0},read=rig.read)
@@ -382,8 +383,8 @@ class LocalMixerTests(unittest.TestCase):
     def test_portal_value_cannot_change_target_without_config_command(self):
         rig=self.activate(Rig(temp=29.0))
         self.assertEqual(m._local_target({"device_uuid":m.UUID}),30)
-        self.assertEqual(m.cycle(**rig.kwargs())["action"],"hold_in_band")
-        self.assertEqual(rig.writes,[])
+        self.assertEqual(m.cycle(**rig.kwargs())["action"],"open")
+        self.assertEqual(m._local_target({"device_uuid":m.UUID}),30)
     def test_setpoint_update_preserves_locked_status(self):
         rig=self.activate()
         m._status("locked",reason="off_readback_unproven")
@@ -624,8 +625,8 @@ class LocalMixerTests(unittest.TestCase):
         self.assertNotEqual(st.get("regulation_phase"),"hold_sensor")
         self.assertNotEqual(st.get("reason"),"floor_stale")
     def test_deadband_does_not_settle_pause_without_pulse(self):
-        """Video 043349: target 25 / water 24.6 → hold; must NOT restart 15 s settle UI."""
-        rig=self.activate(Rig(temp=24.6))
+        """Setpoint reached: hold must NOT restart the settle UI."""
+        rig=self.activate(Rig(temp=25.0))
         cfg=m._load(m.CONFIG_PATH);cfg["target_c"]=25.0;m._atomic(m.CONFIG_PATH,cfg)
         sleeps=[];phases=[]
         def wait(seconds):
@@ -656,8 +657,10 @@ class LocalMixerTests(unittest.TestCase):
             "source":"test","motion":"hold","hold_in_band_since_utc":None,
             "last_calibrated_utc":None,
         })
-        # Deadband hold first (matches UI before setpoint lands).
-        self.assertEqual(m.cycle(**rig.kwargs())["action"],"hold_in_band")
+        # 24.6 °C is below the 25 °C setpoint, so the valve is already opening
+        # before the cloud raises the setpoint to 43 °C.
+        self.assertEqual(m.cycle(**rig.kwargs())["action"],"open")
+        opened_before=rig.writes.count((m.OPEN,True))
         # Cloud setpoint while OPEN still ON (pulse gate regression).
         rig.states[m.OPEN]="on"
         m.set_local_target(identity={"device_uuid":m.UUID},
@@ -678,9 +681,9 @@ class LocalMixerTests(unittest.TestCase):
             self.assertEqual(out["target_c"],43.0)
             opens+=1
         self.assertEqual(opens,6)
-        self.assertEqual(rig.writes.count((m.OPEN,True)),6)
+        self.assertEqual(rig.writes.count((m.OPEN,True)),opened_before+6)
         pos=float(m._load(m.POSITION_PATH).get("position_percent"))
-        # 16 % + 6×12 s / 120 s → ~76 %
+        # Started at 16 %, then one pulse plus 6×12 s / 120 s.
         self.assertGreaterEqual(pos,70.0)
         # Supervisor: after pulse, settle pause runs; deadband path must not.
         pauses=[];opens_seen=0
@@ -720,13 +723,19 @@ class LocalMixerTests(unittest.TestCase):
         self.assertIn((m.OPEN,True),rig.writes)
         self.assertNotIn((m.CLOSE,True),rig.writes)
     def test_near_target_no_actuation(self):
-        # Middle of the 2 °C band under the target does not move the valve.
+        # Below the setpoint and not yet reached: open. After the setpoint is
+        # reached, the 2 °C tolerance under the target does not move the valve.
+        rig=self.activate(Rig(temp=29.0))
+        self.assertEqual(m.cycle(**rig.kwargs())["action"],"open")
         for temp in (29.0, 29.2):
-            rig=Rig(temp=temp)
-            # Re-arm each case with a clean config path.
+            rig=Rig(temp=30.0)
             if m.CONFIG_PATH.exists():
                 m.CONFIG_PATH.unlink()
             self.activate(rig)
+            self.assertEqual(m.cycle(**rig.kwargs())["action"],"hold_in_band")
+            rig.temp=temp
+            rig.writes.clear()
+            rig.reported_at=datetime.now(timezone.utc)
             self.assertEqual(m.cycle(**rig.kwargs())["action"],"hold_in_band")
             self.assertEqual(rig.writes,[])
     def test_stale_owon_blocks_actuation(self):

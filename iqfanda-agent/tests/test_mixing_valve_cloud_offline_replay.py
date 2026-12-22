@@ -181,11 +181,12 @@ class CloudOfflineHoursReplay(unittest.TestCase):
         self._arm_from_cloud_once(rig, 45.0, accepted_at=t0)
         self._seed(55.0)
         rig.pump = "on"
-        # In band [43, 45] → hold (Fanda: no edge-nudge).
+        # 44 °C is below the 45 °C setpoint and the setpoint is not yet
+        # reached, so the valve keeps opening. Cloud absence does not change that.
         rig.temp = 44.0
         rig.reported_at = now
         held = m.cycle(**rig.kwargs())
-        self.assertIn(held["action"], ("hold_in_band", "hold"))
+        self.assertEqual(held["action"], "open")
         self.assertEqual(held.get("target_source") or "local_saved", "local_saved")
         self.assertEqual(rig.cloud_calls, 0)
         accepted_age_h = (
@@ -196,10 +197,15 @@ class CloudOfflineHoursReplay(unittest.TestCase):
         ).total_seconds() / 3600.0
         self.assertGreaterEqual(accepted_age_h, self.OFFLINE_HOURS - 0.05)
 
-        # Still offline hours later — still hold, still local_saved.
+        # Setpoint reached, still offline: hold inside the tolerance.
+        rig.temp = 45.0
         rig.reported_at = datetime.now(timezone.utc)
         held2 = m.cycle(**rig.kwargs())
         self.assertIn(held2["action"], ("hold_in_band", "hold"))
+        rig.temp = 44.0
+        rig.reported_at = datetime.now(timezone.utc)
+        held3 = m.cycle(**rig.kwargs())
+        self.assertIn(held3["action"], ("hold_in_band", "hold"))
         cfg = m._load(m.CONFIG_PATH)
         self.assertEqual(cfg.get("setpoint_source"), "local_saved")
         self.assertTrue(cfg.get("setpoint_accepted"))
@@ -255,6 +261,7 @@ class CloudOfflineHoursReplay(unittest.TestCase):
         # decide_three_point itself has no cloud / no edge nudge in band.
         law = tp.decide_three_point(
             supply_c=44.0, target_c=45.0, position_percent=40.0, pump_on=True,
+            target_reached=True,
         )
         self.assertEqual(law["action"], "hold")
         self.assertEqual(law["reason"], "in_band")

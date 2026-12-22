@@ -123,6 +123,11 @@ class ValvePositionStore:
             # Cumulative motor ON in the current direction (reset on reverse).
             "open_travel_s": 0.0,
             "close_travel_s": 0.0,
+            # True after supply has reached the current setpoint. Cleared when
+            # the supply falls below target-2 °C, the setpoint changes, the
+            # pump-off close finishes, or the 48 °C safety close finishes.
+            "supply_reached_target": False,
+            "supply_reached_for_target_c": None,
         }
 
     def read(self) -> dict:
@@ -202,6 +207,36 @@ class ValvePositionStore:
         data["last_calibrated_utc"] = _iso(_now())
         data["source"] = source
         data["thermal_mismatch_since_utc"] = None
+        data["supply_reached_target"] = False
+        data["supply_reached_for_target_c"] = None
+
+    def note_supply_target(
+        self, *, supply_c: float, target_c: float, band_below_c: float
+    ) -> bool:
+        """Remember that this setpoint was reached; clear if it falls out of band."""
+        data = self.read()
+        try:
+            supply = float(supply_c)
+            target = float(target_c)
+            band = float(band_below_c)
+        except (TypeError, ValueError):
+            return False
+        if not all(math.isfinite(v) for v in (supply, target, band)) or band <= 0:
+            return False
+        stored = data.get("supply_reached_for_target_c")
+        try:
+            same_target = stored is not None and abs(float(stored) - target) < 1e-6
+        except (TypeError, ValueError):
+            same_target = False
+        reached = bool(data.get("supply_reached_target")) and same_target
+        if supply + 1e-9 >= target:
+            reached = True
+        elif supply < target - band - 1e-9:
+            reached = False
+        data["supply_reached_target"] = reached
+        data["supply_reached_for_target_c"] = target if reached else None
+        self.write(data)
+        return reached
 
     def apply_pulse(self, direction: str, seconds: float) -> dict:
         """Dead-reckon opening. direction is 'open' or 'close'.

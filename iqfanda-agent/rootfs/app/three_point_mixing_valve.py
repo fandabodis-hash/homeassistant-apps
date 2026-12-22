@@ -3,13 +3,16 @@
 Modulating open/close relay mixer: mixes buffer/AKU supply toward a target
 circuit temperature. Control loop is local HA only — never import or call cloud.
 
-0.1.238 law (`decide_three_point`): while supply is below the hold band, open
-toward 100 % and then wait with no timeout and no close — including when the
-AKU/source is too cold to reach the target. Inside [target-2 °C, target] the
-valve holds (no AKU-based close, no in-band motor nudge). Above the setpoint
-it only closes toward the band. At/above max_supply_c (48 °C) the cycle runs
-a full CLOSE calibration to 0 %, then opens gradually back into the band.
-Never wait on AKU temperature. Pump off still closes to 0 % and waits.
+0.1.246 law (`decide_three_point`): while the circuit pump is on, open
+gradually (valve pulse/pause settings) until the supply after the valve
+reaches the set temperature. If 100 % open still cannot reach that
+temperature, hold 100 % with no timeout and no close. After the supply
+reaches or exceeds the setpoint, close slowly and hold in
+[target-2 °C, target] by mixing with the return. Inside that band the valve
+does not chase the edges and does not close because the source cooled.
+At/above max_supply_c (48 °C) the cycle runs a safety CLOSE calibration to
+0 %, then opens again to find the requested temperature. Never wait on AKU
+temperature. Pump off starts the close to 0 % on that cycle.
 Installations differ only by MixingValveProfile. 00013 keeps its on-disk
 config unchanged.
 
@@ -108,10 +111,9 @@ LOCK_RECOVERY_ALARM_CS = (
     "Regulace zamčená — vyčerpány pokusy o automatickou kalibraci. "
     "Čerpadla a vytápění běží dál. Zkontrolujte Zigbee ventil / Speciální → Kalibrace."
 )
-# A one-cycle pump dropout (48 °C sample, or a Zigbee read that is not "on")
-# must not start the 150 s close-to-zero. That close is for a pump that
-# stays off. Until then the valve holds its position.
-PUMP_OFF_CLOSE_DELAY_S = 60.0
+# Confirmed pump off closes the valve to 0 %. A short off is not held open.
+# Unknown pump state still holds and does not start the close.
+PUMP_OFF_CLOSE_DELAY_S = 0.0
 # Readings at the 48 °C control stop are real water, so the valve can close
 # them. Only an absurd sensor value is a fault that freezes motion.
 SENSOR_FAULT_C = 70.0
@@ -169,20 +171,24 @@ def decide_three_point(
     supply_ceiling_c: float = 45.0,
     open_limit_percent: float = 99.0,
     band_edge_c: float = 0.4,
+    target_reached: bool = False,
 ) -> dict:
     """Universal three-point decision. No relays, no disk, no cloud.
 
     States: opening, waiting_for_target, closing_to_band, holding,
     closed_waiting_pump.
 
-    Below the band the valve only opens, up to open_limit_percent, then waits
-    until the supply climbs — forever if needed. Sitting at 100 % without
-    reaching the target is normal (cold AKU / heat pump), not a fault: do not
-    close, calibrate, or stop the pump for that alone. Motion never waits on
-    AKU temperature. Above the setpoint, or above supply_ceiling_c, it only
-    closes toward the band [target − band, min(target, ceiling)]. Inside the
-    band it holds still. A ≥48 °C sample is handled by the cycle as a full
-    calibrate-to-0, not by this function.
+    Until the supply has reached the setpoint, the valve only opens, up to
+    open_limit_percent, then waits — forever if needed. Sitting at 100 %
+    without reaching the target is normal (cold AKU / heat pump), not a
+    fault: do not close, calibrate, or stop the pump for that alone. After
+    the supply has reached or exceeded the setpoint, close back into
+    [target − band, min(target, ceiling)] and hold there. `target_reached`
+    stays true while the supply remains inside that band, so a later dip
+    that is still within 2 °C below the setpoint does not reopen. Motion
+    never waits on AKU temperature. Above the setpoint, or above
+    supply_ceiling_c, it only closes. A ≥48 °C sample is handled by the
+    cycle as a full calibrate-to-0, not by this function.
     """
     try:
         band = float(band_below_c)
@@ -237,17 +243,18 @@ def decide_three_point(
     if supply > high + 1e-9:
         reason = "supply_ceiling" if supply > ceiling + 1e-9 else "above_target"
         return pack("closing_to_band", "close", reason)
-    # Short of the band: open to the stop, then wait. No close, no timeout,
+    reached = bool(target_reached) or supply + 1e-9 >= target
+    # Hold the mix only after the supply has reached the setpoint, and only
+    # while it stays within the 0–2 °C tolerance below that setpoint.
+    if reached and supply + 1e-9 >= low:
+        _ = edge  # kept on the signature for profile/telemetry compatibility
+        return pack("holding", "hold", "in_band")
+    # Short of the setpoint: open to the stop, then wait. No close, no timeout,
     # no "short of heat" fault — Fanda: 100 % without the target is OK.
-    if supply < low - 1e-9:
-        if at_open_limit:
-            return pack("waiting_for_target", "hold", "open_limit_waiting")
-        return pack("opening", "open", "below_band")
-    # In band [target − band, target]: hold. Do not close because AKU dropped
-    # and do not chase the edges — Fanda 0.1.238: only the floor supply vs
-    # this band drives the motor.
-    _ = edge  # kept on the signature for profile/telemetry compatibility
-    return pack("holding", "hold", "in_band")
+    if at_open_limit:
+        return pack("waiting_for_target", "hold", "open_limit_waiting")
+    reason = "below_band" if supply < low - 1e-9 else "below_target"
+    return pack("opening", "open", reason)
 
 
 @dataclass(frozen=True)
@@ -1693,9 +1700,9 @@ class MixingValve:
     ):
         """None when the pump is on and regulation should continue.
 
-        Unknown relay state holds. Off for less than PUMP_OFF_CLOSE_DELAY_S
-        holds when the caller timed it. pump_off_for_s is None for a direct
-        cycle() that already knows the pump is off (existing safe-close).
+        Unknown relay state holds. A confirmed off starts the close to 0 %
+        on that cycle. pump_off_for_s stays on the signature for the loop,
+        but it no longer delays the close.
         """
         state = self._read_pump(read)
         if state == "on":
@@ -1707,16 +1714,7 @@ class MixingValve:
                 phase="pump_state_unknown",
                 target_meta=target_meta,
             )
-        if (
-            pump_off_for_s is not None
-            and float(pump_off_for_s) + 1e-9 < PUMP_OFF_CLOSE_DELAY_S
-        ):
-            return self._hold_pump_not_closed(
-                reason="pump_off_settling",
-                action="hold_pump_off_pending",
-                phase="pump_off_settling",
-                target_meta=target_meta,
-            )
+        _ = pump_off_for_s
         return self._handle_pump_off_unlocked(
             read=read,
             registry=registry,
@@ -1806,14 +1804,10 @@ class MixingValve:
         if not self._off_verified(read):
             self._force_both_off(read, switch)
         store = self.position_store()
-        # Pump off → hold for PUMP_OFF_CLOSE_DELAY_S, then close to 0 %.
-        # Never open or regulate while the circuit pump is off (Fanda:
-        # thermostat met → pump off → servo to 0 % and wait). A sticky /
-        # brief off (screenshot 26.9 °C under the band) is covered by the
-        # settle hold: R87 turns _5 back on within one cycle and regulation
-        # resumes from the held position. Opening with no flow was the
-        # remaining 0.1.230 confuse after a legitimate pump-off cooled the
-        # supply under the band.
+        # Pump off → close to 0 % and wait. Never open or regulate while
+        # the circuit pump is off. The close starts on the cycle that sees
+        # the pump off; 0 % is reached when that close stroke finishes.
+        # Unknown pump state holds and does not start the close.
         held = self._maybe_hold_for_pump(
             read=read,
             registry=registry,
@@ -1864,8 +1858,8 @@ class MixingValve:
         # mostly open while floor stays far below target, mark heal (keep
         # saturated %) — never invent a closed % / wrap 100→0.
         store.note_thermal_consistency(floor_c=temp, target_c=target)
-        # 0.1.238: below the band only open (then wait at 100 %). Above the
-        # setpoint or the 45 °C ceiling only close. Inside the band, hold.
+        # 0.1.246: open until the supply reaches the setpoint (wait at 100 %).
+        # After that, close slowly back into [target-2, target] and hold.
         # Motion still does not wait for a fresher sample or for AKU.
         pos_row = store.read()
         try:
@@ -1881,6 +1875,13 @@ class MixingValve:
         decide_pct = position_percent
         if pos_row.get("source") == "thermal_inconsistency_reset":
             decide_pct = None
+        # Open until this setpoint is reached. Hold 0–2 °C below it only after
+        # that. Falling under target-2 °C, or a new setpoint, opens again.
+        target_reached = store.note_supply_target(
+            supply_c=temp,
+            target_c=target,
+            band_below_c=p.hold_band_below_c,
+        )
         decision = decide_three_point(
             supply_c=temp,
             target_c=target,
@@ -1890,6 +1891,7 @@ class MixingValve:
             supply_ceiling_c=p.supply_ceiling_c,
             open_limit_percent=p.open_limit_percent,
             band_edge_c=p.band_edge_c,
+            target_reached=target_reached,
         )
         if decision["action"] == "hold":
             waiting = decision["state"] == "waiting_for_target"
