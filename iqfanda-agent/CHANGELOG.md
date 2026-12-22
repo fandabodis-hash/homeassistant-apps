@@ -1,5 +1,16 @@
 ﻿# TNG IQ FANDA Agent – poznámky k vydání
 
+## 0.1.249 – F114 preserve bool relay_on on hold
+
+- **F114 top:** při Hold před readbackem (např. `zigbee_device_not_available`)
+  už se **nevymaže** dříve známé `relay_on` bool. R198 heal /
+  `original_top_claim` tak nezůstane zaseknutý v `relay_on=null` smyčce.
+- Staví se na **0.1.248**. Původně rezervované jako 0.1.243 (PR #113);
+  main mezitím posunulo tip, proto tento successor. OTA jen po Fando ano (00015).
+- Battery release history po restacku navazuje na main 0.1.248; neschválené
+  záznamy 0.1.243 z větve se do main historie nevracejí.
+- Zachovává 0.1.248 a předchozí schopnosti. **Nenasazovat bez schválení.** Jen git/PR.
+
 ## 0.1.248 – watty smartmetru SolaX z Feedin_Power
 
 - Profil `solax_x3_hybrid_g4` čte `smartmeter.vykon_celkem` z registrů 70–71
