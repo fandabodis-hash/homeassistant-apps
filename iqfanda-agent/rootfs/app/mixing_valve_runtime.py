@@ -78,6 +78,7 @@ def load_instance_profile() -> tuple[MixingValveProfile, MixingValvePaths] | Non
             max_supply_c=float(data.get("max_supply_c") or 48),
             default_target_c=float(data.get("target_c") or 35),
             thread_name="mixing-valve-off-guard",
+            transport=str(data.get("transport") or "zigbee"),
         )
     except (TypeError, ValueError):
         return None
@@ -126,6 +127,7 @@ def save_instance_from_enable(payload: dict, identity: dict) -> dict:
         "max_supply_c": float(payload.get("max_supply_c") or 48),
         "target_c": float(payload.get("target_c") or 35),
         "bindings": bindings,
+        "transport": str(payload.get("transport") or "zigbee"),
         "control_locus": "agent_local_only",
     }
     INSTANCE_PATH.parent.mkdir(parents=True, exist_ok=True)

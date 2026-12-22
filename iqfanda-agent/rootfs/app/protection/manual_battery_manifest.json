@@ -1,14 +1,14 @@
 {
-  "agent_version": "0.1.246",
+  "agent_version": "0.1.247",
   "build_inputs": {
     "Dockerfile": "663f98d078e3873a5ba253a9b1703dc3158f5b5840b974bb41b6a2737d91f1ef",
-    "config.yaml": "0f3db2cc213cda231e0ec498bf4140eba9f0dfe3bb09497fc03f684096859cea"
+    "config.yaml": "fa286d8132511d2bb069619472c97b99be0740737f4abc258ffc1624b547b64b"
   },
   "feature": "local_manual_battery",
   "files": {
-    "VERSION": "7e11ae3ab0041701fd49aeb9101e829a41c0fc6cec09b51e05f4697cc8f4f0b9",
+    "VERSION": "893b34c5f6138cfc9c422d5f9f5466e9a6ac909632b931f3ab1877649bff7324",
     "battery_control_canary.py": "27d4538b8388bd8ca065c26f1cab4fc9e26d026e603a338c3f79a4b667f07a9d",
-    "command_worker.py": "3aab42b6220c60bb508dc219cf72589192024b3c4a99bfed5fe90c2607747b2b",
+    "command_worker.py": "c5942d8cf7433b97d5609e85ecea1c1042ba143d078f17e2d52a469db1a4b92d",
     "communication/battery_control_safety.py": "c1637e26fb9b9a17e17c405b7e0e5f92c2d18dcb0165eaf4727793804c518284",
     "communication/battery_feature_guard.py": "6a50a7bcbece37cdb41232bbec412cd12991a5e0d3478cb50337c9d742732482",
     "communication/deye_50_hybrid_hv.py": "038c647411355663bb10662f499a26bfc3680c276d7efbcd457ddce2791bc172",
@@ -27,7 +27,7 @@
     "communication/inverter_profiles/goodwe_et_15_30kw.json": "35ce7a5b99f4ff092a209847e260e600e7abf955b3b568b2dbe56b6e318cad3f",
     "communication/inverter_profiles/solax_x3_hybrid_g4.json": "2e571117bbc0a1c455890388f618319b5417f3cf2bf548e1e51222179a811e38",
     "communication/json_utils.py": "5e622e084388923234c044aec1a6199d67a545306649430734c1d8453dc3f8ac",
-    "communication/midea_00019_power.py": "ec278623cf5f69776bc1ad9a5e62dcbfdb689432b3177aefd0b49b979b5aef53",
+    "communication/midea_00019_power.py": "8723e36505eb3ac224a26e7bb3c800eace1b11411a83df4bc940ee7802fff25f",
     "communication/modbus_bus_lock.py": "a5b1e7366e816545e0e3eefbfb1c99c609f85271144d21727b54acbfff4da00c",
     "communication/solareast_00016_heartbeat.py": "d7d48594039835911ccf83df2c29a319b46468646ccbfa0f026e5f25cbbfc4f1",
     "communication/solareast_00016_live.py": "08a135730fc82e807629ff8d81fefc93004575a3643f1f8019a211955d6becbc",
@@ -49,7 +49,7 @@
     "f114_joint_release_r72.py": "ba12a1f55cfcc7a393ac7c8308dd1a55b25ed0c35990c293d6ffb7a4fe5e233a",
     "f114_joint_timing_r94.py": "dad426e250990a4687633bd4294f26a131185a63d840157d60f75eb907da1b39",
     "f114_power_recovery_r197.py": "b6f9764786467fc52194df4e79848350692fff028ca75ed8bf57070010feca9c",
-    "f114_startup_r198.py": "34d927f6a91eb5e1ad0ce8bac23cd6d2d856eca47744f360f5ba7bf9420aea94",
+    "f114_startup_r198.py": "d76c1f5ce7eccf51175a9ace28e827e9829e4ece41a8aae552d46f42bf26158d",
     "f114_tuv_decision_r69.py": "07e39e7b5202cd8dc1fb89141ba296b1d1b0fad3424deaa8633608bd17c2eb91",
     "f114_tuv_local_r70.py": "85f2ffae104f03eaddf9328ad10d89910e0b99fecdb3b130dae629c0f2160ee4",
     "f114_tuv_priority_r70.py": "69e39f0d5f697e426eea4ca1b02a98ce9b5e06d53de401a919f752d52ef19cbd",
@@ -69,6 +69,6 @@
   "rootfs_files": {
     "etc/services.d/iqfanda/run": "14f3f2fbe262d2884bf40082a75876b25c300085995d69c4d3e67e4c670fe735"
   },
-  "runtime_fingerprint": "4a1dea5012db110d105a1445b2e3a4ff94065831d608e5520714acb41b686053",
+  "runtime_fingerprint": "72af31a09126fd0eed8777c04f5a3b18b8d25df61807f648a91808eb366a2e48",
   "schema_version": 1
 }

@@ -337,6 +337,8 @@ class MixingValveProfile:
     thread_name: str = "three-point-mixing-valve-off-guard"
     control_locus: str = CONTROL_LOCUS
     actuation_mode: str = ACTUATION_MODE
+    # Install transport. 00013 stays zigbee. Other units: zigbee or modbus_rtu.
+    transport: str = "zigbee"
     bindings_roles: Tuple[str, ...] = (
         "servo_open",
         "servo_close",
@@ -1106,8 +1108,43 @@ class MixingValve:
         )
         return value, round(age, 1), stamp.timestamp()
 
+    def _legacy_00013(self) -> bool:
+        p = self.profile
+        return (
+            str(p.serial or "") == PROFILE_00013.serial
+            or str(p.device_uuid or "") == PROFILE_00013.device_uuid
+        )
+
+    def _confirm_installed_entities(self, registry) -> None:
+        """Non-00013 install: selected HA entities must exist. No Sonoff lock."""
+        p = self.profile
+        transport = str(getattr(p, "transport", None) or "zigbee")
+        self.require(transport in ("zigbee", "modbus_rtu"), "valve_transport_invalid")
+        open_e, close_e = self.open_close_entities()
+        for entity in (open_e, close_e, p.pump_entity):
+            self.require(str(entity).startswith("switch."), "valve_switch_entity_invalid")
+            device_id = registry(entity)
+            self.require(device_id not in (None, ""), "valve_switch_missing")
+        self.require(
+            str(p.supply_sensor).startswith("sensor."), "valve_sensor_entity_invalid"
+        )
+        self.require(
+            registry(p.supply_sensor) not in (None, ""), "valve_sensor_missing"
+        )
+
     def _confirm_hardware(self, registry, devices):
         p = self.profile
+        if not self._legacy_00013():
+            self._confirm_installed_entities(registry)
+            if str(getattr(p, "transport", None) or "zigbee") == "zigbee" and p.ieee:
+                matches = [
+                    d
+                    for d in devices()
+                    if isinstance(d, dict)
+                    and str(d.get("ieee") or "").lower() == str(p.ieee).lower()
+                ]
+                self.require(len(matches) == 1, "servo_ieee_not_unique")
+            return
         open_e, close_e = self.open_close_entities()
         left = registry(open_e)
         right = registry(close_e)
@@ -1143,6 +1180,26 @@ class MixingValve:
                 except (TypeError, ValueError):
                     continue
             self.require(6 in clusters, "servo_onoff_cluster_missing")
+
+    def arm_installed_instance(self, identity: dict, *, registry=None, devices=None) -> dict:
+        """Arm a config-driven valve after heat-pump install. 00013 stays on enable()."""
+        self.require(not self._legacy_00013(), "use_00013_facade")
+        p = self.profile
+        self.require(identity.get("device_uuid") == p.device_uuid, "wrong_device")
+        if registry is None or devices is None:
+            _read, registry, devices, _switch = self._ha()
+        self._confirm_hardware(registry, devices)
+        if not self.paths.config.exists():
+            self._atomic(self.paths.config, self._canonical_armed_config())
+        self.require(self.is_armed(identity), "install_arm_failed")
+        return {
+            "status": "armed",
+            "actuation": False,
+            "runtime": "local_ha_only",
+            "kind": KIND,
+            "transport": str(getattr(p, "transport", None) or "zigbee"),
+            "law": "0.1.246",
+        }
 
     def enable(
         self,
@@ -3352,6 +3409,9 @@ def profile_from_bindings(
     for role in required:
         if role not in bindings or not bindings[role]:
             raise ValueError(f"missing_binding_{role}")
+    transport = str(overrides.pop("transport", "zigbee") or "zigbee")
+    if transport not in ("zigbee", "modbus_rtu"):
+        raise ValueError("valve_transport_invalid")
     base = MixingValveProfile(
         device_uuid=device_uuid,
         serial=serial,
@@ -3362,6 +3422,7 @@ def profile_from_bindings(
         pump_entity=str(bindings["circuit_pump"]),
         supply_sensor=str(bindings["supply_temperature"]),
         generation_supported=(1, 2),
+        transport=transport,
     )
     return replace(base, **overrides) if overrides else base
 
