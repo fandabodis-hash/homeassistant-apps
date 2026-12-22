@@ -84,7 +84,8 @@ class DecideThreePointTests(unittest.TestCase):
         )
         self.assertEqual(other.open_entity, "switch.other_open")
         self.assertNotEqual(other.serial, tp.PROFILE_00013.serial)
-        # Wider band: 40 °C is inside [39, 42] for a 3 °C band, so it holds.
+        # Wider band: 40 °C is inside [39, 42], but the setpoint is not yet
+        # reached, so the valve keeps opening.
         wide = tp.decide_three_point(
             supply_c=40.0,
             target_c=42.0,
@@ -93,10 +94,21 @@ class DecideThreePointTests(unittest.TestCase):
             band_below_c=other.hold_band_below_c,
             supply_ceiling_c=other.supply_ceiling_c,
         )
-        self.assertEqual(wide["state"], "holding")
-        self.assertEqual(wide["action"], "hold")
-        # Default 2 °C band: 40 °C is the floor of [40, 42], still not an open
-        # chase, and 00013 uses that default without a new config key.
+        self.assertEqual(wide["state"], "opening")
+        self.assertEqual(wide["action"], "open")
+        held = tp.decide_three_point(
+            supply_c=40.0,
+            target_c=42.0,
+            position_percent=40.0,
+            pump_on=True,
+            band_below_c=other.hold_band_below_c,
+            supply_ceiling_c=other.supply_ceiling_c,
+            target_reached=True,
+        )
+        self.assertEqual(held["state"], "holding")
+        self.assertEqual(held["action"], "hold")
+        # Default 2 °C band: 39 °C is below [40, 42]. 00013 uses that default
+        # without a new config key.
         narrow = tp.decide_three_point(
             supply_c=39.0,
             target_c=42.0,
@@ -129,6 +141,11 @@ class DecideThreePointTests(unittest.TestCase):
         self.assertEqual(again["state"], "opening")
         self.assertEqual(again["action"], "open")
         self.assertEqual(again["reason"], "below_band")
+        short = tp.decide_three_point(
+            supply_c=41.0, target_c=42.0, position_percent=40.0, pump_on=True,
+        )
+        self.assertEqual(short["action"], "open")
+        self.assertEqual(short["reason"], "below_target")
 
     def test_above_target_and_ceiling_only_close(self):
         above = tp.decide_three_point(
@@ -148,23 +165,32 @@ class DecideThreePointTests(unittest.TestCase):
         self.assertNotEqual(at_cap["action"], "open")
 
     def test_band_hold_and_pump_off(self):
+        # Below the setpoint and not yet reached: keep opening.
         mid = tp.decide_three_point(
             supply_c=41.0, target_c=42.0, position_percent=55.0, pump_on=True,
         )
-        self.assertEqual(mid["state"], "holding")
-        self.assertEqual(mid["action"], "hold")
+        self.assertEqual(mid["state"], "opening")
+        self.assertEqual(mid["action"], "open")
+        # After the setpoint was reached, hold inside [target-2, target].
         high = tp.decide_three_point(
             supply_c=41.8, target_c=42.0, position_percent=55.0, pump_on=True,
+            target_reached=True,
         )
         self.assertEqual(high["action"], "hold")
         self.assertEqual(high["reason"], "in_band")
         low = tp.decide_three_point(
             supply_c=40.1, target_c=42.0, position_percent=55.0, pump_on=True,
+            target_reached=True,
         )
         self.assertEqual(low["action"], "hold")
         self.assertEqual(low["reason"], "in_band")
+        at_set = tp.decide_three_point(
+            supply_c=42.0, target_c=42.0, position_percent=55.0, pump_on=True,
+        )
+        self.assertEqual(at_set["action"], "hold")
         below = tp.decide_three_point(
             supply_c=39.5, target_c=42.0, position_percent=55.0, pump_on=True,
+            target_reached=True,
         )
         self.assertEqual(below["action"], "open")
         off = tp.decide_three_point(
@@ -407,15 +433,20 @@ class BandPlantReplay(unittest.TestCase):
         self._seed(60.0)
         samples = [41.2, 41.9, 42.4, 41.5, 40.2, 41.0, 42.1, 40.9]
         far = m.PULSE_SECONDS_FAR
+        reached = False
         for sample in samples:
             rig.temp = sample
             rig.reported_at = datetime.now(timezone.utc)
             before = self._position()
             out = m.cycle(**rig.kwargs())
+            if sample + 1e-9 >= 42.0:
+                reached = True
             if sample > 42.0:
                 self.assertIn(out["action"], ("close", "hold_in_band"))
-            elif 40.0 <= sample <= 42.0:
+            elif reached and 40.0 <= sample <= 42.0:
                 self.assertEqual(out["action"], "hold_in_band")
+            elif sample < 42.0:
+                self.assertIn(out["action"], ("open", "hold_waiting_for_target"))
             if sample < 40.0:
                 self.assertIn(out["action"], ("open", "hold_waiting_for_target"))
             if out["action"] in ("open", "close"):
@@ -572,12 +603,18 @@ class BandPlantReplay(unittest.TestCase):
         temp = 44.2
         closes_while_in_band = 0
         waited = False
+        reached = False
         for _ in range(40):
             rig.temp = temp
             rig.reported_at = datetime.now(timezone.utc)
             out = m.cycle(**rig.kwargs())
+            if temp + 1e-9 >= 45.0:
+                reached = True
             if 43.0 <= temp <= 45.0:
-                self.assertEqual(out["action"], "hold_in_band", temp)
+                if reached and temp <= 45.0:
+                    self.assertEqual(out["action"], "hold_in_band", temp)
+                else:
+                    self.assertIn(out["action"], ("open", "hold_waiting_for_target"), temp)
                 if out["action"] == "close":
                     closes_while_in_band += 1
             if temp < 43.0:
@@ -687,7 +724,10 @@ class BandPlantReplay(unittest.TestCase):
                 dt = 2.0
             if 43.0 <= seen <= 45.0:
                 in_band = True
-                self.assertIn(out["action"], ("hold_in_band", "close", "open"))
+                self.assertIn(
+                    out["action"],
+                    ("hold_in_band", "close", "open", "hold_waiting_for_target"),
+                )
             actual = self._blend(actual, t_hot=t_hot, t_ret=28.0, tau=18.0, dt=dt)
             sim_s += dt
             trail.append((sim_s, actual))
