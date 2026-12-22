@@ -2,7 +2,7 @@
   "agent_version": "0.1.248",
   "build_inputs": {
     "Dockerfile": "663f98d078e3873a5ba253a9b1703dc3158f5b5840b974bb41b6a2737d91f1ef",
-    "config.yaml": "a65a1538438d771008379ff970b94dc6968cfbbcd82b5cda64aa2665ecf5e2d6"
+    "config.yaml": "8a0306f1c49a34ba9e2928e3fc199428ebfb3b537f4afcd937efbeef0cb36059"
   },
   "feature": "local_manual_battery",
   "files": {
@@ -27,7 +27,7 @@
     "communication/inverter_profiles/goodwe_et_15_30kw.json": "35ce7a5b99f4ff092a209847e260e600e7abf955b3b568b2dbe56b6e318cad3f",
     "communication/inverter_profiles/solax_x3_hybrid_g4.json": "579f610020c0e9ac1fc90d2585eab562844f42b798be4dafd47ea420c719d0d1",
     "communication/json_utils.py": "5e622e084388923234c044aec1a6199d67a545306649430734c1d8453dc3f8ac",
-    "communication/midea_00019_power.py": "8723e36505eb3ac224a26e7bb3c800eace1b11411a83df4bc940ee7802fff25f",
+    "communication/midea_00019_power.py": "3577343b7443fad2a51d977e5944c4b89f9c30c474c5f87fc7f41f0de610d4b6",
     "communication/modbus_bus_lock.py": "a5b1e7366e816545e0e3eefbfb1c99c609f85271144d21727b54acbfff4da00c",
     "communication/solareast_00016_heartbeat.py": "d7d48594039835911ccf83df2c29a319b46468646ccbfa0f026e5f25cbbfc4f1",
     "communication/solareast_00016_live.py": "08a135730fc82e807629ff8d81fefc93004575a3643f1f8019a211955d6becbc",
@@ -49,7 +49,7 @@
     "f114_joint_release_r72.py": "ba12a1f55cfcc7a393ac7c8308dd1a55b25ed0c35990c293d6ffb7a4fe5e233a",
     "f114_joint_timing_r94.py": "dad426e250990a4687633bd4294f26a131185a63d840157d60f75eb907da1b39",
     "f114_power_recovery_r197.py": "b6f9764786467fc52194df4e79848350692fff028ca75ed8bf57070010feca9c",
-    "f114_startup_r198.py": "d76c1f5ce7eccf51175a9ace28e827e9829e4ece41a8aae552d46f42bf26158d",
+    "f114_startup_r198.py": "caee88982aa4ef260bd7f0eae7652f333833afccd6b403b902ef7805a4114859",
     "f114_tuv_decision_r69.py": "07e39e7b5202cd8dc1fb89141ba296b1d1b0fad3424deaa8633608bd17c2eb91",
     "f114_tuv_local_r70.py": "85f2ffae104f03eaddf9328ad10d89910e0b99fecdb3b130dae629c0f2160ee4",
     "f114_tuv_priority_r70.py": "69e39f0d5f697e426eea4ca1b02a98ce9b5e06d53de401a919f752d52ef19cbd",
@@ -69,6 +69,6 @@
   "rootfs_files": {
     "etc/services.d/iqfanda/run": "14f3f2fbe262d2884bf40082a75876b25c300085995d69c4d3e67e4c670fe735"
   },
-  "runtime_fingerprint": "ee00697f1f79c7f4ba85112e46e989041771d426b9e09d227438764430d57c9a",
+  "runtime_fingerprint": "6a1714948211e5791900e7c0a0a6ce10c6b5e5536e5f40fd9b808ec5d7d1e581",
   "schema_version": 1
 }

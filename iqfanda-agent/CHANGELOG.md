@@ -1,5 +1,12 @@
 ﻿# TNG IQ FANDA Agent – poznámky k vydání
 
+## 0.1.248 – watty smartmetru SolaX z Feedin_Power
+
+- Profil `solax_x3_hybrid_g4` čte `smartmeter.vykon_celkem` z registrů 70–71
+  a fázové watty z 130–135. kWh měřiče zůstávají na 72/74/152/154.
+- Midea řízení 00019 se nemění; 0.1.248 je jen v seznamu podporovaných verzí.
+- Zachovává 0.1.247 a předchozí schopnosti. **Nenasazovat bez schválení.** Jen git/PR.
+
 ## 0.1.247 – instalace třícestného ventilu Zigbee nebo Modbus RTU
 
 - Instalační vazby ventilu (čerpadlo, otevřít, zavřít, čidlo topné vody)

@@ -72,6 +72,7 @@ breaking_versions:
   - "0.1.245"
   - "0.1.246"
   - "0.1.247"
+  - "0.1.248"
 stage: "experimental"
 slug: "tng_iq_fanda_agent"
 description: "Lokální runtime a cloudová komunikace TNG IQ FANDA"
