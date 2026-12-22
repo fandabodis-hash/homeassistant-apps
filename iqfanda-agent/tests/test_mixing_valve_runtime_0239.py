@@ -92,7 +92,15 @@ class MixingValveRuntimeTests(unittest.TestCase):
             position_percent=80.0,
             pump_on=True,
         )
-        self.assertEqual(d2["action"], "hold")
+        self.assertEqual(d2["action"], "open")
+        d3 = tp.decide_three_point(
+            supply_c=34.0,
+            target_c=35.0,
+            position_percent=80.0,
+            pump_on=True,
+            target_reached=True,
+        )
+        self.assertEqual(d3["action"], "hold")
 
 
 if __name__ == "__main__":

@@ -1,6 +1,7 @@
 """F169: explicit one-shot zone 1 heating demand, ONLY FANDA 00019.
 No startup action, scheduling, relay switching, setpoint/mode writes or retry.
 Commission both transitions under supervision before ordinary client control.
+Local F171 follow reuses this FC06 holding-0 bit-1 path and the same OFF guards.
 """
 from __future__ import annotations
 
@@ -11,7 +12,7 @@ import tempfile
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from communication.midea_00019_cloud_probe import DEVICE_UUID, SITE_ID
 from communication.midea_00019_readonly import SERIAL, FTDI_PORT, BAUDRATE, PARITY, STOP_BITS
@@ -26,7 +27,7 @@ SUPPORTED_VERSIONS = (
     '0.1.181', '0.1.183', '0.1.184', '0.1.185', '0.1.186', '0.1.187', '0.1.188',
     '0.1.189', '0.1.190', '0.1.191', '0.1.192', '0.1.193', '0.1.194', '0.1.195',
     '0.1.196', '0.1.197', '0.1.198', '0.1.199', '0.1.200', '0.1.201', '0.1.202',
-    '0.1.203', '0.1.204', '0.1.205', '0.1.206', '0.1.207', '0.1.208', '0.1.209', '0.1.210', '0.1.211', '0.1.212', '0.1.213', '0.1.214', '0.1.215', '0.1.216', '0.1.217', '0.1.218', '0.1.219', '0.1.220', '0.1.221', '0.1.222', '0.1.223', '0.1.224', '0.1.225', '0.1.226', '0.1.227', '0.1.228', '0.1.229', '0.1.230', '0.1.231', '0.1.232', '0.1.233', '0.1.234', '0.1.235', '0.1.236', '0.1.237', '0.1.238', '0.1.240', '0.1.241', '0.1.242', '0.1.243',
+    '0.1.203', '0.1.204', '0.1.205', '0.1.206', '0.1.207', '0.1.208', '0.1.209', '0.1.210', '0.1.211', '0.1.212', '0.1.213', '0.1.214', '0.1.215', '0.1.216', '0.1.217', '0.1.218', '0.1.219', '0.1.220', '0.1.221', '0.1.222', '0.1.223', '0.1.224', '0.1.225', '0.1.226', '0.1.227', '0.1.228', '0.1.229', '0.1.230', '0.1.231', '0.1.232', '0.1.233', '0.1.234', '0.1.235', '0.1.236', '0.1.237',     '0.1.238', '0.1.240', '0.1.241', '0.1.242', '0.1.244', '0.1.245', '0.1.246', '0.1.247', '0.1.248', '0.1.249',
 )
 STATE = Path('/config/midea_00019_power_f169.json')
 COOLDOWN = 30
@@ -269,3 +270,109 @@ def execute_power_command(*, identity, command_id, command_payload, submit_resul
     success = result['phase'] in ('confirmed', 'already_set') and result['readback_verified'] is True
     submit_result(identity=identity, command_id=command_id, status='succeeded' if success else 'failed',
                   result=result, error_message=None if success else result['reason'])
+
+
+def follow_ok(result):
+    return (isinstance(result, dict) and result.get('ok') is True
+            and result.get('phase') in ('confirmed', 'already_set')
+            and result.get('readback_verified') is True)
+
+
+def follow_local_zone1(identity, desired_on, *, path=STATE, client_factory=None,
+                       identity_check=production_identity, port_check=verified_port,
+                       lock_factory=ziskej_zamek_modbus_sbernice, sleep=time.sleep):
+    """Local F171 follow: same FC06 holding 0 bit 1 write and OFF guards as execute().
+
+    Never force OFF. Never retry an uncertain write. Already-set does not consume cooldown.
+    """
+    result = {'ok': False, 'executor': 'midea_00019_zone1_follow_v1', 'profile': PROFILE,
+              'serial_number': SERIAL, 'command_id': None, 'phase': 'rejected',
+              'writes_attempted': 0, 'ack_verified': False, 'readback_verified': False,
+              'physical_transition': False, 'desired_on': desired_on if type(desired_on) is bool else None,
+              'before_word': None, 'after_word': None, 'reason': None}
+    c = None; bus = None; held = False; journal = None; state = None
+    try:
+        need(exact(identity), 'IDENTITY_MISMATCH')
+        need(type(desired_on) is bool, 'INVALID_PAYLOAD')
+        serial = identity.get('serial_number') or identity.get('device_serial_number')
+        need(not serial or serial == SERIAL, 'TARGET_MISMATCH')
+        need(identity_check(identity) and port_check(identity), 'LOCAL_IDENTITY_OR_FTDI_MISMATCH')
+        fd = os.open(str(path) + '.lock', os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+        journal = os.fdopen(fd, 'a+')
+        fcntl.flock(journal, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        state = load_state(path)
+        need(commissioned(state), 'NOT_COMMISSIONED')
+        last = state['last_attempt']
+        if last and last['phase'] not in ('confirmed', 'observed_on'):
+            raise Rejected('UNCERTAIN_PREVIOUS_WRITE_SUPERVISED_ON_ONLY')
+        bus = lock_factory(FTDI_PORT)
+        held = bus.acquire(timeout=8)
+        need(held, 'RS485_BUSY')
+        if client_factory is None:
+            from pymodbus.client import ModbusSerialClient
+            client_factory = ModbusSerialClient
+        c = client_factory(port=FTDI_PORT, baudrate=BAUDRATE, bytesize=8,
+                           parity=PARITY, stopbits=STOP_BITS, timeout=1.2, retries=0)
+        need(c.connect() is True, 'FTDI_CONNECT_FAILED')
+        before, mode = read_words(c, 0, 2)
+        result['before_word'] = before
+        need(mode == 3 and before in (0, 2), 'HEATING_MODE_OR_EXPECTED_STATE_CHANGED')
+        desired = (before | 2) if desired_on else (before & ~2)
+        if desired == before:
+            sleep(0.5); need(read_words(c, 0, 2) == [before, mode], 'STATE_CHANGED_DURING_READ')
+            result.update(ok=True, phase='already_set', after_word=before, readback_verified=True,
+                          confirmed_at=now().isoformat(), commissioned=True)
+            return result
+        if last:
+            need((now() - utc(last['at'])).total_seconds() >= COOLDOWN, 'COOLDOWN_OR_CLOCK_ERROR')
+        # Same OFF guards as execute(): protection bits and water 10–85 °C. Never force.
+        if not desired_on:
+            sleep(0.12); status, loads = read_words(c, 128, 2)
+            need(status != 65535 and loads != 65535 and not status & (2 | 4 | 8 | 32)
+                 and not loads & (1 << 15), 'PROTECTION_ACTIVE_OR_UNKNOWN')
+            sleep(0.12); temps = [signed(w) for w in read_words(c, 104, 2)]
+            need(all(10 <= t <= 85 for t in temps), 'WATER_TEMPERATURE_GUARD')
+        need(identity_check(identity) and port_check(identity), 'LOCAL_IDENTITY_CHANGED')
+        sleep(0.12); need(read_words(c, 0, 2) == [before, mode], 'STATE_CHANGED_BEFORE_WRITE')
+        command_id = str(uuid4())
+        result['command_id'] = command_id
+        state['last_attempt'] = {'id': command_id, 'at': now().isoformat(), 'desired_on': desired_on, 'phase': 'attempted'}
+        save_state(state, path)
+        result['writes_attempted'] = 1
+        try:
+            r = c.write_register(address=0, value=desired, device_id=1)
+            result['ack_verified'] = bool(r is not None and not r.isError() and getattr(r, 'function_code', None) == 6
+                                          and getattr(r, 'address', None) == 0 and getattr(r, 'registers', None) == [desired])
+        except Exception:
+            pass
+        sleep(0.6); first = read_words(c, 0, 2)
+        sleep(0.6); second = read_words(c, 0, 2)
+        result['after_word'] = second[0]
+        need(result['ack_verified'] and first == second == [desired, mode], 'WRITE_OR_READBACK_NOT_CONFIRMED')
+        state['last_attempt']['phase'] = 'confirmed'
+        save_state(state, path)
+        result.update(ok=True, phase='confirmed', readback_verified=True, physical_transition=True,
+                      confirmed_at=now().isoformat(), commissioned=True)
+        return result
+    except Exception as exc:
+        if result['writes_attempted']:
+            result['phase'] = 'uncertain'
+            if state is not None and state['last_attempt'] and state['last_attempt']['id'] == result.get('command_id'):
+                try:
+                    state['last_attempt']['phase'] = 'uncertain'; save_state(state, path)
+                except Exception:
+                    pass
+        result['reason'] = str(exc) if isinstance(exc, Rejected) else type(exc).__name__
+        result['ok'] = False
+        return result
+    finally:
+        try:
+            if c is not None:
+                c.close()
+        except Exception:
+            pass
+        finally:
+            if held:
+                bus.release()
+            if journal is not None:
+                journal.close()

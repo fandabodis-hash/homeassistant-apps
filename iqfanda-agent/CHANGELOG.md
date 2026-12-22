@@ -1,11 +1,78 @@
 ﻿# TNG IQ FANDA Agent – poznámky k vydání
 
-## 0.1.243 – F114 preserve bool relay_on on hold
+## 0.1.249 – F114 preserve bool relay_on on hold
 
 - **F114 top:** při Hold před readbackem (např. `zigbee_device_not_available`)
-  už se **nevymaže** dříve známé `relay_on` bool. R198 heal / `original_top_claim`
-  tak nezůstane zaseknutý v `relay_on=null` smyčce.
-- Staví se na **0.1.242**. OTA jen po Fando ano (00015).
+  už se **nevymaže** dříve známé `relay_on` bool. R198 heal /
+  `original_top_claim` tak nezůstane zaseknutý v `relay_on=null` smyčce.
+- Staví se na **0.1.248**. Původně rezervované jako 0.1.243 (PR #113);
+  main mezitím posunulo tip, proto tento successor. OTA jen po Fando ano (00015).
+- Zachovává 0.1.248 a předchozí schopnosti. **Nenasazovat bez schválení.** Jen git/PR.
+
+## 0.1.248 – watty smartmetru SolaX z Feedin_Power
+
+- Profil `solax_x3_hybrid_g4` čte `smartmeter.vykon_celkem` z registrů 70–71
+  a fázové watty z 130–135. kWh měřiče zůstávají na 72/74/152/154.
+- Midea řízení 00019 se nemění; 0.1.248 je jen v seznamu podporovaných verzí.
+- Zachovává 0.1.247 a předchozí schopnosti. **Nenasazovat bez schválení.** Jen git/PR.
+
+## 0.1.247 – instalace třícestného ventilu Zigbee nebo Modbus RTU
+
+- Instalační vazby ventilu (čerpadlo, otevřít, zavřít, čidlo topné vody)
+  se uloží s volbou Zigbee nebo Modbus RTU a naběhne stejný zákon 0.1.246.
+- Jednotka bez instance ventilu zůstává idle, včetně 00019. Midea řízení
+  00019 se nemění; 0.1.247 je jen v seznamu podporovaných verzí.
+- 00013 dál používá historickou kontrolu Sonoff a facade. Ostatní jednotky
+  po instalaci nečekají na model MINI-ZB2GS.
+- Zachovává 0.1.246 a předchozí schopnosti. 0.1.243 zůstává rezervované
+  PR #113. **Nenasazovat bez schválení.** Jen git/PR.
+
+## 0.1.246 – třícestný směšovač otevírá až na setpoint
+
+- Univerzální zákon `three_point_mixing_valve` pro každou instalaci s tímto
+  ventilem (00013 i config-driven instance). 00019 bez instance ventilu
+  zůstává idle; Midea chování 00019 se nemění.
+- Čerpadlo okruhu vypnuté: zavírání na 0 % začne hned v tom cyklu. Poloha
+  0 % je až po doběhu CLOSE. Neznámý stav čerpadla ventil nedotkne.
+- Čerpadlo zapnuté: ventil postupně otevírá podle pulsu/pauzy, dokud přívod
+  za ventilem nedosáhne nastavené teploty. Uvnitř `[cíl−2, cíl]` už nedrží
+  polohu dřív, než byl setpoint dosažen.
+- Zdroj nestačí a 100 % nedosáhne setpointu: držet 100 %, dokud teplota
+  nedosáhne nebo nepřekročí setpoint. Potom pomalu přivírat a držet
+  0 až 2 °C pod setpointem mícháním se zpátečkou.
+- Přívod `>= 48 °C`: bezpečnostní kalibrace na 0 %, potom znovu otevírat.
+  Stávající stop už bere 48 °C jako mez; měnit na ostře nad 48 by tu mez
+  oslabilo. Cíl nad 45 °C Agent odmítne (`target_max_c` 45). Při legálním
+  cíli do 45 °C strop 45 °C dosažení setpointu neblokuje.
+  Tepelný heal bez pohybu motoru a ostatní schopnosti zůstávají.
+- Zachovává **0.1.245** zónu 1 na 00019 a **0.1.242** F114 R198 heal
+  (R198 `VERSION` = 0.1.246). 0.1.243 zůstává rezervované PR #113.
+  **Nenasazovat bez schválení.** Jen git/PR.
+
+## 0.1.245 – 00019 zóna 1 sleduje radiátorové čerpadlo
+
+- **Jen exact 00019** (UUID `648d4229-…`, site `980e5e5e-…`, SN `F800711-TNG-00019`).
+- Armed F171: čerpadlo ON → zóna 1 ON; čerpadlo OFF → zóna 1 OFF jen když
+  existující F169 OFF guards dovolí. Nikdy force OFF.
+- Pořadí: ON nejdřív zóna 1, pak čerpadlo. OFF nejdřív čerpadlo, pak zóna 1.
+- Zápis jen existující F169 FC06 holding 0 bit 1. Žádný setpoint, žádný
+  týdenní rozvrh, comfort/frost beze změny.
+- Zachovává **0.1.244** disarm/identity a **0.1.242** F114 R198 heal
+  (R198 `VERSION` = 0.1.245).
+- 0.1.243 zůstává rezervované otevřeným PR #113.
+  **Nenasazovat bez schválení.** Jen git/PR.
+
+## 0.1.244 – F175 disarm releases owned_identity_changed (00019)
+
+- **Jen exact 00019:** Cloud `phase=disarmed` se zpracuje *před* identity
+  checkem (`commission_id` / `pump_reg` / `room_reg`). Disarm uvolní
+  `owns_relay` i když Agent drží jiný `room_reg` než Cloud (00019 hold
+  chodba vs kuchyň, inventura 2026-12-20).
+- Zachovává **0.1.242** F114 R198 null `relay_on` heal (R198 `VERSION`
+  posunut na 0.1.244, aby heal zůstal aktivní).
+- Replay: `test_disarm_releases_live_00019_owned_identity_hold`.
+- Staví se na **0.1.242**. 0.1.243 je rezervované otevřeným PR #113.
+  **Nenasazovat bez schválení.** Jen git/PR.
 
 ## 0.1.242 – F114 R198 null relay_on auto-heal
 

@@ -1,7 +1,14 @@
 import tempfile,unittest,copy
 from datetime import datetime,timezone,timedelta
 from pathlib import Path
+from unittest.mock import patch
 import f171_midea_00019_thermostat as m
+
+def zone1_ok(identity, desired_on):
+    word = 2 if desired_on else 0
+    return {'ok': True, 'phase': 'already_set', 'desired_on': desired_on, 'reason': None,
+            'writes_attempted': 0, 'physical_transition': False, 'readback_verified': True,
+            'before_word': word, 'after_word': word}
 NOW=datetime(2026,11,28,2,0,tzinfo=timezone.utc)
 IDENT={'device_uuid':m.UUID,'site_id':m.SITE,'serial_number':m.SERIAL}
 PREG='a'*32;RREG='b'*32;KREG='d'*32
@@ -36,7 +43,9 @@ class HA:
         assert entity_id==m.PUMP;self.calls.append(desired_on)
         if not self.fail:self.on=desired_on
 class T(unittest.TestCase):
-    def setUp(self):self.tmp=tempfile.TemporaryDirectory();self.p=Path(self.tmp.name)/'s.json';self.h=HA();self.c=copy.deepcopy(C)
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory();self.p=Path(self.tmp.name)/'s.json';self.h=HA();self.c=copy.deepcopy(C)
+        self._zone=patch.object(m,'follow_zone1',side_effect=zone1_ok);self._zone.start();self.addCleanup(self._zone.stop)
     def tearDown(self):self.tmp.cleanup()
     def run_cycle(self):return m.cycle(IDENT,cloud(self.c),self.h,now=NOW,state_path=self.p,wait=lambda _:None)
     def arm(self):self.assertTrue(self.run_cycle()['shadow_ready']);self.assertEqual(self.h.calls,[]);self.c['phase']='armed';return self.run_cycle()

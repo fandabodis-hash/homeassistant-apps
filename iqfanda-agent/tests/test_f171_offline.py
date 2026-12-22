@@ -40,7 +40,8 @@ class TestOffline(unittest.TestCase):
                 with patch.object(m.time,'sleep',side_effect=EndCycle):
                     with self.assertRaises(EndCycle): m.run_forever()
                 return m.load_state(state)
-            with patch.object(cache_module,'DEVICE_CONFIG_PATH',identity), patch.object(cache_module,'CLOUD_CONFIG_PATH',config), patch.object(m,'STATE_PATH',state), patch.dict(sys.modules,{'device_config':cache_module,'zigbee_manager':ha}), patch.object(cache_module,'fetch_cloud_config',side_effect=AssertionError('WAN_FORBIDDEN')) as fetch, patch.object(request,'urlopen',side_effect=AssertionError('WAN_FORBIDDEN')) as url, patch.object(socket,'create_connection',side_effect=AssertionError('WAN_FORBIDDEN')) as connect, patch.object(socket.socket,'connect',side_effect=AssertionError('WAN_FORBIDDEN')) as connect2:
+            from test_f171_midea_00019_thermostat import zone1_ok
+            with patch.object(cache_module,'DEVICE_CONFIG_PATH',identity), patch.object(cache_module,'CLOUD_CONFIG_PATH',config), patch.object(m,'STATE_PATH',state), patch.object(m,'follow_zone1',side_effect=zone1_ok), patch.dict(sys.modules,{'device_config':cache_module,'zigbee_manager':ha}), patch.object(cache_module,'fetch_cloud_config',side_effect=AssertionError('WAN_FORBIDDEN')) as fetch, patch.object(request,'urlopen',side_effect=AssertionError('WAN_FORBIDDEN')) as url, patch.object(socket,'create_connection',side_effect=AssertionError('WAN_FORBIDDEN')) as connect, patch.object(socket.socket,'connect',side_effect=AssertionError('WAN_FORBIDDEN')) as connect2:
                 self.assertTrue(cycle_once()['shadow_ready']); self.assertEqual(ha.calls,[])
                 # Settings already synced/armed locally BEFORE the outage. From
                 # here the file stays unchanged, including across repeated starts.
@@ -50,7 +51,7 @@ class TestOffline(unittest.TestCase):
                 ha.room=20.8;self.assertTrue(cycle_once()['relay_on']);self.assertEqual(ha.calls,[True])
                 ha.room=21;self.assertFalse(cycle_once()['relay_on']);self.assertEqual(ha.calls,[True,False])
                 # Reload module to reset its in-memory locks and simulated process state.
-                importlib.reload(m);m.STATE_PATH=state
+                importlib.reload(m);m.STATE_PATH=state;m.follow_zone1=zone1_ok
                 ha.room=20.7;self.assertTrue(cycle_once()['physical_control_active']);self.assertEqual(ha.calls,[True,False,True])
                 self.assertEqual(config.read_bytes(),cached)
                 ha.stale=True;ha.room=25;s=cycle_once();self.assertFalse(s['physical_control_active']);self.assertEqual(s['reason'],'room_measurement_stale');self.assertEqual(ha.calls,[True,False,True])

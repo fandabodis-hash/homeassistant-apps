@@ -1,11 +1,13 @@
-"""F175 / Agent 0.1.241: selectable sensor, ±hyst/2, min dwell, sensor fail-safe (00019 only)."""
+"""F175 / Agent 0.1.244: selectable sensor, ±hyst/2, min dwell, sensor fail-safe (00019 only)."""
 import copy
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest.mock import patch
 
 import f171_midea_00019_thermostat as m
+from test_f171_midea_00019_thermostat import zone1_ok
 
 NOW = datetime(2026, 12, 14, 21, 0, tzinfo=timezone.utc)
 IDENT = {"device_uuid": m.UUID, "site_id": m.SITE, "serial_number": m.SERIAL}
@@ -189,6 +191,9 @@ class F175Cycle(unittest.TestCase):
         self.h = HA()
         self.c = copy.deepcopy(C)
         self.now = NOW
+        self._zone = patch.object(m, "follow_zone1", side_effect=zone1_ok)
+        self._zone.start()
+        self.addCleanup(self._zone.stop)
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -328,6 +333,39 @@ class F175Cycle(unittest.TestCase):
         s = self.arm()
         self.assertEqual(s["regulation"], "dual_kitchen_or_hallway_on_kitchen_off")
         self.assertTrue(s["desired_on"])
+
+    def test_armed_room_reg_change_still_holds_identity(self):
+        # Identity hold remains while Cloud is still armed.
+        self.c["regulation_sensor"] = "hallway"
+        self.c["room_reg"] = RREG
+        s = self.arm()
+        self.assertTrue(s["owns_relay"])
+        self.c.update(regulation_sensor="kitchen", room_reg=KREG, revision=2)
+        held = self.run_cycle()
+        self.assertEqual(held.get("reason"), "owned_identity_changed")
+        self.assertTrue(held.get("owns_relay"))
+        self.assertEqual(held.get("status"), "hold")
+
+    def test_disarm_releases_owned_identity_when_room_reg_diverged(self):
+        # Arm hallway, then Cloud switches kitchen identity while owning, then disarm.
+        self.c["regulation_sensor"] = "hallway"
+        self.c["room_reg"] = RREG
+        self.h.kitchen = 22.0
+        self.h.hallway = 10.0
+        s = self.arm()
+        self.assertTrue(s["owns_relay"])
+        self.c.update(regulation_sensor="kitchen", room_reg=KREG, revision=2)
+        held = self.run_cycle()
+        self.assertEqual(held.get("reason"), "owned_identity_changed")
+        self.assertTrue(held.get("owns_relay"))
+        self.c.update(phase="disarmed", automation_enabled=False, revision=3)
+        released = self.run_cycle()
+        self.assertFalse(released["owns_relay"], released)
+        self.assertEqual(released["status"], "disarmed")
+        self.assertEqual(released["reason"], "explicit_disarm_no_write")
+        self.assertEqual(released["room_reg"], KREG)
+        self.assertEqual(released["phase"], "disarmed")
+        self.assertEqual(self.h.calls, [True])
 
 
 if __name__ == "__main__":
