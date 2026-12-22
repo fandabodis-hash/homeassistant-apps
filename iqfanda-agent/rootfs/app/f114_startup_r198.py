@@ -15,7 +15,7 @@ from pathlib import Path
 
 import f114_power_recovery_r197 as prior
 
-VERSION = '0.1.246'
+VERSION = '0.1.247'
 IDENTITY = prior.IDENTITY
 PUMP = prior.PUMP
 PAIR = prior.PAIR

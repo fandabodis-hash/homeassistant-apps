@@ -1,5 +1,16 @@
 ﻿# TNG IQ FANDA Agent – poznámky k vydání
 
+## 0.1.247 – instalace třícestného ventilu Zigbee nebo Modbus RTU
+
+- Instalační vazby ventilu (čerpadlo, otevřít, zavřít, čidlo topné vody)
+  se uloží s volbou Zigbee nebo Modbus RTU a naběhne stejný zákon 0.1.246.
+- Jednotka bez instance ventilu zůstává idle, včetně 00019. Midea řízení
+  00019 se nemění; 0.1.247 je jen v seznamu podporovaných verzí.
+- 00013 dál používá historickou kontrolu Sonoff a facade. Ostatní jednotky
+  po instalaci nečekají na model MINI-ZB2GS.
+- Zachovává 0.1.246 a předchozí schopnosti. 0.1.243 zůstává rezervované
+  PR #113. **Nenasazovat bez schválení.** Jen git/PR.
+
 ## 0.1.246 – třícestný směšovač otevírá až na setpoint
 
 - Univerzální zákon `three_point_mixing_valve` pro každou instalaci s tímto

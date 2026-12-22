@@ -3760,7 +3760,9 @@ def execute_zigbee_servo_local_enable_v1(
                     valve.paths.config.unlink()
                 except OSError:
                     pass
-            result = valve.enable(identity=identity, payload=arm_payload)
+            # 0.1.247: install bindings arm the existing 0.1.246 law.
+            # 00013 keeps the historic enable() preflight above.
+            result = valve.arm_installed_instance(identity)
             phase = "mixing_valve_v1_enabled"
     except Exception as exc:
         code = str(exc)
