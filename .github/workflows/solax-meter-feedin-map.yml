@@ -1,0 +1,32 @@
+name: SolaX meter feed-in map
+
+on:
+  pull_request:
+    paths:
+      - 'iqfanda-agent/rootfs/app/communication/inverter_profiles/solax_x3_hybrid_g4.json'
+      - 'iqfanda-agent/tests/test_solax_meter_feedin_map.py'
+      - 'iqfanda-agent/tests/fixtures/diag-00014-grid-meter-watts-20261222-181253.json'
+      - '.github/workflows/solax-meter-feedin-map.yml'
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  solax-meter-map:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Fetch base profile for the register replay
+        run: git fetch origin main
+      - name: Replay SolaX meter map against the 18:12 telemetry
+        env:
+          PYTHONPATH: iqfanda-agent/rootfs/app
+        run: python -m unittest -v iqfanda-agent/tests/test_solax_meter_feedin_map.py
