@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="cs">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>TNG IQ FANDA</title>
+  <style>
+    :root { color-scheme: dark; }
+    html, body { margin: 0; min-height: 100%; background: #22262e; color: #eaf8ff; font-family: Arial, sans-serif; }
+    .customer-app-shell { min-height: 100vh; display: grid; grid-template-rows: auto 1fr auto; }
+    header { display: flex; justify-content: space-between; align-items: center; padding: 14px 22px; background: #1b1f27; border-bottom: 1px solid #323846; }
+    header strong { font-size: 22px; letter-spacing: .04em; }
+    .meta { color: #b7c3d0; font-size: 13px; }
+    .badge { border: 1px solid #3d8f6e; color: #9be7c4; border-radius: 999px; padding: 4px 10px; font-size: 12px; }
+    .customer-home-system-map { display: grid; grid-template-columns: 280px minmax(420px, 1fr) 280px; grid-template-rows: 1fr 1fr; gap: 16px; padding: 18px 22px 12px; min-height: 0; }
+    .customer-home-module, .customer-home-house-node, .f49-r31-home-hp-card, .iqf-generator-klient {
+      background: #2c313b; border: 1px solid rgba(180,195,214,.14); border-radius: 12px; padding: 14px; box-sizing: border-box;
+    }
+    .customer-home-module-kicker, .kicker { display: block; color: #9fb0c3; font-size: 12px; text-transform: uppercase; letter-spacing: .08em; margin-bottom: 8px; }
+    .customer-home-pv-live-value, .metric { display: flex; justify-content: space-between; gap: 12px; margin-top: 8px; }
+    .metric small, .customer-home-pv-live-value small { color: #b7c3d0; }
+    .metric strong, .customer-home-pv-live-value strong { font-size: 22px; }
+    .customer-home-house-node { grid-column: 2; grid-row: 1 / span 2; display: flex; flex-direction: column; justify-content: center; align-items: center; text-align: center; }
+    .house-title { font-size: 28px; margin: 8px 0 18px; }
+    .customer-home-house-climate, .customer-home-house-consumption { display: flex; gap: 18px; margin-top: 10px; }
+    .customer-home-house-climate-item, .customer-home-house-consumption > div { min-width: 120px; }
+    .customer-home-module-solar { grid-column: 1; grid-row: 1; }
+    .customer-home-module-battery { grid-column: 1; grid-row: 2; }
+    .customer-home-module-smart { grid-column: 3; grid-row: 1; }
+    .iqf-generator-klient { grid-column: 3; grid-row: 2; }
+    .f49-r31-home-hp-card { margin: 0 22px 12px; }
+    .f49-r31-home-hp-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+    .controls { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+    button[disabled] { opacity: .45; cursor: not-allowed; background: #3a4150; color: #d5deea; border: 1px solid #4a5364; border-radius: 8px; padding: 8px 12px; }
+    .customer-bottom-navigation { display: flex; justify-content: space-around; padding: 12px; background: #1b1f27; border-top: 1px solid #323846; color: #9fb0c3; }
+    .bad { color: #ffb4b4; }
+    .weather { margin-top: 12px; color: #c9d6e5; }
+    @media (max-width: 1100px) {
+      .customer-home-system-map { grid-template-columns: 1fr; }
+      .customer-home-house-node, .customer-home-module-solar, .customer-home-module-battery, .customer-home-module-smart, .iqf-generator-klient { grid-column: auto; grid-row: auto; }
+    }
+  </style>
+</head>
+<body>
+  <div class="customer-app-shell" data-display-kiosk="portal-schema" data-read-only="true">
+    <header>
+      <div>
+        <strong>TNG IQ FANDA</strong>
+        <div class="meta" id="meta">Načítám schéma domu…</div>
+      </div>
+      <div class="badge">Jen čtení · ovládání vypnuté</div>
+    </header>
+    <section class="customer-home-system-map" data-tng-r75-pilot="true">
+      <article class="customer-home-module customer-home-module-solar customer-home-module-solar-separated">
+        <span class="customer-home-module-kicker">Fotovoltaika</span>
+        <strong class="customer-home-pv-model" id="pv-model">FV systém</strong>
+        <div class="customer-home-pv-live-value"><small>Aktuální výkon</small><strong id="pv-power">—</strong></div>
+        <div class="metric"><small>Střídač</small><strong id="inv-power">—</strong></div>
+      </article>
+      <article class="customer-home-module customer-home-module-battery">
+        <span class="customer-home-module-kicker">Baterie</span>
+        <div class="metric"><small>SOC</small><strong id="battery-soc">—</strong></div>
+        <div class="metric"><small>Výkon</small><strong id="battery-power">—</strong></div>
+        <div class="controls">
+          <button type="button" disabled>Nabíjení</button>
+          <button type="button" disabled>Vybíjení</button>
+        </div>
+      </article>
+      <article class="customer-home-house-node">
+        <span class="customer-home-module-kicker">Objekt</span>
+        <div class="house-title" id="house-name">Dům</div>
+        <div class="customer-home-house-climate">
+          <div class="customer-home-house-climate-item"><small>Teplota</small><div><strong id="indoor-temp">—</strong></div></div>
+          <div class="customer-home-house-climate-item"><small>Vlhkost</small><div><strong id="indoor-humidity">—</strong></div></div>
+        </div>
+        <div class="customer-home-house-consumption">
+          <div><small>Spotřeba</small><div><strong id="house-load">—</strong></div></div>
+        </div>
+        <div class="weather" id="weather"></div>
+      </article>
+      <article class="customer-home-module customer-home-module-smart">
+        <span class="customer-home-module-kicker">Chytré řízení</span>
+        <div class="metric"><small>Aktuální příkon</small><strong id="smart-load">—</strong></div>
+        <div class="controls"><button type="button" disabled>Nastavení řízení</button></div>
+      </article>
+      <article class="customer-home-module customer-home-module-grid iqf-generator-klient">
+        <div class="iqf-generator-klient-hlavicka"><strong class="iqf-generator-nazev">Kogenerační jednotka</strong></div>
+        <p class="iqf-generator-nenapojeno" id="generator-state">Modul je ve schématu. Ovládání na displeji není dostupné.</p>
+      </article>
+    </section>
+    <article class="f49-r31-home-hp-card" data-f49-r31-customer-home-hp="true">
+      <span class="kicker">Vytápění · Tepelné čerpadlo</span>
+      <div class="f49-r31-home-hp-grid">
+        <div class="metric"><small>Příkon</small><strong id="hp-prikon">—</strong></div>
+        <div class="metric"><small>Stav</small><strong id="hp-state">Jen čtení</strong></div>
+      </div>
+      <div class="controls">
+        <button type="button" disabled>Topení</button>
+        <button type="button" disabled>TUV</button>
+        <button type="button" disabled>Uložit</button>
+      </div>
+    </article>
+    <nav class="customer-bottom-navigation">
+      <span>Systém</span><span>Historie</span><span>Nastavení vypnuté</span>
+    </nav>
+  </div>
+  <script>
+    const meta = document.getElementById("meta");
+    function text(id, value) { document.getElementById(id).textContent = value; }
+    function fmt(value, unit) {
+      if (value === null || value === undefined || value === "") return "—";
+      const number = Number(value);
+      const shown = Number.isFinite(number) ? number.toLocaleString("cs-CZ", { maximumFractionDigits: 1 }) : String(value);
+      return unit ? shown + " " + unit : shown;
+    }
+    function valuesOf(portal) {
+      const map = {};
+      const lists = [];
+      if (Array.isArray(portal.values)) lists.push(portal.values);
+      if (portal.photovoltaic && Array.isArray(portal.photovoltaic.entities)) lists.push(portal.photovoltaic.entities);
+      lists.forEach(function (list) {
+        list.forEach(function (item) {
+          if (item && item.entity_key) map[item.entity_key] = item;
+        });
+      });
+      return map;
+    }
+    function reading(map, key) {
+      const item = map[key];
+      if (!item) return { value: null, unit: "" };
+      return { value: item.value, unit: item.unit || "" };
+    }
+    function prikon(portal, map) {
+      const schema = portal.heat_pump_schema || {};
+      const values = schema.values || schema;
+      const meter = values["current-electric-power"] || values.current_electric_power;
+      if (meter && typeof meter === "object" && meter.has_value) return fmt(meter.value != null ? meter.value : meter.state, "W");
+      const local = reading(map, "tepelne_cerpadlo.prikon");
+      if (local.value != null) return fmt(local.value, local.unit || "W");
+      return "—";
+    }
+    function render(portal, path) {
+      const overview = portal.overview || {};
+      const modules = Array.isArray(overview.modules) ? overview.modules : [];
+      const pv = modules.find(function (item) { return item && item.module_key === "photovoltaic"; }) || {};
+      const map = valuesOf(portal);
+      meta.textContent = (portal.house_serial || overview.serial_number || "") + " · " + path + " · schéma portálu · jen čtení";
+      meta.className = "meta";
+      text("house-name", overview.site_name || portal.house_name || "Dům");
+      text("pv-model", [pv.manufacturer, pv.model].filter(Boolean).join(" ") || "FV systém");
+      const pvPower = reading(map, "stridac.vykon_celkem");
+      const load = reading(map, "spotreba.vykon_celkem");
+      const soc = reading(map, "baterie.soc");
+      const batt = reading(map, "baterie.vykon");
+      const temp = reading(map, "budova.vnitrni_teplota");
+      const humidity = reading(map, "budova.vnitrni_vlhkost");
+      text("pv-power", fmt(pvPower.value, pvPower.unit || "W"));
+      text("inv-power", fmt(pvPower.value, pvPower.unit || "W"));
+      text("battery-soc", fmt(soc.value, soc.unit || "%"));
+      text("battery-power", fmt(batt.value, batt.unit || "W"));
+      text("indoor-temp", fmt(temp.value, temp.unit || "°C"));
+      text("indoor-humidity", fmt(humidity.value, humidity.unit || "%"));
+      text("house-load", fmt(load.value, load.unit || "W"));
+      text("smart-load", fmt(load.value, load.unit || "W"));
+      text("hp-prikon", prikon(portal, map));
+      const weather = overview.weather && overview.weather.current ? overview.weather.current : null;
+      text("weather", weather && weather.temperature != null ? ("Venku " + fmt(weather.temperature, "°C")) : "");
+      document.querySelectorAll("button").forEach(function (button) { button.disabled = true; });
+    }
+    async function loadPortal() {
+      const target = await fetch("/display/v1/target").then(function (r) { return r.json(); });
+      if (!target.paired) {
+        meta.textContent = "Display není spárovaný.";
+        return;
+      }
+      const lanUrl = "http://" + target.house_lan_ip + ":" + target.lan_port + "/display/v1/schema";
+      try {
+        if (!target.house_lan_ip) throw new Error("no lan ip");
+        const lan = await fetch(lanUrl, { headers: { "X-Display-Token": target.lan_token } });
+        if (!lan.ok) throw new Error("lan " + lan.status);
+        const schema = await lan.json();
+        if (schema.house_device_uuid !== target.house_device_uuid) throw new Error("lan identity");
+        const portal = schema.portal || schema;
+        if ((portal.read_only !== true && schema.read_only !== true) || (portal.control_allowed !== false && schema.control_allowed !== false)) {
+          throw new Error("not read-only");
+        }
+        if (!portal.values && schema.values) portal.values = schema.values;
+        if (!portal.overview && schema.portal && schema.portal.overview) portal.overview = schema.portal.overview;
+        try {
+          const extra = await fetch("/display/v1/internet-portal");
+          if (extra.ok) {
+            const remote = await extra.json();
+            if (remote && remote.read_only === true && remote.control_allowed === false) {
+              if (remote.heat_pump_schema) portal.heat_pump_schema = remote.heat_pump_schema;
+              if (remote.overview && remote.overview.weather) {
+                portal.overview = portal.overview || {};
+                portal.overview.weather = remote.overview.weather;
+              }
+              if (remote.overview && remote.overview.site_name && !(portal.overview && portal.overview.site_name)) {
+                portal.overview = portal.overview || {};
+                portal.overview.site_name = remote.overview.site_name;
+              }
+            }
+          }
+        } catch (overlayErr) {}
+        render(portal, "LAN");
+        return;
+      } catch (err) {
+        const remote = await fetch("/display/v1/internet-portal");
+        if (!remote.ok) {
+          meta.textContent = "Dům není dostupný ani na LAN, ani přes internet.";
+          meta.className = "meta bad";
+          return;
+        }
+        render(await remote.json(), "internet");
+      }
+    }
+    loadPortal();
+    setInterval(loadPortal, 15000);
+  </script>
+</body>
+</html>

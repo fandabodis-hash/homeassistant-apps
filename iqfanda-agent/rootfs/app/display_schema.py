@@ -140,6 +140,163 @@ def build_house_schema(
     }
 
 
+def _runtime_modules(cloud_config: dict) -> list[dict]:
+    runtime = cloud_config.get("module_runtime_configurations")
+    modules: list[dict] = []
+    if isinstance(runtime, list):
+        for item in runtime:
+            if isinstance(item, dict) and item.get("module_key"):
+                modules.append(item)
+    if modules:
+        return modules
+    for key in module_keys_from_config(cloud_config):
+        modules.append({"module_key": key, "module_type": key, "name": key, "status": "unknown", "configuration": {}})
+    return modules
+
+
+def _module_values_from_runtime(item: dict) -> dict:
+    configuration = item.get("configuration") if isinstance(item.get("configuration"), dict) else {}
+    key = str(item.get("module_key") or "")
+    if key == "building":
+        indoor = configuration.get("indoor_climate") if isinstance(configuration.get("indoor_climate"), dict) else {}
+        return {
+            "building_type": configuration.get("building_type"),
+            "grid_connected": configuration.get("grid_connected"),
+            "main_breaker_phases": configuration.get("main_breaker_phases"),
+            "main_breaker_current_a": configuration.get("main_breaker_current_a"),
+            "indoor_temperature": indoor.get("temperature_entity"),
+            "indoor_humidity": indoor.get("humidity_entity"),
+        }
+    if key == "photovoltaic":
+        communication = configuration.get("communication") if isinstance(configuration.get("communication"), dict) else {}
+        return {
+            "manufacturer": item.get("manufacturer"),
+            "model": item.get("model"),
+            "nominal_ac_power_kw": configuration.get("nominal_ac_power_kw"),
+            "pv_array_power_kwp": configuration.get("pv_array_power_kwp"),
+            "battery_capacity_kwh": configuration.get("battery_capacity_kwh"),
+            "communication_type": communication.get("type") or item.get("communication_type"),
+        }
+    return {}
+
+
+def _entities_for_module(values: list[dict], module_key: str) -> list[dict]:
+    entities = []
+    for item in values:
+        if not isinstance(item, dict):
+            continue
+        if str(item.get("module_key") or "") != module_key:
+            continue
+        entities.append(
+            {
+                "entity_key": item.get("entity_key"),
+                "value": item.get("value"),
+                "unit": item.get("unit"),
+                "quality": item.get("quality"),
+                "module_key": module_key,
+            }
+        )
+    return entities
+
+
+def build_portal_bundle(
+    *,
+    schema: dict,
+    cloud_config: dict | None = None,
+    source: str | None = None,
+) -> dict:
+    """Portal-shaped read model for the paired house. No control fields."""
+    cloud_config = cloud_config if isinstance(cloud_config, dict) else {}
+    values = schema.get("values") if isinstance(schema.get("values"), list) else []
+    runtime = _runtime_modules(cloud_config)
+    modules = []
+    for item in runtime:
+        key = str(item.get("module_key") or "")
+        modules.append(
+            {
+                "module_key": key,
+                "module_type": item.get("module_type") or key,
+                "name": item.get("name") or key,
+                "status": item.get("status") or "unknown",
+                "manufacturer": item.get("manufacturer"),
+                "model": item.get("model"),
+                "values": _module_values_from_runtime(item),
+            }
+        )
+    if not modules:
+        for key in schema.get("module_keys") or []:
+            modules.append(
+                {
+                    "module_key": str(key),
+                    "module_type": str(key),
+                    "name": str(key),
+                    "status": "unknown",
+                    "manufacturer": None,
+                    "model": None,
+                    "values": {},
+                }
+            )
+    site_id = str(
+        schema.get("site_id")
+        or cloud_config.get("site_id")
+        or ""
+    )
+    overview = {
+        "device_uuid": schema.get("house_device_uuid"),
+        "serial_number": schema.get("house_serial"),
+        "device_status": schema.get("device_status") or "online",
+        "site_id": site_id,
+        "site_name": schema.get("site_name") or cloud_config.get("site_name") or schema.get("house_name"),
+        "site_type": schema.get("site_type") or "house",
+        "modules": modules,
+        "connections": [],
+        "weather": schema.get("weather"),
+    }
+    photovoltaic = {
+        "device_uuid": schema.get("house_device_uuid"),
+        "serial_number": schema.get("house_serial"),
+        "module_key": "photovoltaic",
+        "entities": _entities_for_module(values, "photovoltaic")
+        or [item for item in values if isinstance(item, dict)],
+        "entity_count": 0,
+    }
+    photovoltaic["entity_count"] = len(photovoltaic["entities"])
+    bundle = {
+        "read_only": True,
+        "control_allowed": False,
+        "source": source or schema.get("source") or "lan",
+        "house_serial": schema.get("house_serial"),
+        "house_device_uuid": schema.get("house_device_uuid"),
+        "house_name": schema.get("house_name"),
+        "site_id": site_id,
+        "display_serial": schema.get("display_serial"),
+        "display_device_uuid": schema.get("display_device_uuid"),
+        "software_version": schema.get("software_version"),
+        "module_keys": list(schema.get("module_keys") or [item["module_key"] for item in modules]),
+        "values": values,
+        "overview": overview,
+        "photovoltaic": photovoltaic,
+        "heat_pump_schema": schema.get("heat_pump_schema") if isinstance(schema.get("heat_pump_schema"), dict) else {},
+        "generated_at": schema.get("generated_at") or datetime.now(timezone.utc).isoformat(),
+    }
+    return bundle
+
+
+def portal_from_schema(schema: dict, cloud_config: dict | None = None) -> dict:
+    if not isinstance(schema, dict):
+        raise ValueError("schema missing")
+    if schema.get("read_only") is not True or schema.get("control_allowed") is not False:
+        raise PermissionError("schema is not read-only")
+    existing = schema.get("portal")
+    if isinstance(existing, dict) and existing.get("overview"):
+        portal = dict(existing)
+        portal["read_only"] = True
+        portal["control_allowed"] = False
+        portal["source"] = schema.get("source") or portal.get("source")
+        return portal
+    return build_portal_bundle(schema=schema, cloud_config=cloud_config, source=schema.get("source"))
+
+
 def load_local_house_schema(
     *,
     device_path: Path,
@@ -152,9 +309,12 @@ def load_local_house_schema(
     if pairing is None or pairing.get("role") != "house":
         raise PermissionError("unit is not paired as a house display source")
     communication = _read_json(communication_path)
-    return build_house_schema(
+    schema = build_house_schema(
         identity=identity,
         cloud_config=cloud_config,
         communication=communication,
         pairing=pairing,
     )
+    schema["site_id"] = identity.get("site_id") or cloud_config.get("site_id")
+    schema["portal"] = build_portal_bundle(schema=schema, cloud_config=cloud_config, source="lan")
+    return schema

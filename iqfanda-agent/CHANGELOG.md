@@ -1,5 +1,13 @@
 ﻿# TNG IQ FANDA Agent – poznámky k vydání
 
+## 0.1.251 – display ukazuje schéma portálu domu
+
+- Spárovaný display na `http://<display>:8100/` ukáže stejné živé schéma portálu domu, ne tabulku hodnot.
+- Čtení zůstává jen pro čtení. Ovládací prvky jsou vypnuté. Display nedostane uživatelské heslo ani právo řízení.
+- Nejdřív LAN domu, při selhání internet. Zachovává 0.1.250 a předchozí schopnosti.
+- Midea řízení 00019 se nemění; 0.1.251 je jen v seznamu podporovaných verzí.
+- Otevřený F114 kandidát drží 0.1.249. **Nenasazovat bez schválení.** Jen git/PR.
+
 ## 0.1.250 – univerzální display, LAN a potom internet
 
 - Spárovaná domácí jednotka servíruje na portu 8100 jen čtení živého schématu.

@@ -101,7 +101,20 @@ class DisplayReplay(unittest.TestCase):
             json.dumps(
                 {
                     "device_uuid": HOUSE_UUID,
+                    "site_id": "1ebc9f57-15e3-42e6-a418-cfdf6fd598e2",
                     "active_modules": self.fixture["module_keys"],
+                    "module_runtime_configurations": [
+                        {
+                            "module_key": key,
+                            "module_type": key,
+                            "name": key,
+                            "status": "verified",
+                            "manufacturer": "deye" if key == "photovoltaic" else None,
+                            "model": "3xDEYE LV off grid" if key == "photovoltaic" else None,
+                            "configuration": {"grid_connected": False} if key == "building" else {},
+                        }
+                        for key in self.fixture["module_keys"]
+                    ],
                     "settings": {
                         "display_pairing_v1": _pairing(
                             "house",
@@ -158,6 +171,15 @@ class DisplayReplay(unittest.TestCase):
             self.assertEqual(values["budova.vnitrni_teplota"], 22.4)
             self.assertIn("photovoltaic", schema["module_keys"])
             self.assertIn("heat_pump", schema["module_keys"])
+            portal = schema["portal"]
+            self.assertTrue(portal["read_only"])
+            self.assertFalse(portal["control_allowed"])
+            self.assertEqual(portal["overview"]["serial_number"], "F800711-TNG-00011")
+            self.assertEqual(portal["overview"]["site_id"], "1ebc9f57-15e3-42e6-a418-cfdf6fd598e2")
+            portal_values = {item["entity_key"]: item["value"] for item in portal["values"]}
+            self.assertEqual(portal_values["baterie.soc"], 37.0)
+            self.assertEqual(portal_values["spotreba.vykon_celkem"], 224)
+            self.assertEqual(portal_values["budova.vnitrni_teplota"], 22.4)
 
             post = request.Request(
                 "http://127.0.0.1:%s/display/v1/schema" % self.house_port,
@@ -237,6 +259,16 @@ class DisplayReplay(unittest.TestCase):
             values = {item["entity_key"]: item["value"] for item in schema["values"]}
             self.assertEqual(values["baterie.soc"], 37.0)
             self.assertEqual(values["stridac.vykon_celkem"], 224)
+            status, portal = self._get("http://127.0.0.1:%s/display/v1/internet-portal" % self.display_port)
+            self.assertEqual(status, 200)
+            self.assertEqual(portal["source"], "internet")
+            self.assertTrue(portal["read_only"])
+            self.assertFalse(portal["control_allowed"])
+            portal_values = {item["entity_key"]: item["value"] for item in portal["values"]}
+            self.assertEqual(portal_values["baterie.soc"], 37.0)
+            self.assertEqual(portal_values["spotreba.vykon_celkem"], 224)
+            self.assertEqual(portal_values["budova.vnitrni_teplota"], 22.4)
+            self.assertIn("overview", portal)
         finally:
             if house is not None:
                 house.shutdown()
@@ -262,6 +294,34 @@ class DisplayReplay(unittest.TestCase):
         )
         self.assertEqual(pairing["house_serial"], "F800711-TNG-00030")
         self.assertEqual(pairing["display_serial"], "F800711-TNG-00031")
+
+    def test_kiosk_is_portal_schema_not_value_table(self):
+        pairing = _pairing("display", HOUSE_UUID, "F800711-TNG-00011", DISPLAY_UUID, "F800711-TNG-00021")
+        (self.display_root / "cloud-config.json").write_text(
+            json.dumps({"settings": {"display_pairing_v1": pairing}}),
+            encoding="utf-8",
+        )
+        (self.display_root / "device.json").write_text(json.dumps({"device_uuid": DISPLAY_UUID}), encoding="utf-8")
+        server = self._start(self.display_port, self.display_root)
+        try:
+            req = request.Request("http://127.0.0.1:%s/" % self.display_port)
+            with request.urlopen(req, timeout=3) as response:
+                html = response.read().decode("utf-8")
+            self.assertIn("data-display-kiosk=\"portal-schema\"", html)
+            self.assertIn("Fotovoltaika", html)
+            self.assertIn("Baterie", html)
+            self.assertIn("Tepelné čerpadlo", html)
+            self.assertIn("Kogenerační jednotka", html)
+            self.assertIn("Chytré řízení", html)
+            self.assertIn("disabled", html)
+            self.assertNotIn("<table>", html)
+            self.assertNotIn("password", html.lower())
+            portal_req = request.Request("http://127.0.0.1:%s/portal" % self.display_port)
+            with request.urlopen(portal_req, timeout=3) as response:
+                self.assertEqual(response.status, 200)
+        finally:
+            server.shutdown()
+            server.server_close()
 
     def test_unpaired_unit_does_not_publish_schema(self):
         (self.house_root / "cloud-config.json").write_text(json.dumps({"settings": {}}), encoding="utf-8")
