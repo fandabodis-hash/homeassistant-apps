@@ -8,6 +8,7 @@ from command_worker import main as command_worker_main
 from manual_battery_runtime import main as local_battery_runtime_main
 from communication.communication_manager import main as communication_manager_main
 from device_config import main as device_config_main
+from display_server import main as display_server_main
 from heartbeat import main as heartbeat_main
 from host.access_point_manager import access_point_manager
 from host.iqf_host_api import main as host_api_main
@@ -62,6 +63,12 @@ def spustit_installer_api() -> None:
     """Spusti lokalni HTTP API Installeru."""
 
     spustit_api()
+
+
+def spustit_display_server() -> None:
+    """Spusti read-only LAN display. Nemeni rizeni jednotky."""
+
+    display_server_main()
 
 
 def spustit_host_api() -> None:
@@ -483,6 +490,12 @@ def main() -> None:
         nazev="f47-00013-local-pumps-r87",
     )
 
+    display_thread = vytvorit_vlakno(
+        cil=spustit_display_server,
+        nazev="display-server",
+    )
+
+    display_thread.start()
     device_config_thread.start()
     heartbeat_thread.start()
     local_battery_thread.start()
@@ -509,6 +522,7 @@ def main() -> None:
             "installer-api": installer_api_thread,
             "host-api": host_api_thread,
             "access-point-manager": access_point_thread,
+            "display-server": display_thread,
             "device-config-sync": device_config_thread,
             "heartbeat": heartbeat_thread,
             "command-worker": command_worker_thread,

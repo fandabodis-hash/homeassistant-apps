@@ -1,0 +1,30 @@
+name: Universal display pairing
+
+on:
+  pull_request:
+    paths:
+      - "iqfanda-agent/rootfs/app/display_schema.py"
+      - "iqfanda-agent/rootfs/app/display_server.py"
+      - "iqfanda-agent/rootfs/app/startup.py"
+      - "iqfanda-agent/tests/test_universal_display_pairing.py"
+      - "iqfanda-agent/tests/fixtures/00011-display-replay-20261222.json"
+      - ".github/workflows/universal-display-pairing.yml"
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  display:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Replay 00011 values on LAN and internet fallback
+        env:
+          PYTHONPATH: iqfanda-agent/rootfs/app
+        run: python -m unittest -v iqfanda-agent/tests/test_universal_display_pairing.py
