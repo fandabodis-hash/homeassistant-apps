@@ -5,6 +5,8 @@ on:
     paths:
       - "iqfanda-agent/rootfs/app/display_schema.py"
       - "iqfanda-agent/rootfs/app/display_server.py"
+      - "iqfanda-agent/rootfs/app/display_kiosk.html"
+      - "iqfanda-agent/rootfs/app/display_assets/**"
       - "iqfanda-agent/rootfs/app/startup.py"
       - "iqfanda-agent/tests/test_universal_display_pairing.py"
       - "iqfanda-agent/tests/fixtures/00011-display-replay-20261222.json"

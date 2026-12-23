@@ -15,6 +15,7 @@ from display_schema import (
     DISPLAY_PORT,
     load_local_house_schema,
     load_pairing,
+    portal_from_schema,
 )
 
 
@@ -23,69 +24,16 @@ CLOUD_CONFIG_PATH = Path(os.getenv("IQF_CLOUD_CONFIG_PATH", "/config/cloud-confi
 COMMUNICATION_STATE_PATH = Path(os.getenv("IQF_COMMUNICATION_STATE_PATH", "/config/communication.json"))
 LISTEN_HOST = os.getenv("IQF_DISPLAY_HOST", "0.0.0.0")
 LISTEN_PORT = int(os.getenv("IQF_DISPLAY_PORT", str(DISPLAY_PORT)))
+KIOSK_PATH = Path(__file__).resolve().parent / "display_kiosk.html"
+ASSET_DIR = Path(__file__).resolve().parent / "display_assets"
+ASSET_TYPES = {
+    "iqfanda-house-universal.png": "image/png",
+    "tng-iq-fanda-znacka.png": "image/png",
+}
 
-KIOSK_HTML = """<!DOCTYPE html>
-<html lang="cs">
-<head>
-  <meta charset="utf-8">
-  <title>TNG IQ FANDA display</title>
-  <style>
-    body { font-family: sans-serif; margin: 24px; background: #101418; color: #f4f7fb; }
-    h1 { font-size: 28px; margin: 0 0 8px; }
-    .meta { color: #b7c3d0; margin-bottom: 16px; }
-    table { border-collapse: collapse; width: 100%; }
-    td, th { border-bottom: 1px solid #2a3542; padding: 6px 8px; text-align: left; }
-    .bad { color: #ffb4b4; }
-  </style>
-</head>
-<body>
-  <h1>TNG IQ FANDA</h1>
-  <div class="meta" id="meta">Načítám párování…</div>
-  <table><thead><tr><th>Hodnota</th><th>Stav</th></tr></thead><tbody id="rows"></tbody></table>
-  <script>
-    const meta = document.getElementById("meta");
-    const rows = document.getElementById("rows");
-    function render(schema, path) {
-      meta.textContent = (schema.house_serial || "") + " · " + path + " · jen čtení";
-      rows.innerHTML = "";
-      (schema.values || []).forEach(function (item) {
-        const tr = document.createElement("tr");
-        const unit = item.unit ? (" " + item.unit) : "";
-        tr.innerHTML = "<td>" + item.entity_key + "</td><td>" + item.value + unit + "</td>";
-        rows.appendChild(tr);
-      });
-    }
-    async function load() {
-      const target = await fetch("/display/v1/target").then(function (r) { return r.json(); });
-      if (!target.paired) {
-        meta.textContent = "Display není spárovaný.";
-        return;
-      }
-      const lanUrl = "http://" + target.house_lan_ip + ":" + target.lan_port + "/display/v1/schema";
-      try {
-        if (!target.house_lan_ip) throw new Error("no lan ip");
-        const lan = await fetch(lanUrl, { headers: { "X-Display-Token": target.lan_token } });
-        if (!lan.ok) throw new Error("lan " + lan.status);
-        const schema = await lan.json();
-        if (schema.house_device_uuid !== target.house_device_uuid) throw new Error("lan identity");
-        render(schema, "LAN");
-        return;
-      } catch (err) {
-        const remote = await fetch("/display/v1/internet-schema");
-        if (!remote.ok) {
-          meta.textContent = "Dům není dostupný ani na LAN, ani přes internet.";
-          meta.className = "meta bad";
-          return;
-        }
-        render(await remote.json(), "internet");
-      }
-    }
-    load();
-    setInterval(load, 15000);
-  </script>
-</body>
-</html>
-"""
+
+def kiosk_html() -> bytes:
+    return KIOSK_PATH.read_bytes()
 
 
 def _read_json(path: Path) -> dict:
@@ -162,9 +110,18 @@ class DisplayHandler(BaseHTTPRequestHandler):
         if path == "/health":
             self._json(HTTPStatus.OK, {"status": "ok", "service": "display", "read_only": True})
             return
-        if path == "/":
+        if path.startswith("/display/assets/"):
+            name = path.rsplit("/", 1)[-1]
+            content_type = ASSET_TYPES.get(name)
+            asset = ASSET_DIR / name
+            if content_type and asset.is_file() and asset.resolve().parent == ASSET_DIR.resolve():
+                self._send(HTTPStatus.OK, asset.read_bytes(), content_type)
+                return
+            self._json(HTTPStatus.NOT_FOUND, {"detail": "not found"})
+            return
+        if path in {"/", "/portal", "/portal/"}:
             if pairing and pairing.get("role") == "display":
-                self._send(HTTPStatus.OK, KIOSK_HTML.encode("utf-8"), "text/html; charset=utf-8")
+                self._send(HTTPStatus.OK, kiosk_html(), "text/html; charset=utf-8")
                 return
             self._json(HTTPStatus.NOT_FOUND, {"detail": "display kiosk is only on a paired display unit"})
             return
@@ -218,6 +175,17 @@ class DisplayHandler(BaseHTTPRequestHandler):
                 return
             self._json(HTTPStatus.OK, schema)
             return
+        if path in {"/display/v1/portal", "/display/v1/internet-portal"}:
+            if not pairing or pairing.get("role") != "display":
+                self._json(HTTPStatus.NOT_FOUND, {"detail": "not a paired display unit"})
+                return
+            try:
+                portal = fetch_internet_portal(device_path, cloud_path)
+            except Exception as exc:
+                self._json(HTTPStatus.BAD_GATEWAY, {"detail": type(exc).__name__})
+                return
+            self._json(HTTPStatus.OK, portal)
+            return
         self._json(HTTPStatus.NOT_FOUND, {"detail": "not found"})
 
 
@@ -248,6 +216,42 @@ def fetch_internet_schema(device_path: Path | None = None, cloud_config_path: Pa
         raise RuntimeError("internet schema house mismatch")
     payload["source"] = "internet"
     return payload
+
+
+def fetch_internet_portal(device_path: Path | None = None, cloud_config_path: Path | None = None) -> dict:
+    identity = _read_json(device_path or DEVICE_CONFIG_PATH)
+    token = str(identity.get("device_token") or "")
+    api = str(identity.get("api_base_url") or "https://api.tngiqfanda.cz").rstrip("/")
+    if not token:
+        raise RuntimeError("missing device token")
+    req = request.Request(
+        api + "/api/v1/device/display/paired-portal",
+        method="GET",
+        headers={
+            "Authorization": "Bearer " + token,
+            "Accept": "application/json",
+            "User-Agent": "TNG-IQ-FANDA-Agent-Display",
+        },
+    )
+    try:
+        with request.urlopen(req, timeout=8) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+        if isinstance(payload, dict) and payload.get("read_only") is True and payload.get("control_allowed") is False:
+            pairing = current_pairing(cloud_config_path) or {}
+            if str(payload.get("house_device_uuid") or "") != str(pairing.get("house_device_uuid") or ""):
+                raise RuntimeError("internet portal house mismatch")
+            payload["source"] = "internet"
+            if not isinstance(payload.get("overview"), dict):
+                payload = portal_from_schema(payload)
+            return payload
+    except error.HTTPError:
+        payload = None
+    except Exception:
+        payload = None
+    schema = fetch_internet_schema(device_path, cloud_config_path)
+    portal = portal_from_schema(schema)
+    portal["source"] = "internet"
+    return portal
 
 
 def serve_forever(host: str = LISTEN_HOST, port: int = LISTEN_PORT) -> None:
