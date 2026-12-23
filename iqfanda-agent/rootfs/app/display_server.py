@@ -1,4 +1,4 @@
-"""LAN display server. Read-only. Separate from installer port 8099."""
+"""LAN display server. Schema stays readable. Control uses the house portal session."""
 from __future__ import annotations
 
 import json
@@ -124,6 +124,17 @@ class DisplayHandler(BaseHTTPRequestHandler):
                 self._send(HTTPStatus.OK, kiosk_html(), "text/html; charset=utf-8")
                 return
             self._json(HTTPStatus.NOT_FOUND, {"detail": "display kiosk is only on a paired display unit"})
+            return
+        if path == "/display/v1/portal-session":
+            if not pairing or pairing.get("role") != "display":
+                self._json(HTTPStatus.NOT_FOUND, {"detail": "not a paired display unit"})
+                return
+            try:
+                session = fetch_portal_session(device_path, cloud_path)
+            except Exception as exc:
+                self._json(HTTPStatus.BAD_GATEWAY, {"detail": type(exc).__name__})
+                return
+            self._json(HTTPStatus.OK, session)
             return
         if path == "/display/v1/target":
             if not pairing or pairing.get("role") != "display":
@@ -252,6 +263,39 @@ def fetch_internet_portal(device_path: Path | None = None, cloud_config_path: Pa
     portal = portal_from_schema(schema)
     portal["source"] = "internet"
     return portal
+
+
+def fetch_portal_session(device_path: Path | None = None, cloud_config_path: Path | None = None) -> dict:
+    identity = _read_json(device_path or DEVICE_CONFIG_PATH)
+    token = str(identity.get("device_token") or "")
+    api = str(identity.get("api_base_url") or "https://api.tngiqfanda.cz").rstrip("/")
+    if not token:
+        raise RuntimeError("missing device token")
+    req = request.Request(
+        api + "/api/v1/device/display/session",
+        data=b"{}",
+        method="POST",
+        headers={
+            "Authorization": "Bearer " + token,
+            "Accept": "application/json",
+            "Content-Type": "application/json",
+            "User-Agent": "TNG-IQ-FANDA-Agent-Display",
+        },
+    )
+    try:
+        with request.urlopen(req, timeout=8) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+    except error.HTTPError as exc:
+        raise RuntimeError("display session http " + str(exc.code)) from exc
+    if not isinstance(payload, dict) or payload.get("control_allowed") is not True or not payload.get("access_token"):
+        raise RuntimeError("display session is not controllable")
+    pairing = current_pairing(cloud_config_path) or {}
+    if str(payload.get("house_device_uuid") or "") != str(pairing.get("house_device_uuid") or ""):
+        raise RuntimeError("display session house mismatch")
+    if str(payload.get("house_serial") or "") != str(pairing.get("house_serial") or ""):
+        raise RuntimeError("display session serial mismatch")
+    payload["source"] = "internet"
+    return payload
 
 
 def serve_forever(host: str = LISTEN_HOST, port: int = LISTEN_PORT) -> None:

@@ -123,7 +123,7 @@
       <div class="session">
         <span>Display</span>
         <b id="display-name">jen čtení</b>
-        <button type="button" disabled>Ovládání vypnuté</button>
+        <button type="button" disabled>Ovládání domu</button>
       </div>
       <div class="online" id="online">Online</div>
     </header>
@@ -493,7 +493,20 @@
       meta.className = "path-note";
       document.querySelectorAll("button").forEach(function (button) { button.disabled = true; });
     }
+    async function openHouseControl() {
+      try {
+        const response = await fetch("/display/v1/portal-session", { cache: "no-store" });
+        if (!response.ok) return false;
+        const session = await response.json();
+        if (!session || session.control_allowed !== true || !session.access_token || !session.portal_url) return false;
+        location.replace(String(session.portal_url) + "#iqf_display_session=" + encodeURIComponent(session.access_token));
+        return true;
+      } catch (err) {
+        return false;
+      }
+    }
     async function loadPortal() {
+      if (await openHouseControl()) return;
       const target = await fetch("/display/v1/target").then(function (r) { return r.json(); });
       if (!target.paired) {
         meta.textContent = "Display není spárovaný.";
