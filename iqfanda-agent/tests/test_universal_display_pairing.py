@@ -308,6 +308,11 @@ class DisplayReplay(unittest.TestCase):
             with request.urlopen(req, timeout=3) as response:
                 html = response.read().decode("utf-8")
             self.assertIn("data-display-kiosk=\"portal-schema\"", html)
+            self.assertIn("pvGenerationPower", html)
+            self.assertIn("^pv([1-9][0-9]*)\\.vykon$", html)
+            self.assertIn("cil|target|consumer|spotrebic", html)
+            self.assertIn("pv_surplus_control.energy_today", html)
+            self.assertNotIn("stridac.vykon_celkem", html)
             self.assertIn("Fotovoltaika", html)
             self.assertIn("Dnešní výroba", html)
             self.assertIn("Baterie", html)
