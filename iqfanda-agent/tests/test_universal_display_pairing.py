@@ -325,6 +325,8 @@ class DisplayReplay(unittest.TestCase):
             self.assertIn("Chytré funkce", html)
             self.assertIn("iqfanda-house-universal.png", html)
             self.assertIn("disabled", html)
+            self.assertIn("/display/v1/portal-session", html)
+            self.assertIn("iqf_display_session", html)
             self.assertNotIn("<table>", html)
             self.assertNotIn("password", html.lower())
             asset = request.Request("http://127.0.0.1:%s/display/assets/iqfanda-house-universal.png" % self.display_port)
@@ -342,6 +344,64 @@ class DisplayReplay(unittest.TestCase):
         finally:
             server.shutdown()
             server.server_close()
+
+    def test_display_session_uses_house_portal_control(self):
+        class FakeSession(BaseHTTPRequestHandler):
+            def log_message(self, fmt, *args):
+                return
+
+            def do_POST(self):
+                if self.path != "/api/v1/device/display/session":
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                body = json.dumps(
+                    {
+                        "access_token": "house-client-token",
+                        "control_allowed": True,
+                        "role": "client",
+                        "house_serial": "F800711-TNG-00011",
+                        "house_device_uuid": HOUSE_UUID,
+                        "portal_url": "https://tngiqfanda.cz/portal",
+                    }
+                ).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        internet = ThreadingHTTPServer(("127.0.0.1", self.internet_port), FakeSession)
+        threading.Thread(target=internet.serve_forever, daemon=True).start()
+        (self.display_root / "device.json").write_text(
+            json.dumps(
+                {
+                    "device_uuid": DISPLAY_UUID,
+                    "device_serial_number": "F800711-TNG-00021",
+                    "device_token": "display-token",
+                    "api_base_url": "http://127.0.0.1:%s" % self.internet_port,
+                }
+            ),
+            encoding="utf-8",
+        )
+        pairing = _pairing("display", HOUSE_UUID, "F800711-TNG-00011", DISPLAY_UUID, "F800711-TNG-00021")
+        (self.display_root / "cloud-config.json").write_text(
+            json.dumps({"settings": {"display_pairing_v1": pairing}}),
+            encoding="utf-8",
+        )
+        display = self._start(self.display_port, self.display_root)
+        try:
+            status, session = self._get("http://127.0.0.1:%s/display/v1/portal-session" % self.display_port)
+            self.assertEqual(status, 200)
+            self.assertTrue(session["control_allowed"])
+            self.assertEqual(session["house_serial"], "F800711-TNG-00011")
+            self.assertEqual(session["access_token"], "house-client-token")
+            self.assertEqual(session["portal_url"], "https://tngiqfanda.cz/portal")
+        finally:
+            display.shutdown()
+            display.server_close()
+            internet.shutdown()
+            internet.server_close()
 
     def test_unpaired_unit_does_not_publish_schema(self):
         (self.house_root / "cloud-config.json").write_text(json.dumps({"settings": {}}), encoding="utf-8")

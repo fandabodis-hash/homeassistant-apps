@@ -1,4 +1,11 @@
-﻿# TNG IQ FANDA Agent – poznámky k vydání
+## 0.1.253 – monitor ovládá stejný dům jako portál
+
+- Spárovaný display otevře zákaznický portál domu se stejnými akcemi jako přihlášený uživatel domu. Změna z monitoru jde stejnou cloudovou cestou jako portál a telefon.
+- Display token už není jen ke čtení. Session má práva vlastníka domu a nemá admin práva. LAN schéma zůstává čitelné.
+- Midea řízení 00019 se nemění; 0.1.253 je jen v seznamu podporovaných verzí. Ovládání z displaye pro 00019 zůstává vypnuté.
+- Zachovává 0.1.252 a předchozí schopnosti. **Nenasazovat bez schválení.** Jen git/PR.
+
+# TNG IQ FANDA Agent – poznámky k vydání
 
 ## 0.1.252 – kiosk bere stejné hodnoty jako portál domu
 
