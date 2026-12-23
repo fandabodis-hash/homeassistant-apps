@@ -1,5 +1,13 @@
 ﻿# TNG IQ FANDA Agent – poznámky k vydání
 
+## 0.1.249 – univerzální display, LAN a potom internet
+
+- Spárovaná domácí jednotka servíruje na portu 8100 jen čtení živého schématu.
+- Spárovaný display nejdřív čte dům na LAN, i když je jedna jednotka na Wi-Fi a druhá na kabelu. Když LAN selže, display čte dům přes internet.
+- Párování není vázané jen na 00011 a 00021. Display dům neovládá.
+- Běžný cloudový portál jedné jednotky se nemění. Midea řízení 00019 se nemění; 0.1.249 je jen v seznamu podporovaných verzí.
+- Zachovává 0.1.248 a předchozí schopnosti. **Nenasazovat bez schválení.** Jen git/PR.
+
 ## 0.1.248 – watty smartmetru SolaX z Feedin_Power
 
 - Profil `solax_x3_hybrid_g4` čte `smartmeter.vykon_celkem` z registrů 70–71
