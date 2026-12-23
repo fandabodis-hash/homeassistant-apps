@@ -324,7 +324,7 @@
         article.innerHTML = "<span class='customer-home-weather-day'></span><span class='customer-home-weather-icon'></span><strong class='customer-home-weather-temperature'></strong><span class='customer-home-weather-condition'></span><small class='customer-home-weather-rain'></small>";
         article.children[0].textContent = dayLabel(day, i);
         article.children[1].textContent = weatherIcon(day.weather_code);
-        article.children[2].textContent = (day.temperature_max == null ? "—" : fmt(day.temperature_max, "°", 0)) + " / " + (day.temperature_min == null ? "—" : fmt(day.temperature_min, "°", 0));
+        article.children[2].textContent = (day.temperature_max == null || day.temperature_max === "" ? "—" : fmt(day.temperature_max, "", 0) + "°") + " / " + (day.temperature_min == null || day.temperature_min === "" ? "—" : fmt(day.temperature_min, "", 0) + "°");
         article.children[3].textContent = day.condition || "Počasí";
         article.children[4].textContent = rain === null ? "" : ("Srážky " + fmt(rain, "%", 0));
         grid.appendChild(article);
@@ -340,6 +340,55 @@
       const discharging = pylontech ? power < 0 : power < 0;
       return discharging ? "Vybíjí" : "Nabíjí";
     }
+    function goodValue(item) {
+      if (!item) return null;
+      if (item.quality && item.quality !== "good") return null;
+      return num(item.value);
+    }
+    function pvGenerationPower(map) {
+      let sum = 0;
+      let count = 0;
+      Object.keys(map).forEach(function (key) {
+        if (!/^pv([1-9][0-9]*)\.vykon$/.test(String(key).toLowerCase())) return;
+        const value = goodValue(map[key]);
+        if (value === null) return;
+        sum += Math.max(0, value);
+        count += 1;
+      });
+      return count ? { value: sum, unit: "W" } : null;
+    }
+    function targetId(target) {
+      return String((target && target.id) || "").trim().toLowerCase().replace(/[^a-z0-9]/g, "");
+    }
+    function targetLive(map, target, metrics) {
+      const want = targetId(target);
+      if (!want) return null;
+      const keys = Object.keys(map);
+      for (let i = 0; i < keys.length; i++) {
+        const key = String(keys[i] || "").trim().toLowerCase();
+        const match = /^(?:cil|target|consumer|spotrebic)\.([^.]+)\.(.+)$/.exec(key);
+        if (!match) continue;
+        const entityTarget = String(match[1] || "").trim().toLowerCase().replace(/[^a-z0-9]/g, "");
+        if (entityTarget !== want) continue;
+        if (metrics.indexOf(match[2]) < 0) continue;
+        const value = goodValue(map[keys[i]]);
+        if (value !== null) return { value: value, unit: map[keys[i]].unit };
+      }
+      return null;
+    }
+    function smartTargetPower(portal, map) {
+      const derived = reading(map, ["pv_surplus_control.current_power"]);
+      if (derived && goodValue(derived) !== null) return { value: goodValue(derived), unit: "W" };
+      const smart = moduleOf(portal, "pv_surplus_control");
+      const targets = smart.values && Array.isArray(smart.values.targets) ? smart.values.targets : [];
+      if (!targets.length) return null;
+      let sum = 0;
+      targets.forEach(function (target) {
+        const live = targetLive(map, target, ["vykon", "power", "prikon"]);
+        if (live) sum += Math.max(0, live.value);
+      });
+      return { value: sum, unit: "W" };
+    }
     function renderTargets(portal, map) {
       const smart = moduleOf(portal, "pv_surplus_control");
       const values = smart.values || {};
@@ -350,13 +399,17 @@
       shown.forEach(function (target) {
         const slot = document.createElement("div");
         slot.className = "r75-target-slot";
+        const desired = target.conditions ? target.conditions.target_temperature_c : null;
+        const actualLive = targetLive(map, target, ["teplota", "temperature"]);
         const sensors = Array.isArray(target.sensors) ? target.sensors : [];
         const tempSensor = sensors.find(function (sensor) { return sensor && (sensor.role === "water_temperature" || sensor.role === "temperature"); }) || sensors[0];
-        const tempKey = sourceKey(tempSensor && tempSensor.source);
-        const powerKey = sourceKey(target.output && target.output.source);
-        const desired = target.conditions ? target.conditions.target_temperature_c : null;
-        const actual = tempKey && map[tempKey] ? map[tempKey].value : null;
-        const power = powerKey && map[powerKey] ? map[powerKey].value : null;
+        const tempKey = sourceKey(tempSensor && (tempSensor.source || tempSensor.reference));
+        const bound = !actualLive && tempKey && map[tempKey] ? goodValue(map[tempKey]) : null;
+        const actual = actualLive ? actualLive.value : bound;
+        const powerLive = targetLive(map, target, ["vykon", "power", "prikon"]);
+        const powerKey = sourceKey(target.output && (target.output.source || target.output.reference));
+        const powerBound = !powerLive && powerKey && map[powerKey] ? goodValue(map[powerKey]) : null;
+        const power = powerLive ? powerLive.value : powerBound;
         slot.innerHTML = "<div class='target-name'></div><div class='r75-target-metric'><small>Požadovaná teplota</small><strong></strong></div><div class='r75-target-metric'><small>Skutečná teplota</small><strong></strong></div><div class='r75-target-metric'><small>Příkon spínacího prvku</small><strong></strong></div>";
         slot.children[0].textContent = target.name || "Energetický cíl";
         slot.children[1].children[1].textContent = desired == null ? "—" : fmt(desired, "°C", 1);
@@ -393,7 +446,7 @@
       const battery = moduleOf(portal, "battery");
       text("display-name", portal.display_serial || "jen čtení");
       text("pv-model", [pv.manufacturer, pv.model].filter(Boolean).join(" ") || "FV systém");
-      const pvPower = reading(map, ["stridac.vykon_celkem", "pv.vykon_celkem", "vyroba.vykon"]);
+      const pvPower = pvGenerationPower(map);
       const pvToday = reading(map, ["vyroba.energie_dnes", "fve.energie_dnes"]);
       text("pv-power", pvPower ? fmt(pvPower.value, pvPower.unit || "W", 0) : "—");
       text("pv-today", pvToday ? fmt(pvToday.value, pvToday.unit || "kWh", 1) : "—");
@@ -406,10 +459,10 @@
       text("battery-state", batteryFlow(batt, battery));
       const battName = [String(battery.manufacturer || "").toUpperCase(), battery.model, "Baterie s převodníkem"].filter(Boolean).join(" · ");
       text("battery-source", battName === "Baterie s převodníkem" ? "" : battName);
-      const smartPower = reading(map, ["pv_surplus_control.current_power", "rizeni.prikon_celkem", "chytre_rizeni.prikon"]);
+      const smartPower = smartTargetPower(portal, map);
       const smartToday = reading(map, ["pv_surplus_control.energy_today", "rizeni.energie_dnes", "chytre_rizeni.energie_dnes"]);
       text("smart-power", smartPower ? fmt(smartPower.value, smartPower.unit || "W", 0) : "—");
-      text("smart-today", smartToday ? fmt(smartToday.value, smartToday.unit || "kWh", 1) : "—");
+      text("smart-today", smartToday && goodValue(smartToday) !== null ? fmt(smartToday.value, smartToday.unit || "kWh", 1) : "—");
       renderTargets(portal, map);
       const temp = reading(map, ["budova.vnitrni_teplota"]);
       const humidity = reading(map, ["budova.vnitrni_vlhkost"]);

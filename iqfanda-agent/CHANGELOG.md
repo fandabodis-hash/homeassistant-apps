@@ -1,5 +1,12 @@
 ﻿# TNG IQ FANDA Agent – poznámky k vydání
 
+## 0.1.252 – kiosk bere stejné hodnoty jako portál domu
+
+- Spárovaný display ukazuje stejné živé hodnoty jako přihlášený portál domu: výkon FV pole ze součtu `pvN.vykon`, chytré řízení z cílových entit a denního souhrnu, skutečné teploty cílů a počasí ze stejné předpovědi.
+- Čtení zůstává jen pro čtení. Dům může zůstat na 0.1.250; kiosk dopočítá portálové hodnoty z LAN entit a z cloudového paired-portal.
+- Midea řízení 00019 se nemění; 0.1.252 je jen v seznamu podporovaných verzí.
+- Zachovává 0.1.251 a předchozí schopnosti. **Nenasazovat bez schválení.** Jen git/PR.
+
 ## 0.1.251 – display ukazuje schéma portálu domu
 
 - Spárovaný display na `http://<display>:8100/` ukáže stejné grafické schéma jako přihlášený portál domu: dům, čáry toku, počasí, baterii se SOC a SOH, chytré řízení, pás vytápění a kogenerační jednotku. Není to zjednodušená sada karet ani tabulka hodnot.
