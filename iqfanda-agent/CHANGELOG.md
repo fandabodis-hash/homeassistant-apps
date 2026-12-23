@@ -2,7 +2,7 @@
 
 ## 0.1.251 – display ukazuje schéma portálu domu
 
-- Spárovaný display na `http://<display>:8100/` ukáže stejné živé schéma portálu domu, ne tabulku hodnot.
+- Spárovaný display na `http://<display>:8100/` ukáže stejné grafické schéma jako přihlášený portál domu: dům, čáry toku, počasí, baterii se SOC a SOH, chytré řízení, pás vytápění a kogenerační jednotku. Není to zjednodušená sada karet ani tabulka hodnot.
 - Čtení zůstává jen pro čtení. Ovládací prvky jsou vypnuté. Display nedostane uživatelské heslo ani právo řízení.
 - Nejdřív LAN domu, při selhání internet. Zachovává 0.1.250 a předchozí schopnosti.
 - Midea řízení 00019 se nemění; 0.1.251 je jen v seznamu podporovaných verzí.

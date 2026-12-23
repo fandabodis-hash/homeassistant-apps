@@ -177,6 +177,45 @@ def _module_values_from_runtime(item: dict) -> dict:
             "battery_capacity_kwh": configuration.get("battery_capacity_kwh"),
             "communication_type": communication.get("type") or item.get("communication_type"),
         }
+    if key in {"battery", "battery_converter", "battery_storage"}:
+        return {
+            "manufacturer": item.get("manufacturer"),
+            "model": item.get("model"),
+        }
+    if key == "pv_surplus_control":
+        targets = []
+        raw_targets = configuration.get("targets")
+        if isinstance(raw_targets, list):
+            for raw in raw_targets:
+                if not isinstance(raw, dict):
+                    continue
+                conditions = raw.get("conditions") if isinstance(raw.get("conditions"), dict) else {}
+                output = raw.get("output") if isinstance(raw.get("output"), dict) else {}
+                sensors = []
+                for sensor in raw.get("sensors") or []:
+                    if isinstance(sensor, dict):
+                        sensors.append(
+                            {
+                                "role": sensor.get("role"),
+                                "status": sensor.get("status"),
+                                "source": sensor.get("source"),
+                            }
+                        )
+                targets.append(
+                    {
+                        "id": raw.get("id"),
+                        "name": raw.get("name"),
+                        "type": raw.get("type"),
+                        "enabled": raw.get("enabled"),
+                        "conditions": {"target_temperature_c": conditions.get("target_temperature_c")},
+                        "output": {"type": output.get("type"), "source": output.get("source"), "status": output.get("status")},
+                        "sensors": sensors,
+                    }
+                )
+        return {
+            "enabled": item.get("enabled", configuration.get("enabled")),
+            "targets": targets,
+        }
     return {}
 
 

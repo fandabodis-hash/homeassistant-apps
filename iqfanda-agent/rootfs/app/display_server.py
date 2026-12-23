@@ -25,6 +25,11 @@ COMMUNICATION_STATE_PATH = Path(os.getenv("IQF_COMMUNICATION_STATE_PATH", "/conf
 LISTEN_HOST = os.getenv("IQF_DISPLAY_HOST", "0.0.0.0")
 LISTEN_PORT = int(os.getenv("IQF_DISPLAY_PORT", str(DISPLAY_PORT)))
 KIOSK_PATH = Path(__file__).resolve().parent / "display_kiosk.html"
+ASSET_DIR = Path(__file__).resolve().parent / "display_assets"
+ASSET_TYPES = {
+    "iqfanda-house-universal.png": "image/png",
+    "tng-iq-fanda-znacka.png": "image/png",
+}
 
 
 def kiosk_html() -> bytes:
@@ -104,6 +109,15 @@ class DisplayHandler(BaseHTTPRequestHandler):
         pairing = current_pairing(cloud_path)
         if path == "/health":
             self._json(HTTPStatus.OK, {"status": "ok", "service": "display", "read_only": True})
+            return
+        if path.startswith("/display/assets/"):
+            name = path.rsplit("/", 1)[-1]
+            content_type = ASSET_TYPES.get(name)
+            asset = ASSET_DIR / name
+            if content_type and asset.is_file() and asset.resolve().parent == ASSET_DIR.resolve():
+                self._send(HTTPStatus.OK, asset.read_bytes(), content_type)
+                return
+            self._json(HTTPStatus.NOT_FOUND, {"detail": "not found"})
             return
         if path in {"/", "/portal", "/portal/"}:
             if pairing and pairing.get("role") == "display":
