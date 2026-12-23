@@ -199,7 +199,7 @@ class OtaHardenPreservedOn238(unittest.TestCase):
         self.assertNotIn("def agent_update_probe", src)
         hb = (APP / "heartbeat.py").read_text(encoding="utf-8")
         self.assertIn("addon_store_v1", hb)
-        self.assertEqual((APP / "VERSION").read_text().strip(), "0.1.249")
+        self.assertEqual((APP / "VERSION").read_text().strip(), "0.1.250")
 
 
 if __name__ == "__main__":
