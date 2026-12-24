@@ -1,3 +1,9 @@
+## 0.1.254 – 00011 ukáže dnešní spotřebu ze součtu DEYE
+
+- Jen profil `deye_3x_lv_off_grid` na 3×DEYE LV off grid. Denní spotřeba domu je holding registr 526 × 0,1 kWh, sečtený přes střídače 1, 2 a 3, a publikuje se jako `spotreba.energie_dnes`.
+- Stejný blok 526–535 už četl denní výrobu z registru 529. Ostatní entity, 00015 DEYE 50 HV a Midea 00019 se nemění; 0.1.254 je jen v seznamu podporovaných verzí.
+- Zachovává 0.1.253 a předchozí schopnosti. **Nenasazovat bez schválení.** Jen git/PR. OTA ne.
+
 ## 0.1.253 – monitor ovládá stejný dům jako portál
 
 - Spárovaný display otevře zákaznický portál domu se stejnými akcemi jako přihlášený uživatel domu. Změna z monitoru jde stejnou cloudovou cestou jako portál a telefon.
