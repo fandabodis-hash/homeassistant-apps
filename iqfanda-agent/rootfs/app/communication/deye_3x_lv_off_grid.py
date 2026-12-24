@@ -510,6 +510,36 @@ def read_snapshot(
     # Deye 32bit counters: LOW word + HIGH word
     # --------------------------------------------------
 
+    # Register 526 is Daily Load Consumption on the Deye three-phase
+    # LV map already used by this adapter: UInt16, 0.1 kWh. The same
+    # 526-535 block is read from every inverter. House consumption is
+    # the sum of those per-inverter daily load counters, matching the
+    # existing sum of load power 653 and PV day energy 529.
+    load_today = [
+        item["registers"][526] * 0.1
+        for item in online
+        if 526 in item["registers"]
+    ]
+
+    if load_today:
+        entities.append(
+            _entity(
+                "spotreba.energie_dnes",
+                "spotreba",
+                "Spotřeba energie dnes",
+                round(sum(load_today), 1),
+                "kWh",
+                "number",
+                quality=(
+                    "good"
+                    if len(load_today) == 3
+                    else "partial"
+                ),
+                source_address=526,
+                device_class="energy",
+            )
+        )
+
     pv_today = [
         item["registers"][529] * 0.1
         for item in online
