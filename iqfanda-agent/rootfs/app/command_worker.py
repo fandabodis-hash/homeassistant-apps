@@ -4878,6 +4878,19 @@ def execute_command(
                               error_message="IDENTITY_MISMATCH")
         return
 
+    # 00011 Rotek ECU-RTG3: FC03 read-only probe. Other units stay unchanged.
+    if command_type == "generator_modbus_probe":
+        from communication.rotek_ecu_rtg3_readonly import (
+            execute_generator_modbus_probe,
+        )
+        execute_generator_modbus_probe(
+            identity=identity,
+            command_id=command_id,
+            command_payload=command_payload,
+            submit_result=submit_command_result,
+        )
+        return
+
     if command_type == "photovoltaic_modbus_probe":
         execute_photovoltaic_modbus_probe(
             identity=identity,
