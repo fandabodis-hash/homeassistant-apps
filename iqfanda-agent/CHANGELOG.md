@@ -1,3 +1,12 @@
+## 0.1.256 – 00011 SOC start/stop cesta, živé řízení vypnuté
+
+- Jen `F800711-TNG-00011`. Zachovává 0.1.255 včetně Rotek FC03 probe.
+- Příkaz `generator_soc_config` uloží suchý kontakt a SOC prahy. Uložení nespustí motor, nesepne Zigbee a nezapíše registr 200.
+- Místní smyčka rozhoduje start/stop, ale `runtime_armed`, `control_enabled`, ověření zapojení a fail-safe zůstávají vypnuté, dokud nepřijde samostatná přejímka.
+- Start/stop je jen ověřený Zigbee suchý kontakt. Modbus start se nepoužívá.
+- 00019 Midea se nemění; 0.1.256 je jen v seznamu podporovaných verzí.
+- **Nenasazovat bez schválení.** Jen git/PR. OTA ne.
+
 ## 0.1.255 – 00011 čte Rotek ECU-RTG3 jen FC03
 
 - Jen `F800711-TNG-00011`, UUID `1a882c71-aaf3-4f50-95fc-22cb6962af88`. Převodník FTDI `A9T872DV`, slave 1, 9600 8N1.

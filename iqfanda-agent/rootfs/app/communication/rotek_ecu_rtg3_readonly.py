@@ -493,6 +493,12 @@ def execute_generator_modbus_probe(
     )
     probe_result = dict(probe_result)
     probe_result["worker"] = "command_worker"
+    if verified:
+        try:
+            from generator_soc_runtime_00011 import cache_probe_result
+            cache_probe_result(probe_result)
+        except Exception:
+            pass
     submit_result(
         identity=identity,
         command_id=command_id,

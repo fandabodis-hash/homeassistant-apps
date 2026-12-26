@@ -516,9 +516,20 @@ def main() -> None:
     if solareast_live_thread is not None:
         solareast_live_thread.start()
 
+    generator_soc_thread = None
+    try:
+        from device_config import load_device_identity as _soc_identity
+        from generator_soc_runtime_00011 import identity_is_00011 as _soc_matches, run_forever as _soc_run
+        if _soc_matches(_soc_identity()):
+            generator_soc_thread = vytvorit_vlakno(cil=_soc_run, nazev="00011-generator-soc")
+            generator_soc_thread.start()
+    except Exception as _soc_exc:
+        logging.warning("00011 generator SOC loop not started: %s", type(_soc_exc).__name__)
+
     kontrolovat_sluzby(
         {
             **({"f188-00016-live-readonly": solareast_live_thread} if solareast_live_thread is not None else {}),
+            **({"00011-generator-soc": generator_soc_thread} if generator_soc_thread is not None else {}),
             "installer-api": installer_api_thread,
             "host-api": host_api_thread,
             "access-point-manager": access_point_thread,
