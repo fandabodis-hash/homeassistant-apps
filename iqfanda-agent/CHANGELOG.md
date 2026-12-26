@@ -1,3 +1,10 @@
+## 0.1.255 – 00011 čte Rotek ECU-RTG3 jen FC03
+
+- Jen `F800711-TNG-00011`, UUID `1a882c71-aaf3-4f50-95fc-22cb6962af88`. Převodník FTDI `A9T872DV`, slave 1, 9600 8N1.
+- Příkaz `generator_modbus_probe` čte holding registry 0–1, 9–10, 14–26. Heartbeat na 00011 hlásí `generator_modbus_probe_v1`. Žádný zápis, žádný registr 200, žádný start/stop, žádný Zigbee spínač.
+- 00019 Midea a ostatní modely se nemění; 0.1.255 je jen v seznamu podporovaných verzí.
+- Zachovává 0.1.254 a předchozí schopnosti. **Nenasazovat bez schválení.** Jen git/PR. OTA ne.
+
 ## 0.1.254 – 00011 ukáže dnešní spotřebu ze součtu DEYE
 
 - Jen profil `deye_3x_lv_off_grid` na 3×DEYE LV off grid. Denní spotřeba domu je holding registr 526 × 0,1 kWh, sečtený přes střídače 1, 2 a 3, a publikuje se jako `spotreba.energie_dnes`.

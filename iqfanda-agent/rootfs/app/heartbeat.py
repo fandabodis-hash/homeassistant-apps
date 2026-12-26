@@ -322,6 +322,13 @@ def send_heartbeat(config: dict) -> dict:
 
     communication_state = build_communication_state()
 
+    # 00011 Rotek: advertise read-only FC03 capability. No bus I/O in heartbeat.
+    try:
+        from communication.rotek_ecu_rtg3_readonly import attach_capability as _rotek_capability
+        communication_state = _rotek_capability(communication_state, config)
+    except Exception as _rotek_exc:
+        logging.warning("Rotek capability unavailable: %s", type(_rotek_exc).__name__)
+
     # F188 R28: use the same registered identity as the local reader, not merged options.
     if str(config.get("device_uuid") or "") == "e08b4744-4154-4ef5-b0fe-6ddaedaf6116":
         communication_state.pop("solareast_00016_live_v1", None)
