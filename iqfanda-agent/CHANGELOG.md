@@ -1,3 +1,12 @@
+## 0.1.257 – 00011 automatika Zigbee a ruční start s max. během
+
+- Jen `F800711-TNG-00011`. Zachovává 0.1.256 včetně SOC start/stop cesty a Rotek FC03 probe.
+- Automatický režim dál řídí start/stop podle SOC přes přiřazený suchý kontakt `switch.tz3000_2iiimqs9_ts011f_5`. `switch.sonoff_mini_zbd` se nepoužije.
+- Ruční start ignoruje prahy SOC, sepne stejný suchý kontakt a vypne motor po nastavitelném maximálním čase běhu. Potom platí stávající doba odstávky.
+- Uložení nastavení ani požadavek ručního startu živé řízení nezapnou. `runtime_armed`, ověření zapojení a fail-safe zůstávají vypnuté, dokud nepřijde samostatná přejímka.
+- 00019 Midea se nemění; 0.1.257 je jen v seznamu podporovaných verzí.
+- **Nenasazovat bez schválení.** Jen git/PR. OTA ne.
+
 ## 0.1.256 – 00011 SOC start/stop cesta, živé řízení vypnuté
 
 - Jen `F800711-TNG-00011`. Zachovává 0.1.255 včetně Rotek FC03 probe.

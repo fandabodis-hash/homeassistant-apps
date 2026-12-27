@@ -246,11 +246,212 @@ class GeneratorSoc00011Tests(unittest.TestCase):
         )
         self.assertFalse(applied["zigbee_switched"])
 
-    def test_version_is_0_1_256(self):
-        self.assertEqual((APP / "VERSION").read_text().strip(), "0.1.256")
+    def test_version_is_0_1_257(self):
+        self.assertEqual((APP / "VERSION").read_text().strip(), "0.1.257")
         source = (APP / "command_worker.py").read_text(encoding="utf-8")
         self.assertIn("generator_soc_config", source)
         self.assertIn("generator_modbus_probe", source)
+
+    def _armed(self, **extra):
+        cfg = {
+            "runtime_armed": True,
+            "automatic_control_enabled": True,
+            "control_enabled": True,
+            "wiring_verified": True,
+            "fail_safe_verified": True,
+            "declared_dry_contact": True,
+            "requested_enabled": True,
+            "start_soc_percent": 90,
+            "stop_soc_percent": 95,
+            "confirmation_seconds": 240,
+            "min_run_minutes": 10,
+            "min_stop_minutes": 5,
+            "max_run_minutes": 30,
+            "ieee": "40:30:59:ff:fe:bc:d4:a8",
+            "entity_id": "switch.tz3000_2iiimqs9_ts011f_5",
+        }
+        cfg.update(extra)
+        return cfg
+
+    def test_manual_start_ignores_soc_and_stops_at_max_run(self):
+        now = datetime(2026, 12, 27, 20, 14, tzinfo=timezone.utc)
+        armed = self._armed(manual_start_requested=True, requested_enabled=False)
+        start = soc.decide(
+            config=armed,
+            soc_percent=96.0,
+            soc_fresh=True,
+            engine_running=False,
+            switch_on=False,
+            now=now,
+            runtime={},
+        )
+        self.assertEqual(start["reason"], "MANUAL_START")
+        self.assertEqual(start["mode"], "manual")
+        self.assertTrue(start["actuate"])
+        switched = []
+        applied = soc.apply_decision(
+            start,
+            config=armed,
+            switch=lambda entity, on: switched.append((entity, on)),
+        )
+        self.assertTrue(applied["zigbee_switched"])
+        self.assertEqual(switched, [("switch.tz3000_2iiimqs9_ts011f_5", True)])
+        hold = soc.decide(
+            config=self._armed(requested_enabled=False),
+            soc_percent=96.0,
+            soc_fresh=True,
+            engine_running=True,
+            switch_on=True,
+            now=now + timedelta(minutes=10),
+            runtime={"manual_active": True, "manual_started_at": now.isoformat()},
+        )
+        self.assertEqual(hold["reason"], "MANUAL_RUN")
+        self.assertFalse(hold["actuate"])
+        stop = soc.decide(
+            config=self._armed(requested_enabled=False),
+            soc_percent=96.0,
+            soc_fresh=True,
+            engine_running=True,
+            switch_on=True,
+            now=now + timedelta(minutes=30),
+            runtime={"manual_active": True, "manual_started_at": now.isoformat()},
+        )
+        self.assertEqual(stop["reason"], "MANUAL_MAX_RUN")
+        self.assertEqual(stop["target_state"], "off")
+
+    def test_manual_start_keeps_cooldown_after_stop(self):
+        now = datetime(2026, 12, 27, 20, 14, tzinfo=timezone.utc)
+        blocked = soc.decide(
+            config=self._armed(manual_start_requested=True),
+            soc_percent=40.0,
+            soc_fresh=True,
+            engine_running=False,
+            switch_on=False,
+            now=now + timedelta(minutes=2),
+            runtime={"last_stop_at": now.isoformat()},
+        )
+        self.assertEqual(blocked["reason"], "MIN_STOP")
+        self.assertFalse(blocked["actuate"])
+
+    def test_sonoff_is_never_used(self):
+        decision = soc.decide(
+            config=self._armed(entity_id="switch.sonoff_mini_zbd", manual_start_requested=True),
+            soc_percent=10.0,
+            soc_fresh=True,
+            engine_running=False,
+            switch_on=False,
+            now=datetime.now(timezone.utc),
+            runtime={},
+        )
+        self.assertFalse(decision["actuate"])
+        self.assertEqual(decision["reason"], "DRY_CONTACT_NOT_ASSIGNED")
+
+    def test_disarmed_manual_request_does_not_switch(self):
+        soc.save_disarmed_config(
+            {
+                "entity_id": "switch.tz3000_2iiimqs9_ts011f_5",
+                "ieee": "40:30:59:ff:fe:bc:d4:a8",
+                "declared_dry_contact": True,
+                "start_soc_percent": 90,
+                "stop_soc_percent": 95,
+                "manual_control": {
+                    "max_run_minutes": 30,
+                    "start_requested": True,
+                },
+                "runtime_armed": True,
+                "control_enabled": True,
+            }
+        )
+        switched = []
+        applied = soc.run_once(
+            identity=IDENTITY,
+            soc_reader=lambda: (96.0, True),
+            engine_reader=lambda: False,
+            switch_reader=lambda _entity: False,
+            switch=lambda entity, on: switched.append((entity, on)),
+        )
+        self.assertEqual(applied["reason"], "AWAITING_PHYSICAL_COMMISSIONING")
+        self.assertFalse(applied["zigbee_switched"])
+        self.assertEqual(switched, [])
+        saved = soc.load_config()
+        self.assertEqual(saved["max_run_minutes"], 30)
+        self.assertTrue(saved["manual_start_requested"])
+        self.assertFalse(saved["runtime_armed"])
+
+    def test_2114_switch_motor_replay_manual_and_automatic(self):
+        """Replay Fando 21:14: switch on starts the motor, switch off stops after cooldown."""
+        telemetry = decode_readings(PROBE_1251)
+        self.assertFalse(telemetry["engine_running"])
+        motor = {
+            "switch_on": False,
+            "rpm": 0,
+            "engine_running": False,
+            "cooldown_until": None,
+        }
+        switched = []
+
+        def set_switch(entity, on):
+            self.assertEqual(entity, "switch.tz3000_2iiimqs9_ts011f_5")
+            switched.append(on)
+            motor["switch_on"] = on
+            if on:
+                motor["rpm"] = 1500
+                motor["engine_running"] = True
+                motor["cooldown_until"] = None
+            else:
+                motor["cooldown_until"] = "cooling"
+
+        def tick_cooldown():
+            if motor["cooldown_until"] == "cooling" and not motor["switch_on"]:
+                motor["rpm"] = 0
+                motor["engine_running"] = False
+                motor["cooldown_until"] = None
+
+        now = datetime(2026, 12, 27, 20, 14, tzinfo=timezone.utc)
+        armed = self._armed(manual_start_requested=True)
+        start = soc.decide(
+            config=armed,
+            soc_percent=96.0,
+            soc_fresh=False,
+            engine_running=motor["engine_running"],
+            switch_on=motor["switch_on"],
+            now=now,
+            runtime={},
+        )
+        applied = soc.apply_decision(start, config=armed, switch=set_switch)
+        self.assertTrue(applied["zigbee_switched"])
+        self.assertTrue(motor["engine_running"])
+        self.assertEqual(motor["rpm"], 1500)
+        stop = soc.decide(
+            config=self._armed(),
+            soc_percent=96.0,
+            soc_fresh=True,
+            engine_running=motor["engine_running"],
+            switch_on=motor["switch_on"],
+            now=now + timedelta(minutes=30),
+            runtime={"manual_active": True, "manual_started_at": now.isoformat()},
+        )
+        applied = soc.apply_decision(stop, config=self._armed(), switch=set_switch)
+        self.assertTrue(applied["zigbee_switched"])
+        self.assertFalse(motor["switch_on"])
+        self.assertTrue(motor["engine_running"])
+        tick_cooldown()
+        self.assertFalse(motor["engine_running"])
+        self.assertEqual(motor["rpm"], 0)
+        auto = soc.decide(
+            config=self._armed(),
+            soc_percent=89.0,
+            soc_fresh=True,
+            engine_running=False,
+            switch_on=False,
+            now=now + timedelta(minutes=40),
+            runtime={
+                "below_since": (now + timedelta(minutes=35)).isoformat(),
+                "last_stop_at": (now + timedelta(minutes=30)).isoformat(),
+            },
+        )
+        self.assertEqual(auto["reason"], "SOC_START")
+        self.assertEqual(switched, [True, False])
 
 
 if __name__ == "__main__":

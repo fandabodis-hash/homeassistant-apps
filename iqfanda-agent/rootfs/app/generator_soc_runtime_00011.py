@@ -4,10 +4,15 @@ Identity is F800711-TNG-00011 only. Other units, including 00019, never enter.
 Start/stop uses the assigned Zigbee dry contact. Modbus start, register 200
 and cloud zigbee_switch_set are not used.
 
-Live arming stays off. Saving the switch or SOC thresholds stores a disarmed
-config and never turns the dry contact on. The start/stop path can actuate
-only when a later explicit commissioning step sets runtime_armed, wiring
-verification and fail-safe verification together.
+Live arming stays off. Saving the switch, SOC thresholds, max manual run
+time or a manual-start request stores a disarmed config and never turns
+the dry contact on. The start/stop path can actuate only when a later
+explicit commissioning step sets runtime_armed, wiring verification and
+fail-safe verification together.
+
+Automatic mode follows battery SOC. Manual start ignores SOC, still uses
+the assigned Zigbee dry contact, and stops when the configurable maximum
+run time expires, then keeps the existing cooldown.
 """
 from __future__ import annotations
 
@@ -36,6 +41,12 @@ PROBE_CACHE_PATH = Path(
 LOOP_SECONDS = 5
 SOC_MAX_AGE_S = 180
 IEEE_LEN = 23
+FORBIDDEN_ENTITY = "switch.sonoff_mini_zbd"
+ASSIGNED_ENTITY = "switch.tz3000_2iiimqs9_ts011f_5"
+ASSIGNED_IEEE = "40:30:59:ff:fe:bc:d4:a8"
+MAX_RUN_MINUTES_DEFAULT = 60
+MAX_RUN_MINUTES_MIN = 10
+MAX_RUN_MINUTES_MAX = 240
 
 DEFAULT_CONFIG: dict[str, Any] = {
     "runtime_armed": False,
@@ -50,6 +61,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "confirmation_seconds": 120,
     "min_run_minutes": 15,
     "min_stop_minutes": 5,
+    "max_run_minutes": MAX_RUN_MINUTES_DEFAULT,
+    "manual_start_requested": False,
+    "manual_stop_requested": False,
     "ieee": "",
     "entity_id": "",
 }
@@ -130,7 +144,6 @@ def force_disarmed_unless_commissioned(config: dict[str, Any]) -> dict[str, Any]
     out = dict(config)
     commissioned = (
         out.get("runtime_armed") is True
-        and out.get("automatic_control_enabled") is True
         and out.get("control_enabled") is True
         and out.get("wiring_verified") is True
         and out.get("fail_safe_verified") is True
@@ -143,6 +156,24 @@ def force_disarmed_unless_commissioned(config: dict[str, Any]) -> dict[str, Any]
     return out
 
 
+def _clamp_max_run_minutes(value: Any, fallback: int = MAX_RUN_MINUTES_DEFAULT) -> int:
+    try:
+        minutes = int(value)
+    except (TypeError, ValueError):
+        minutes = fallback
+    return max(MAX_RUN_MINUTES_MIN, min(MAX_RUN_MINUTES_MAX, minutes))
+
+
+def assigned_dry_contact_ok(config: dict[str, Any]) -> bool:
+    entity_id = _str(config.get("entity_id")).lower()
+    ieee = _str(config.get("ieee")).lower()
+    if not entity_id or not ieee:
+        return False
+    if entity_id == FORBIDDEN_ENTITY or FORBIDDEN_ENTITY in entity_id:
+        return False
+    return entity_id.startswith("switch.")
+
+
 def live_armed(config: dict[str, Any]) -> bool:
     cfg = force_disarmed_unless_commissioned(config)
     return (
@@ -153,8 +184,20 @@ def live_armed(config: dict[str, Any]) -> bool:
         and cfg.get("fail_safe_verified") is True
         and cfg.get("declared_dry_contact") is True
         and cfg.get("requested_enabled") is True
-        and bool(_str(cfg.get("entity_id")))
-        and bool(_str(cfg.get("ieee")))
+        and assigned_dry_contact_ok(cfg)
+    )
+
+
+def manual_live_armed(config: dict[str, Any]) -> bool:
+    """Manual start uses the same commissioning gates, without requiring SOC auto."""
+    cfg = force_disarmed_unless_commissioned(config)
+    return (
+        cfg.get("runtime_armed") is True
+        and cfg.get("control_enabled") is True
+        and cfg.get("wiring_verified") is True
+        and cfg.get("fail_safe_verified") is True
+        and cfg.get("declared_dry_contact") is True
+        and assigned_dry_contact_ok(cfg)
     )
 
 
@@ -166,6 +209,7 @@ def save_disarmed_config(payload: dict[str, Any], path: Path | None = None) -> d
     settings = incoming.get("soc_settings") if isinstance(incoming.get("soc_settings"), dict) else incoming
     entity_id = _str(dry.get("entity_id") or incoming.get("entity_id") or current.get("entity_id")).lower()
     ieee = _str(dry.get("ieee") or incoming.get("ieee") or current.get("ieee")).lower()
+    manual = incoming.get("manual_control") if isinstance(incoming.get("manual_control"), dict) else {}
     saved = dict(DEFAULT_CONFIG)
     saved.update(
         {
@@ -179,11 +223,22 @@ def save_disarmed_config(payload: dict[str, Any], path: Path | None = None) -> d
             "confirmation_seconds": int(settings.get("confirmation_seconds") or current.get("confirmation_seconds") or 120),
             "min_run_minutes": int(settings.get("min_run_minutes") or current.get("min_run_minutes") or 15),
             "min_stop_minutes": int(settings.get("min_stop_minutes") or current.get("min_stop_minutes") or 5),
+            "max_run_minutes": _clamp_max_run_minutes(
+                manual.get("max_run_minutes", settings.get("max_run_minutes", current.get("max_run_minutes"))),
+                _clamp_max_run_minutes(current.get("max_run_minutes")),
+            ),
             "requested_enabled": settings.get("requested_enabled") is True,
+            "manual_start_requested": manual.get("start_requested") is True
+            or incoming.get("manual_start_requested") is True,
+            "manual_stop_requested": manual.get("stop_requested") is True
+            or incoming.get("manual_stop_requested") is True,
             "saved_at": _now().isoformat(),
             "source": "generator_soc_config",
         }
     )
+    if saved["entity_id"] == FORBIDDEN_ENTITY:
+        saved["entity_id"] = _str(current.get("entity_id")).lower()
+        saved["ieee"] = _str(current.get("ieee")).lower()
     # Cloud and installer saves cannot arm this version.
     saved["runtime_armed"] = False
     saved["automatic_control_enabled"] = False
@@ -216,6 +271,78 @@ def last_engine_running(path: Path | None = None) -> bool | None:
     return value if isinstance(value, bool) else None
 
 
+def _stamp(value: Any) -> datetime | None:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed
+
+
+def _decide_manual(
+    *,
+    cfg: dict[str, Any],
+    engine_running: bool | None,
+    switch_on: bool | None,
+    now: datetime,
+    runtime: dict[str, Any],
+    intent: dict[str, Any],
+) -> dict[str, Any]:
+    """Manual start ignores SOC. Stop at max run time, then keep cooldown."""
+    intent["mode"] = "manual"
+    intent["runtime_armed"] = True
+    max_run = _clamp_max_run_minutes(cfg.get("max_run_minutes")) * 60
+    min_stop = int(cfg.get("min_stop_minutes") or 5) * 60
+    running = engine_running is True or switch_on is True
+    started_at = _stamp(runtime.get("manual_started_at") or runtime.get("last_start_at"))
+    stopped_at = _stamp(runtime.get("last_stop_at"))
+    stop_requested = cfg.get("manual_stop_requested") is True
+
+    if running:
+        if stop_requested:
+            intent.update(
+                {
+                    "action": "stop",
+                    "reason": "MANUAL_STOP",
+                    "actuate": True,
+                    "target_state": "off",
+                }
+            )
+            return intent
+        if started_at is not None and (now - started_at).total_seconds() >= max_run:
+            intent.update(
+                {
+                    "action": "stop",
+                    "reason": "MANUAL_MAX_RUN",
+                    "actuate": True,
+                    "target_state": "off",
+                }
+            )
+            return intent
+        intent["reason"] = "MANUAL_RUN"
+        return intent
+
+    if stop_requested:
+        intent["reason"] = "MANUAL_IDLE"
+        return intent
+    if stopped_at is not None and (now - stopped_at).total_seconds() < min_stop:
+        intent["reason"] = "MIN_STOP"
+        return intent
+    intent.update(
+        {
+            "action": "start",
+            "reason": "MANUAL_START",
+            "actuate": True,
+            "target_state": "on",
+        }
+    )
+    return intent
+
+
 def decide(
     *,
     config: dict[str, Any],
@@ -238,27 +365,38 @@ def decide(
     last_start = runtime.get("last_start_at")
     last_stop = runtime.get("last_stop_at")
 
-    def stamp(value: Any) -> datetime | None:
-        if not isinstance(value, str) or not value:
-            return None
-        try:
-            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-        except ValueError:
-            return None
-        if parsed.tzinfo is None:
-            parsed = parsed.replace(tzinfo=timezone.utc)
-        return parsed
+    stamp = _stamp
 
     intent = {
         "action": "hold",
         "reason": "DISARMED",
         "actuate": False,
         "target_state": None,
-        "runtime_armed": live_armed(cfg),
+        "runtime_armed": live_armed(cfg) or manual_live_armed(cfg),
         "soc_percent": soc_percent,
         "engine_running": engine_running,
         "switch_on": switch_on,
+        "mode": "automatic",
     }
+    if not assigned_dry_contact_ok(cfg):
+        intent["reason"] = "DRY_CONTACT_NOT_ASSIGNED"
+        return intent
+    manual_requested = cfg.get("manual_start_requested") is True
+    manual_stop = cfg.get("manual_stop_requested") is True
+    manual_active = runtime.get("manual_active") is True
+    if (manual_requested or manual_stop or manual_active) and not manual_live_armed(cfg):
+        intent["reason"] = "AWAITING_PHYSICAL_COMMISSIONING"
+        intent["mode"] = "manual"
+        return intent
+    if manual_requested or manual_stop or manual_active:
+        return _decide_manual(
+            cfg=cfg,
+            engine_running=engine_running,
+            switch_on=switch_on,
+            now=now,
+            runtime=runtime,
+            intent=intent,
+        )
     if not live_armed(cfg):
         intent["reason"] = "AWAITING_PHYSICAL_COMMISSIONING"
         return intent
@@ -358,11 +496,17 @@ def apply_decision(
     result["modbus_start"] = False
     if decision.get("actuate") is not True:
         return result
-    if not live_armed(config):
+    manual_mode = decision.get("mode") == "manual"
+    armed = manual_live_armed(config) if manual_mode else live_armed(config)
+    if not armed:
         result["actuate"] = False
         result["reason"] = "AWAITING_PHYSICAL_COMMISSIONING"
         return result
     entity_id = _str(config.get("entity_id")).lower()
+    if not assigned_dry_contact_ok(config):
+        result["actuate"] = False
+        result["reason"] = "DRY_CONTACT_NOT_ASSIGNED"
+        return result
     target_on = decision.get("target_state") == "on"
     if switch is None:
         from zigbee_manager import call_binary_power_output_service
@@ -389,6 +533,9 @@ def public_status(path: Path | None = None) -> dict[str, Any]:
         "ieee": cfg.get("ieee") or None,
         "state": "AWAITING_PHYSICAL_COMMISSIONING",
         "last_decision": state.get("reason"),
+        "max_run_minutes": _clamp_max_run_minutes(cfg.get("max_run_minutes")),
+        "manual_start_requested": cfg.get("manual_start_requested") is True,
+        "manual_active": state.get("manual_active") is True,
         "zigbee_switched": False,
         "register_200_written": False,
     }
@@ -450,6 +597,8 @@ def execute_generator_soc_config(
             "entity_id": saved.get("entity_id"),
             "ieee": saved.get("ieee"),
             "requested_enabled": saved.get("requested_enabled") is True,
+            "max_run_minutes": saved.get("max_run_minutes"),
+            "manual_start_requested": saved.get("manual_start_requested") is True,
         },
         error_message=None,
     )
@@ -536,8 +685,24 @@ def run_once(
     )
     if applied.get("zigbee_switched") is True and applied.get("target_state") == "on":
         stored["last_start_at"] = stored["updated_at"]
+        if applied.get("reason") == "MANUAL_START":
+            stored["manual_active"] = True
+            stored["manual_started_at"] = stored["updated_at"]
+            cfg["manual_start_requested"] = False
+            _write_json(config_path or CONFIG_PATH, cfg)
     if applied.get("zigbee_switched") is True and applied.get("target_state") == "off":
         stored["last_stop_at"] = stored["updated_at"]
+        stored["manual_active"] = False
+        stored.pop("manual_started_at", None)
+        if cfg.get("manual_start_requested") is True or cfg.get("manual_stop_requested") is True:
+            cfg["manual_start_requested"] = False
+            cfg["manual_stop_requested"] = False
+            _write_json(config_path or CONFIG_PATH, cfg)
+    elif applied.get("reason") == "MANUAL_IDLE":
+        stored["manual_active"] = False
+        cfg["manual_stop_requested"] = False
+        cfg["manual_start_requested"] = False
+        _write_json(config_path or CONFIG_PATH, cfg)
     _write_json(STATE_PATH, stored)
     return applied
 
