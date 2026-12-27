@@ -167,11 +167,11 @@ def _clamp_max_run_minutes(value: Any, fallback: int = MAX_RUN_MINUTES_DEFAULT) 
 def assigned_dry_contact_ok(config: dict[str, Any]) -> bool:
     entity_id = _str(config.get("entity_id")).lower()
     ieee = _str(config.get("ieee")).lower()
-    if not entity_id or not ieee:
+    if entity_id != ASSIGNED_ENTITY or ieee != ASSIGNED_IEEE:
         return False
     if entity_id == FORBIDDEN_ENTITY or FORBIDDEN_ENTITY in entity_id:
         return False
-    return entity_id.startswith("switch.")
+    return True
 
 
 def live_armed(config: dict[str, Any]) -> bool:
@@ -236,9 +236,14 @@ def save_disarmed_config(payload: dict[str, Any], path: Path | None = None) -> d
             "source": "generator_soc_config",
         }
     )
-    if saved["entity_id"] == FORBIDDEN_ENTITY:
+    if saved["entity_id"] == FORBIDDEN_ENTITY or (
+        saved["entity_id"] and (saved["entity_id"] != ASSIGNED_ENTITY or saved["ieee"] != ASSIGNED_IEEE)
+    ):
         saved["entity_id"] = _str(current.get("entity_id")).lower()
         saved["ieee"] = _str(current.get("ieee")).lower()
+        if saved["entity_id"] != ASSIGNED_ENTITY or saved["ieee"] != ASSIGNED_IEEE:
+            saved["entity_id"] = ""
+            saved["ieee"] = ""
     # Cloud and installer saves cannot arm this version.
     saved["runtime_armed"] = False
     saved["automatic_control_enabled"] = False

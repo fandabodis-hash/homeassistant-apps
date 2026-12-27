@@ -345,6 +345,17 @@ class GeneratorSoc00011Tests(unittest.TestCase):
         )
         self.assertFalse(decision["actuate"])
         self.assertEqual(decision["reason"], "DRY_CONTACT_NOT_ASSIGNED")
+        foreign = soc.decide(
+            config=self._armed(entity_id="switch.other_relay", manual_start_requested=True),
+            soc_percent=10.0,
+            soc_fresh=True,
+            engine_running=False,
+            switch_on=False,
+            now=datetime.now(timezone.utc),
+            runtime={},
+        )
+        self.assertFalse(foreign["actuate"])
+        self.assertEqual(foreign["reason"], "DRY_CONTACT_NOT_ASSIGNED")
 
     def test_disarmed_manual_request_does_not_switch(self):
         soc.save_disarmed_config(
