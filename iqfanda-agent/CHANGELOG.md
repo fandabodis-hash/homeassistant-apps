@@ -1,3 +1,12 @@
+## 0.1.258 – 00011 potvrzené zapnutí a vypnutí řízení generátoru
+
+- Jen `F800711-TNG-00011`. Zachovává všechny funkce 0.1.257 včetně monitorování Rotek pouze pro čtení.
+- Vlastník nebo administrátor může po potvrzení v portálu zapnout řízení přes přiřazený Zigbee suchý kontakt. Automatický režim řídí podle SOC; ruční start ignoruje SOC a skončí po nastavené maximální době.
+- Instalace a aktualizace nechávají řízení vypnuté. Zapnutí zruší staré ruční požadavky. Uložení nastavení pro stejný spínač zachová zapnutí; změna spínače řízení vypne.
+- Vypnutí rozpojí kontakt a při nedostupném spínači pokus opakuje. Zůstává bezpečné vypnutí při neaktuálním SOC. Zápisy Modbus a registr 200 jsou zakázané.
+- 00019 Midea se nemění; 0.1.258 je jen v seznamu podporovaných verzí.
+- **Nenasazovat bez schválení.** Jen git/PR. OTA ne.
+
 ## 0.1.257 – 00011 automatika Zigbee a ruční start s max. během
 
 - Jen `F800711-TNG-00011`. Zachovává 0.1.256 včetně SOC start/stop cesty a Rotek FC03 probe.

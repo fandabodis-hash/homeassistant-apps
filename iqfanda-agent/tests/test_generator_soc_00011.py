@@ -246,8 +246,8 @@ class GeneratorSoc00011Tests(unittest.TestCase):
         )
         self.assertFalse(applied["zigbee_switched"])
 
-    def test_version_is_0_1_257(self):
-        self.assertEqual((APP / "VERSION").read_text().strip(), "0.1.257")
+    def test_version_is_0_1_258(self):
+        self.assertEqual((APP / "VERSION").read_text().strip(), "0.1.258")
         source = (APP / "command_worker.py").read_text(encoding="utf-8")
         self.assertIn("generator_soc_config", source)
         self.assertIn("generator_modbus_probe", source)
