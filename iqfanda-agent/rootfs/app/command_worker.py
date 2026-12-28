@@ -4889,6 +4889,16 @@ def execute_command(
         )
         return
 
+    if command_type == "generator_soc_commission_00011":
+        from generator_soc_runtime_00011 import execute_generator_soc_commission
+        execute_generator_soc_commission(
+            identity=identity,
+            command_id=command_id,
+            command_payload=command_payload,
+            submit_result=submit_command_result,
+        )
+        return
+
     # 00011 Rotek ECU-RTG3: FC03 read-only probe. Other units stay unchanged.
     if command_type == "generator_modbus_probe":
         from communication.rotek_ecu_rtg3_readonly import (
