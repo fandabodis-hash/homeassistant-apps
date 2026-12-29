@@ -7,6 +7,7 @@ on:
       - "iqfanda-agent/rootfs/app/communication/rotek_ecu_rtg3_readonly.py"
       - "iqfanda-agent/tests/test_generator_soc_00011.py"
       - "iqfanda-agent/tests/test_generator_commissioning_00011_replay.py"
+      - "iqfanda-agent/tests/test_generator_soc_entity_key_00011.py"
       - "iqfanda-agent/tests/test_rotek_00011_readonly.py"
       - "iqfanda-agent/tests/fixtures/00011-generator-readonly-20261227.json"
       - ".github/workflows/00011-generator-commissioning.yml"
@@ -25,4 +26,4 @@ jobs:
         working-directory: iqfanda-agent
         env:
           PYTHONPATH: rootfs/app:tests
-        run: python -m unittest -v test_generator_commissioning_00011_replay test_generator_soc_00011 test_rotek_00011_readonly
+        run: python -m unittest -v test_generator_commissioning_00011_replay test_generator_soc_00011 test_generator_soc_entity_key_00011 test_rotek_00011_readonly

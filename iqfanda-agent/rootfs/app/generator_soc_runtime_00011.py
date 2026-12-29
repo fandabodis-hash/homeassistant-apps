@@ -1119,7 +1119,7 @@ def _read_soc() -> tuple[float | None, bool]:
         if not isinstance(entities, list):
             return None, False
         for item in entities:
-            if isinstance(item, dict) and item.get("key") == "baterie.soc":
+            if isinstance(item, dict) and item.get("entity_key") == "baterie.soc":
                 value = item.get("value")
                 if isinstance(value, (int, float)) and not isinstance(value, bool):
                     return float(value), item.get("quality") == "good"

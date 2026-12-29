@@ -1,3 +1,10 @@
+## 0.1.259 – 00011 čte SOC z Pylontech entity_key
+
+- Jen `F800711-TNG-00011`. Místní čtečka SOC v `generator_soc_runtime_00011` bere `baterie.soc` z pole `entity_key`, které vrací Pylontech snapshot.
+- Neaktuální SOC dál drží start. Quality musí být `good`. Registr 200 zůstává zakázaný. Ostatní modely se nemění.
+- 00019 Midea logika se nemění; 0.1.259 je jen v seznamu podporovaných verzí, aby stávající 00019 cesta na nové verzi Agentu zůstala přijatá.
+- **Nenasazovat bez schválení.** Jen git/PR. OTA ne.
+
 ## 0.1.258 – 00011 potvrzené zapnutí a vypnutí řízení generátoru
 
 - Jen `F800711-TNG-00011`. Zachovává všechny funkce 0.1.257 včetně monitorování Rotek pouze pro čtení.

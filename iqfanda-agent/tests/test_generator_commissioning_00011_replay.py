@@ -72,7 +72,17 @@ class GeneratorCommissioningReplay(unittest.TestCase):
         telemetry.najdi_baterie_runtime = lambda cloud: {"module": "battery"}
         pylontech = types.ModuleType("communication.pylontech_us5000")
         pylontech.read_pylontech_snapshot = lambda runtime: {
-            "entities": [{"key": "baterie.soc", "value": self.soc, "quality": self.quality}]
+            "entities": [{
+                "entity_key": "baterie.soc",
+                "category": "baterie",
+                "name": "SOC baterie",
+                "value": self.soc,
+                "unit": "%",
+                "value_type": "number",
+                "quality": self.quality,
+                "source_address": None,
+                "attributes": {"aggregation": "minimum"},
+            }]
         }
         import communication
 
@@ -224,6 +234,24 @@ class GeneratorCommissioningReplay(unittest.TestCase):
         self.assertEqual(self.writes, [])
         self.assertEqual(self.tick(1)["reason"], "SOC_START")
         self.assertEqual(self.writes, [True])
+
+    def test_entity_key_soc_at_or_below_start_reaches_soc_start(self):
+        snapshot = {
+            "entity_key": "baterie.soc",
+            "value": self.soc,
+            "quality": self.quality,
+        }
+        self.assertNotIn("key", snapshot)
+        self.soc = 73
+        self.settings["start_soc_percent"] = 81
+        self.settings["stop_soc_percent"] = 86
+        self.enable()
+        self.assertEqual(self.tick()["reason"], "CONFIRMING_START")
+        self.assertEqual(self.tick(239)["reason"], "CONFIRMING_START")
+        self.assertEqual(self.writes, [])
+        self.assertEqual(self.tick(1)["reason"], "SOC_START")
+        self.assertEqual(self.writes, [True])
+        self.assertFalse(soc.public_status()["register_200_written"])
 
     def test_upgrade_and_enable_clear_stale_requests(self):
         soc.initialize_after_upgrade()
