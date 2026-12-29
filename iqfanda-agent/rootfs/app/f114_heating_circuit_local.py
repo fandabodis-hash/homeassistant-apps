@@ -432,7 +432,12 @@ def cycle(identity,cloud,ha,*,now=None,state_path=None,weather=None,wait=time.sl
             # A failed service attempt is latched to avoid repeated uncontrolled writes.
             if s.get('service_called') or prev.get('locked') or s.get('locked'):s['locked']=True
             s.update(status='locked' if s['locked'] else 'hold',physical_control_active=False,reason=str(exc) if isinstance(exc,Hold) else type(exc).__name__)
-            # Preserve last confirmed actual state only when it was read this cycle.
+            # Keep a previously known bool relay_on across early holds (e.g. transient
+            # zigbee_device_not_available before this cycle could re-read the pump).
+            # Dropping it to missing/null re-blocks R198 original_top_claim and undoes
+            # null-relay auto-heal. Never invent ON — only preserve a stored bool.
+            if 'relay_on' not in s and type(prev.get('relay_on')) is bool:
+                s['relay_on'] = prev['relay_on']
             return done()
 
 def run_forever():
