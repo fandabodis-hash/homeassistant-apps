@@ -1,0 +1,29 @@
+name: 00011 generator commissioning replay
+on:
+  pull_request:
+    paths:
+      - "iqfanda-agent/rootfs/app/generator_soc_runtime_00011.py"
+      - "iqfanda-agent/rootfs/app/command_worker.py"
+      - "iqfanda-agent/rootfs/app/communication/rotek_ecu_rtg3_readonly.py"
+      - "iqfanda-agent/tests/test_generator_soc_00011.py"
+      - "iqfanda-agent/tests/test_generator_commissioning_00011_replay.py"
+      - "iqfanda-agent/tests/test_generator_soc_entity_key_00011.py"
+      - "iqfanda-agent/tests/test_rotek_00011_readonly.py"
+      - "iqfanda-agent/tests/fixtures/00011-generator-readonly-20261227.json"
+      - ".github/workflows/00011-generator-commissioning.yml"
+permissions:
+  contents: read
+jobs:
+  replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Replay 00011 generator control and read-only monitoring
+        working-directory: iqfanda-agent
+        env:
+          PYTHONPATH: rootfs/app:tests
+        run: python -m unittest -v test_generator_commissioning_00011_replay test_generator_soc_00011 test_generator_soc_entity_key_00011 test_rotek_00011_readonly

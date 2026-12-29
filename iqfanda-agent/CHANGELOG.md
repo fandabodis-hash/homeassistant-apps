@@ -1,4 +1,90 @@
-﻿# TNG IQ FANDA Agent – poznámky k vydání
+## 0.1.260 – F114 preserve bool relay_on on hold
+
+- **F114 top:** při Hold před readbackem (např. `zigbee_device_not_available`)
+  už se **nevymaže** dříve známé `relay_on` bool. R198 heal /
+  `original_top_claim` tak nezůstane zaseknutý v `relay_on=null` smyčce.
+- Staví se na **0.1.259**. Původně 0.1.243 / 0.1.249 (PR #113); main mezitím
+  posunulo tip, proto tento successor. OTA jen po Fando ano (00015).
+- Zachovává 0.1.259 a předchozí schopnosti. **Nenasazovat bez schválení.** Jen git/PR. OTA ne.
+
+## 0.1.259 – 00011 čte SOC z Pylontech entity_key
+
+- Jen `F800711-TNG-00011`. Místní čtečka SOC v `generator_soc_runtime_00011` bere `baterie.soc` z pole `entity_key`, které vrací Pylontech snapshot.
+- Neaktuální SOC dál drží start. Quality musí být `good`. Registr 200 zůstává zakázaný. Ostatní modely se nemění.
+- 00019 Midea logika se nemění; 0.1.259 je jen v seznamu podporovaných verzí, aby stávající 00019 cesta na nové verzi Agentu zůstala přijatá.
+- **Nenasazovat bez schválení.** Jen git/PR. OTA ne.
+
+## 0.1.258 – 00011 potvrzené zapnutí a vypnutí řízení generátoru
+
+- Jen `F800711-TNG-00011`. Zachovává všechny funkce 0.1.257 včetně monitorování Rotek pouze pro čtení.
+- Vlastník nebo administrátor může po potvrzení v portálu zapnout řízení přes přiřazený Zigbee suchý kontakt. Automatický režim řídí podle SOC; ruční start ignoruje SOC a skončí po nastavené maximální době.
+- Instalace a aktualizace nechávají řízení vypnuté. Zapnutí zruší staré ruční požadavky. Uložení nastavení pro stejný spínač zachová zapnutí; změna spínače řízení vypne.
+- Vypnutí rozpojí kontakt a při nedostupném spínači pokus opakuje. Zůstává bezpečné vypnutí při neaktuálním SOC. Zápisy Modbus a registr 200 jsou zakázané.
+- 00019 Midea se nemění; 0.1.258 je jen v seznamu podporovaných verzí.
+- **Nenasazovat bez schválení.** Jen git/PR. OTA ne.
+
+## 0.1.257 – 00011 automatika Zigbee a ruční start s max. během
+
+- Jen `F800711-TNG-00011`. Zachovává 0.1.256 včetně SOC start/stop cesty a Rotek FC03 probe.
+- Automatický režim dál řídí start/stop podle SOC přes přiřazený suchý kontakt `switch.tz3000_2iiimqs9_ts011f_5`. `switch.sonoff_mini_zbd` se nepoužije.
+- Ruční start ignoruje prahy SOC, sepne stejný suchý kontakt a vypne motor po nastavitelném maximálním čase běhu. Potom platí stávající doba odstávky.
+- Uložení nastavení ani požadavek ručního startu živé řízení nezapnou. `runtime_armed`, ověření zapojení a fail-safe zůstávají vypnuté, dokud nepřijde samostatná přejímka.
+- 00019 Midea se nemění; 0.1.257 je jen v seznamu podporovaných verzí.
+- **Nenasazovat bez schválení.** Jen git/PR. OTA ne.
+
+## 0.1.256 – 00011 SOC start/stop cesta, živé řízení vypnuté
+
+- Jen `F800711-TNG-00011`. Zachovává 0.1.255 včetně Rotek FC03 probe.
+- Příkaz `generator_soc_config` uloží suchý kontakt a SOC prahy. Uložení nespustí motor, nesepne Zigbee a nezapíše registr 200.
+- Místní smyčka rozhoduje start/stop, ale `runtime_armed`, `control_enabled`, ověření zapojení a fail-safe zůstávají vypnuté, dokud nepřijde samostatná přejímka.
+- Start/stop je jen ověřený Zigbee suchý kontakt. Modbus start se nepoužívá.
+- 00019 Midea se nemění; 0.1.256 je jen v seznamu podporovaných verzí.
+- **Nenasazovat bez schválení.** Jen git/PR. OTA ne.
+
+## 0.1.255 – 00011 čte Rotek ECU-RTG3 jen FC03
+
+- Jen `F800711-TNG-00011`, UUID `1a882c71-aaf3-4f50-95fc-22cb6962af88`. Převodník FTDI `A9T872DV`, slave 1, 9600 8N1.
+- Příkaz `generator_modbus_probe` čte holding registry 0–1, 9–10, 14–26. Heartbeat na 00011 hlásí `generator_modbus_probe_v1`. Žádný zápis, žádný registr 200, žádný start/stop, žádný Zigbee spínač.
+- 00019 Midea a ostatní modely se nemění; 0.1.255 je jen v seznamu podporovaných verzí.
+- Zachovává 0.1.254 a předchozí schopnosti. **Nenasazovat bez schválení.** Jen git/PR. OTA ne.
+
+## 0.1.254 – 00011 ukáže dnešní spotřebu ze součtu DEYE
+
+- Jen profil `deye_3x_lv_off_grid` na 3×DEYE LV off grid. Denní spotřeba domu je holding registr 526 × 0,1 kWh, sečtený přes střídače 1, 2 a 3, a publikuje se jako `spotreba.energie_dnes`.
+- Stejný blok 526–535 už četl denní výrobu z registru 529. Ostatní entity, 00015 DEYE 50 HV a Midea 00019 se nemění; 0.1.254 je jen v seznamu podporovaných verzí.
+- Zachovává 0.1.253 a předchozí schopnosti. **Nenasazovat bez schválení.** Jen git/PR. OTA ne.
+
+## 0.1.253 – monitor ovládá stejný dům jako portál
+
+- Spárovaný display otevře zákaznický portál domu se stejnými akcemi jako přihlášený uživatel domu. Změna z monitoru jde stejnou cloudovou cestou jako portál a telefon.
+- Display token už není jen ke čtení. Session má práva vlastníka domu a nemá admin práva. LAN schéma zůstává čitelné.
+- Midea řízení 00019 se nemění; 0.1.253 je jen v seznamu podporovaných verzí. Ovládání z displaye pro 00019 zůstává vypnuté.
+- Zachovává 0.1.252 a předchozí schopnosti. **Nenasazovat bez schválení.** Jen git/PR.
+
+# TNG IQ FANDA Agent – poznámky k vydání
+
+## 0.1.252 – kiosk bere stejné hodnoty jako portál domu
+
+- Spárovaný display ukazuje stejné živé hodnoty jako přihlášený portál domu: výkon FV pole ze součtu `pvN.vykon`, chytré řízení z cílových entit a denního souhrnu, skutečné teploty cílů a počasí ze stejné předpovědi.
+- Čtení zůstává jen pro čtení. Dům může zůstat na 0.1.250; kiosk dopočítá portálové hodnoty z LAN entit a z cloudového paired-portal.
+- Midea řízení 00019 se nemění; 0.1.252 je jen v seznamu podporovaných verzí.
+- Zachovává 0.1.251 a předchozí schopnosti. **Nenasazovat bez schválení.** Jen git/PR.
+
+## 0.1.251 – display ukazuje schéma portálu domu
+
+- Spárovaný display na `http://<display>:8100/` ukáže stejné grafické schéma jako přihlášený portál domu: dům, čáry toku, počasí, baterii se SOC a SOH, chytré řízení, pás vytápění a kogenerační jednotku. Není to zjednodušená sada karet ani tabulka hodnot.
+- Čtení zůstává jen pro čtení. Ovládací prvky jsou vypnuté. Display nedostane uživatelské heslo ani právo řízení.
+- Nejdřív LAN domu, při selhání internet. Zachovává 0.1.250 a předchozí schopnosti.
+- Midea řízení 00019 se nemění; 0.1.251 je jen v seznamu podporovaných verzí.
+- Otevřený F114 kandidát drží 0.1.249. **Nenasazovat bez schválení.** Jen git/PR.
+
+## 0.1.250 – univerzální display, LAN a potom internet
+
+- Spárovaná domácí jednotka servíruje na portu 8100 jen čtení živého schématu.
+- Spárovaný display nejdřív čte dům na LAN, i když je jedna jednotka na Wi-Fi a druhá na kabelu. Když LAN selže, display čte dům přes internet.
+- Párování není vázané jen na 00011 a 00021. Display dům neovládá.
+- Běžný cloudový portál jedné jednotky se nemění. Midea řízení 00019 se nemění; 0.1.250 je jen v seznamu podporovaných verzí.
+- Zachovává 0.1.248 a předchozí schopnosti. Otevřený F114 kandidát drží 0.1.249. **Nenasazovat bez schválení.** Jen git/PR.
 
 ## 0.1.249 – F114 preserve bool relay_on on hold
 

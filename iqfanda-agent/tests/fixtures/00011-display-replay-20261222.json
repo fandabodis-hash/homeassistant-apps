@@ -1,0 +1,186 @@
+{
+  "source": "diag-00011-schema-inputs-20261222-192243.json",
+  "captured_prague": "2026-12-22T19:22:46.805290+01:00",
+  "identity": {
+    "serial": "F800711-TNG-00011",
+    "device_uuid": "1a882c71-aaf3-4f50-95fc-22cb6962af88",
+    "device_id": "3f3a61a3-a051-446d-b5ea-5346c5b962aa",
+    "site_id": "1ebc9f57-15e3-42e6-a418-cfdf6fd598e2",
+    "software_version": "0.1.198",
+    "last_seen_at": "2026-12-22T18:22:40.138844+00:00",
+    "uuid_ok": true,
+    "site_ok": true,
+    "id_ok": true
+  },
+  "module_keys": [
+    "battery",
+    "building",
+    "generator",
+    "heat_pump",
+    "photovoltaic",
+    "pv_surplus_control"
+  ],
+  "grid_connected": false,
+  "entities": [
+    {
+      "module_key": "photovoltaic",
+      "entity_key": "spotreba.vykon_celkem",
+      "value": 224,
+      "unit": "W",
+      "quality": "good",
+      "captured_at": "2026-12-22T18:22:16.803000+00:00"
+    },
+    {
+      "module_key": "photovoltaic",
+      "entity_key": "stridac.vykon_celkem",
+      "value": 224,
+      "unit": "W",
+      "quality": "good",
+      "captured_at": "2026-12-22T18:22:16.803000+00:00"
+    },
+    {
+      "module_key": "battery",
+      "entity_key": "baterie.napeti",
+      "value": 49.321,
+      "unit": "V",
+      "quality": "good",
+      "captured_at": "2026-12-22T18:22:13.596000+00:00"
+    },
+    {
+      "module_key": "battery",
+      "entity_key": "baterie.soc",
+      "value": 37.0,
+      "unit": "%",
+      "quality": "good",
+      "captured_at": "2026-12-22T18:22:13.596000+00:00"
+    },
+    {
+      "module_key": "battery",
+      "entity_key": "baterie.soc_prumer",
+      "value": 44.2,
+      "unit": "%",
+      "quality": "good",
+      "captured_at": "2026-12-22T18:22:13.596000+00:00"
+    },
+    {
+      "module_key": "battery",
+      "entity_key": "baterie.vykon",
+      "value": -374.2,
+      "unit": "W",
+      "quality": "good",
+      "captured_at": "2026-12-22T18:22:13.596000+00:00"
+    },
+    {
+      "module_key": "photovoltaic",
+      "entity_key": "pv1.napeti",
+      "value": 3.6,
+      "unit": "V",
+      "quality": "good",
+      "captured_at": "2026-12-22T18:22:16.803000+00:00"
+    },
+    {
+      "module_key": "photovoltaic",
+      "entity_key": "pv1.proud",
+      "value": 0.0,
+      "unit": "A",
+      "quality": "good",
+      "captured_at": "2026-12-22T18:22:16.803000+00:00"
+    },
+    {
+      "module_key": "photovoltaic",
+      "entity_key": "pv1.vykon",
+      "value": 0,
+      "unit": "W",
+      "quality": "good",
+      "captured_at": "2026-12-22T18:22:16.803000+00:00"
+    },
+    {
+      "module_key": "photovoltaic",
+      "entity_key": "pv2.napeti",
+      "value": 11.9,
+      "unit": "V",
+      "quality": "good",
+      "captured_at": "2026-12-22T18:22:16.803000+00:00"
+    },
+    {
+      "module_key": "photovoltaic",
+      "entity_key": "pv2.proud",
+      "value": 0.0,
+      "unit": "A",
+      "quality": "good",
+      "captured_at": "2026-12-22T18:22:16.803000+00:00"
+    },
+    {
+      "module_key": "photovoltaic",
+      "entity_key": "pv2.vykon",
+      "value": 0,
+      "unit": "W",
+      "quality": "good",
+      "captured_at": "2026-12-22T18:22:16.803000+00:00"
+    },
+    {
+      "module_key": "photovoltaic",
+      "entity_key": "pv3.napeti",
+      "value": 15.4,
+      "unit": "V",
+      "quality": "good",
+      "captured_at": "2026-12-22T18:22:16.803000+00:00"
+    },
+    {
+      "module_key": "photovoltaic",
+      "entity_key": "pv3.proud",
+      "value": 0.0,
+      "unit": "A",
+      "quality": "good",
+      "captured_at": "2026-12-22T18:22:16.803000+00:00"
+    },
+    {
+      "module_key": "building",
+      "entity_key": "budova.hlavni_jistic_max_vykon_w",
+      "value": 17250.0,
+      "unit": "W",
+      "quality": "good",
+      "captured_at": "2026-10-09T06:36:10.541168+00:00"
+    },
+    {
+      "module_key": "building",
+      "entity_key": "budova.prumerna_teplota_vnitrni",
+      "value": 21.9,
+      "unit": "°C",
+      "quality": "good",
+      "captured_at": "2026-12-22T18:22:40.138844+00:00"
+    },
+    {
+      "module_key": "building",
+      "entity_key": "budova.prumerna_vlhkost_vnitrni",
+      "value": 40.5,
+      "unit": "%",
+      "quality": "good",
+      "captured_at": "2026-12-22T18:22:40.138844+00:00"
+    },
+    {
+      "module_key": "building",
+      "entity_key": "budova.vnitrni_teplota",
+      "value": 22.4,
+      "unit": "°C",
+      "quality": "good",
+      "captured_at": "2026-12-22T18:22:40.138844+00:00"
+    },
+    {
+      "module_key": "building",
+      "entity_key": "budova.vnitrni_vlhkost",
+      "value": 41.4,
+      "unit": "%",
+      "quality": "good",
+      "captured_at": "2026-12-22T18:22:40.138844+00:00"
+    },
+    {
+      "module_key": "building",
+      "entity_key": "budova.zatizeni_domu_percent",
+      "value": 1.3,
+      "unit": "%",
+      "quality": "good",
+      "captured_at": "2026-12-22T18:22:16.803000+00:00"
+    }
+  ]
+}
