@@ -82,23 +82,19 @@ class OtaEntityDiagnostics00013(unittest.TestCase):
         self.assertIn("version_drift", message)
         self.assertIn("0.1.228", message)
 
-    def test_validate_falls_back_to_supervisor_on_missing_entity(self):
-        calls = {"store": 0, "info": 0}
+    def test_validate_waits_for_core_entity_and_does_not_self_update(self):
+        self.updater.UPDATE_ENTITY_WAIT_SECONDS = 3
+        calls = {"store": 0, "update": 0}
+        clock = {"t": 0.0}
 
         def supervisor_request(**kwargs):
             path = kwargs["path"]
             if path == "/store/reload":
                 calls["store"] += 1
                 return {"result": "ok", "data": {}}
-            if path.endswith("/info"):
-                calls["info"] += 1
-                return {
-                    "result": "ok",
-                    "data": {
-                        "version": "0.1.229",
-                        "version_latest": "0.1.236",
-                    },
-                }
+            if path.endswith("/update"):
+                calls["update"] += 1
+                raise AssertionError(path)
             raise AssertionError(path)
 
         with mock.patch.object(
@@ -107,13 +103,18 @@ class OtaEntityDiagnostics00013(unittest.TestCase):
             self.updater, "_get_update_states", return_value=[]
         ), mock.patch.object(
             self.updater, "_supervisor_token", return_value="token"
+        ), mock.patch.object(
+            self.updater.time, "monotonic", side_effect=lambda: clock["t"]
+        ), mock.patch.object(
+            self.updater.time, "sleep", side_effect=lambda seconds: clock.__setitem__("t", clock["t"] + float(seconds))
         ):
-            result = self.updater.validate_update_target("0.1.236")
+            with self.assertRaises(self.updater.AgentUpdateError) as ctx:
+                self.updater.validate_update_target("0.1.236")
 
-        self.assertEqual(calls["store"], 1)
-        self.assertEqual(calls["info"], 1)
-        self.assertEqual(result["update_path"], "supervisor_self")
-        self.assertEqual(result["latest_version"], "0.1.236")
+        self.assertGreaterEqual(calls["store"], 1)
+        self.assertEqual(calls["update"], 0)
+        self.assertIn("nebyla nalezena", str(ctx.exception))
+        self.assertIn("Supervisor self-update se nepouzije", str(ctx.exception))
 
 
 class WatchdogTests(unittest.TestCase):

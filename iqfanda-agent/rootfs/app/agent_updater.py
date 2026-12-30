@@ -46,7 +46,9 @@ PENDING_UPDATE_PATH = Path(
 )
 
 AGENT_NAME = "TNG IQ FANDA Agent"
-# Supervisor slug from config.yaml; "self" also works from inside the addon.
+# GET /addons/self/info resolves self. POST /addons/self/update does not:
+# Supervisor reroutes that legacy path to the store handler, which looks up
+# the literal slug and rejects an app updating itself.
 ADDON_SUPERVISOR_SLUG = "self"
 
 DEFAULT_TIMEOUT_SECONDS = 30
@@ -675,10 +677,10 @@ def validate_update_target(
 
     #
     # Nejdrive Supervisor store/reload
-    # (git pull addon repo). Pak preferuj
-    # Core update.* entitu; kdyz chybi
-    # (Lacina 00013), spadni na Supervisor
-    # POST /addons/self/update.
+    # (git pull addon repo). Instalace jde
+    # jen pres Core update.* entitu.
+    # Supervisor POST /addons/self/update
+    # addon zevnitr aktualizovat nesmi.
     #
     store_reload_error = reload_addon_store()
 
@@ -690,11 +692,10 @@ def validate_update_target(
         message = str(exc)
         if "nebyla nalezena" not in message:
             raise
-        return validate_supervisor_self_update(
+        entity = wait_for_agent_update_entity(
             current_version=current,
-            target_version=target,
-            store_reload_error=store_reload_error,
             entity_error=message,
+            store_reload_error=store_reload_error,
         )
 
     entity_id = str(
@@ -872,6 +873,55 @@ def snapshot_addon_store() -> dict[str, Any]:
     }
 
 
+def wait_for_agent_update_entity(
+    *,
+    current_version: str,
+    entity_error: str,
+    store_reload_error: str | None = None,
+) -> dict[str, Any]:
+    """Wait until the Core update entity exists.
+
+    A missing entity used to fall through to Supervisor
+    POST /addons/self/update. That call cannot install this addon:
+    the store handler does not resolve slug self, and an app cannot
+    update itself. Keep looking for the Core entity after store reload.
+    """
+    deadline = time.monotonic() + UPDATE_ENTITY_WAIT_SECONDS
+    next_reload_at = time.monotonic() + SUPERVISOR_RELOAD_RETRY_SECONDS
+    last_error = entity_error
+    last_reload_error = store_reload_error
+
+    while True:
+        try:
+            return find_agent_update_entity(
+                current_version=current_version
+            )
+        except AgentUpdateError as exc:
+            message = str(exc)
+            if "nebyla nalezena" not in message:
+                raise
+            last_error = message
+
+        now = time.monotonic()
+        if now >= deadline:
+            detail = ""
+            if last_reload_error:
+                detail = " store/reload=" + last_reload_error
+            raise AgentUpdateError(
+                last_error
+                + " Supervisor self-update se nepouzije: "
+                "addon nesmi aktualizovat sam sebe. "
+                "Instalace ceka na Core update entitu."
+                + detail
+            )
+
+        if now >= next_reload_at:
+            last_reload_error = reload_addon_store() or last_reload_error
+            next_reload_at = now + SUPERVISOR_RELOAD_RETRY_SECONDS
+
+        time.sleep(1)
+
+
 def validate_supervisor_self_update(
     *,
     current_version: str,
@@ -964,17 +1014,23 @@ def trigger_agent_update_via_supervisor(
     *,
     backup: bool,
 ) -> Any:
-    """Install tip via Supervisor when Core update.* entity is missing."""
+    """Refuse Supervisor self-update.
+
+    POST /addons/self/update is rerouted to the store handler. That
+    handler looks up slug self and returns HTTP 404
+    store_app_not_found_error. The real slug is refused too, because
+    an app cannot update itself. Core update.install is the install path.
+    """
     if backup is not True:
         raise AgentUpdateError(
             "Vzdaleny Agent update "
             "vyzaduje backup=true."
         )
-    return supervisor_request(
-        method="POST",
-        path=f"/addons/{ADDON_SUPERVISOR_SLUG}/update",
-        payload={"backup": True},
-        timeout=SUPERVISOR_UPDATE_TIMEOUT_SECONDS,
+    raise AgentUpdateError(
+        "Supervisor POST /addons/self/update "
+        "se nepouziva. Addon nesmi aktualizovat "
+        "sam sebe. Instalace jde jen pres "
+        "Home Assistant Core update.install."
     )
 
 

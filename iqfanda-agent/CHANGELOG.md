@@ -1,3 +1,17 @@
+## 0.1.261 – Agent update jen přes Core update entitu
+
+- Portal OTA už nevolá Supervisor `POST /addons/self/update`.
+  Tato legacy cesta jde do store handleru, který slug `self` nepřeloží
+  a vrátí HTTP 404 `store_app_not_found_error`. I se skutečným slugem
+  Supervisor odmítne, aby addon aktualizoval sám sebe.
+- Když Core `update.*` entita po `store/reload` chybí, Agent na ni počká.
+  Když se neobjeví, validace skončí hned a instalace se nespustí.
+- Když entita je, instalace zůstává `update.install` s `backup=true`.
+- Zachovává 0.1.260 a předchozí schopnosti. Modelová logika včetně
+  00019 Midea se nemění; 0.1.261 je jen v seznamu podporovaných verzí.
+- **Nenasazovat bez schválení.** Jen git/PR. OTA ne. Živý Agent 0.1.242
+  tuto opravu sám nenainstaluje, dokud jeho cesta aktualizace zůstane stejná.
+
 ## 0.1.260 – F114 preserve bool relay_on on hold
 
 - **F114 top:** při Hold před readbackem (např. `zigbee_device_not_available`)
