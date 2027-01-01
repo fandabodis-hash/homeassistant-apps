@@ -336,6 +336,13 @@ def send_heartbeat(config: dict) -> dict:
     except Exception as _soc_exc:
         logging.warning("Generator SOC capability unavailable: %s", type(_soc_exc).__name__)
 
+    # 00011 heating: advertise the disarmed space-heating path. No Zigbee I/O.
+    try:
+        from heating_runtime_00011 import attach_capability as _heat_capability
+        communication_state = _heat_capability(communication_state, config)
+    except Exception as _heat_exc:
+        logging.warning("00011 heating capability unavailable: %s", type(_heat_exc).__name__)
+
     # F188 R28: use the same registered identity as the local reader, not merged options.
     if str(config.get("device_uuid") or "") == "e08b4744-4154-4ef5-b0fe-6ddaedaf6116":
         communication_state.pop("solareast_00016_live_v1", None)

@@ -1,3 +1,12 @@
+## 0.1.262 – 00011 vytápění prostoru, TUV neaktivní
+
+- Jen `F800711-TNG-00011`. Nová smyčka `heating_runtime_00011` čte mapování a nastavení AKU. Výchozí stav je vypnutý, takže instalace sama nespustí živé vytápění.
+- AKU drží konstantní cíl, nebo ekviterm z venkovní teploty. Zákon je stejný jako u Lacina 00013: vypnout na cíli, zapnout o 1 °C níž, jinak držet.
+- Třícestný ventil používá existující zákon `decide_three_point`. Maximální teplota vody do podlahy je 20–45 °C, tvrdé zastavení 48 °C.
+- TUV cíl se uloží. Ohřev TUV zůstává vypnutý a chybějící spínač TUV vytápění nezastaví.
+- 00013, 00015 a 00019 logika se nemění. 0.1.262 je jen v seznamu podporovaných verzí 00019.
+- Zachovává 0.1.260 a předchozí schopnosti. **Nenasazovat bez schválení.** Jen git/PR. OTA ne.
+
 ## 0.1.260 – F114 preserve bool relay_on on hold
 
 - **F114 top:** při Hold před readbackem (např. `zigbee_device_not_available`)

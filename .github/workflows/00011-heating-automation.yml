@@ -1,0 +1,26 @@
+name: 00011 heating automation replay
+on:
+  pull_request:
+    paths:
+      - "iqfanda-agent/rootfs/app/heating_runtime_00011.py"
+      - "iqfanda-agent/rootfs/app/startup.py"
+      - "iqfanda-agent/rootfs/app/heartbeat.py"
+      - "iqfanda-agent/tests/test_heating_runtime_00011_replay.py"
+      - "iqfanda-agent/tests/fixtures/00011-heating-replay-20261229.json"
+      - ".github/workflows/00011-heating-automation.yml"
+permissions:
+  contents: read
+jobs:
+  replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Replay 00011 heating from recorded unit states
+        working-directory: iqfanda-agent
+        env:
+          PYTHONPATH: rootfs/app:tests
+        run: python -m unittest -v test_heating_runtime_00011_replay

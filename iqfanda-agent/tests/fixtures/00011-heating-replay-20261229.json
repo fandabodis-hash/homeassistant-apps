@@ -1,0 +1,29 @@
+{
+  "source": "portal-check-00011-generator-no-switch-readonly-v2-vysledek-20261229-102514.json",
+  "captured_prague": "2026-12-29 10:25 Europe/Prague",
+  "unit_serial": "F800711-TNG-00011",
+  "device_uuid": "1a882c71-aaf3-4f50-95fc-22cb6962af88",
+  "site_id": "1ebc9f57-15e3-42e6-a418-cfdf6fd598e2",
+  "note": "Entity ids and states are copied from the 29 Dec 2026 read-only 00011 inventory. Floor sensor and servo ids were not in that inventory. DHW switch had no Home Assistant entity on 1 Jan 2027.",
+  "entities": {
+    "sensor.owon_ths317_et_4": {"state": "35.9", "name": "Akumulační nádrž", "ieee": "3c:6a:2c:ff:fe:d5:21:cb"},
+    "sensor.teplota_domu_teplota": {"state": "22.8", "name": "Teplota domu", "ieee": "70:d0:7e:ff:fe:a2:c3:66"},
+    "sensor.owon_ths317_et_3": {"state": "75.8", "name": "Hlavní bojler", "ieee": "3c:6a:2c:ff:fe:d5:22:2f"},
+    "switch.sonoff_mini_zbd": {"state": "on", "name": "Spínač povel TČ ÚT", "ieee": "b0:e8:e8:ff:fe:48:ac:d2"},
+    "switch.tz3000_2iiimqs9_ts011f_4": {"state": "unavailable", "name": "Spínač čerpadlo ÚT", "ieee": "40:30:59:ff:fe:bc:c6:0e"}
+  },
+  "inverter": {
+    "source": "diag-00011-schema-inputs-20261222-192243.json",
+    "captured_prague": "2026-12-22 19:22 Europe/Prague",
+    "stridac1.vykon_w": 34,
+    "pv1.napeti_v": 3.6
+  },
+  "mapping": {
+    "aku-temperature": "sensor.owon_ths317_et_4",
+    "indoor-temperature": "sensor.teplota_domu_teplota",
+    "boiler-temperature": "sensor.owon_ths317_et_3",
+    "hp-heating-switch": "switch.sonoff_mini_zbd",
+    "heating-circulation-pump-state": "switch.tz3000_2iiimqs9_ts011f_4",
+    "hp-dhw-switch": ""
+  }
+}
