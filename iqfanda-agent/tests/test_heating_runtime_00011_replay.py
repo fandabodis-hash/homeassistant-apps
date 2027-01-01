@@ -48,9 +48,15 @@ def _cloud(*, enabled: bool, settings: dict | None = None, valve: bool = False) 
     saved["heating_enabled"] = enabled
     saved["aku_mode"] = "constant"
     saved["aku_constant_target_c"] = 40
+    saved["aku_hysteresis_c"] = 1
     saved["floor_max_c"] = 35
     saved["house_target_c"] = 21.5
+    saved["pump_mode"] = "auto"
+    saved["thermostat_mode"] = "comfort"
+    saved["levels_c"] = {"frost": 12, "setback": 18, "comfort": 21.5, "boost": 23}
+    saved["season_mode"] = "winter"
     saved["dhw_target_c"] = 50
+    saved["dhw_mode"] = "comfort"
     saved["dhw_enabled"] = True
     if settings:
         saved.update(settings)
@@ -126,9 +132,11 @@ class HeatingReplay00011(unittest.TestCase):
         self.assertEqual(status["aku_temperature_c"], 35.9)
         self.assertEqual(status["aku_target_c"], 40.0)
         self.assertEqual(status["aku_desired"], "on")
-        self.assertEqual(status["aku_reason"], "aku_below_restart_threshold")
+        self.assertEqual(status["aku_reason"], "at_or_below_start")
         self.assertFalse(status["dhw_blocks_heating"])
         self.assertFalse(status["dhw_active"])
+        self.assertEqual(status["blocks"]["tuv"], "stored_inactive")
+        self.assertEqual(status["boiler_temperature_c"], 75.8)
         self.assertEqual(status["pump_reason"], "pump_unavailable")
         self.assertEqual(self.ha.commands, [])
 
@@ -136,6 +144,7 @@ class HeatingReplay00011(unittest.TestCase):
         self.ha.states["sensor.owon_ths317_et_4"] = "40.0"
         status = self.cycle(_cloud(enabled=True, settings={"aku_constant_target_c": 40}))
         self.assertEqual(status["aku_desired"], "off")
+        self.assertEqual(status["aku_reason"], "target_reached")
         self.assertEqual(self.ha.commands, [("switch.sonoff_mini_zbd", False)])
 
     def test_equitherm_uses_outdoor_and_missing_dhw_does_not_block(self):
@@ -228,6 +237,22 @@ class HeatingReplay00011(unittest.TestCase):
         self.assertNotIn("00019", source)
         self.assertNotIn("00015", source)
         self.assertNotIn("f47_local_mixer_00013", source)
+        self.assertNotIn("f114_", source)
+
+    def test_deadband_keeps_recorded_heating_switch(self):
+        self.ha.states["sensor.owon_ths317_et_4"] = "39.4"
+        status = self.cycle(_cloud(enabled=True, settings={"aku_constant_target_c": 40, "aku_hysteresis_c": 1}))
+        self.assertEqual(status["aku_reason"], "deadband_keep_confirmed_pair")
+        self.assertEqual(status["aku_desired"], "on")
+        self.assertEqual(self.ha.commands, [])
+
+    def test_tuv_stays_stored_and_does_not_switch_boiler(self):
+        status = self.cycle(_cloud(enabled=True))
+        self.assertEqual(status["dhw_mode"], "comfort")
+        self.assertEqual(status["dhw_target_c"], 50.0)
+        self.assertFalse(status["dhw_active"])
+        self.assertEqual(status["boiler_temperature_c"], 75.8)
+        self.assertNotIn("switch.tz3000", "".join(cmd[0] for cmd in self.ha.commands))
 
 
 if __name__ == "__main__":

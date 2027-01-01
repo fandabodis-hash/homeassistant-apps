@@ -1,3 +1,13 @@
+## 0.1.263 – 00011 tři bloky vytápění, TUV neaktivní
+
+- Jen `F800711-TNG-00011`. Smyčka `heating_runtime_00011` čte mapování a nastavení 00011. Výchozí stav zůstává vypnutý.
+- Topný okruh: čerpadlo manuál / automat / vypnuto, termostat protizámrz / útlum / komfort / přetop / týdenní program, léto / zima, hystereze 0,2 °C.
+- AKU: statická teplota nebo ekvitermní křivka, hystereze 1–10 °C. Start na cíli minus hystereze, stop na cíli.
+- TUV se uloží a zůstane neaktivní, dokud se o něj nepožádá. Chybějící spínač TUV vytápění nezastaví.
+- Třícestný ventil jen když je v mapování 00011 ANO.
+- 00013, 00015 a 00019 logika se nemění. 0.1.263 je jen v seznamu podporovaných verzí 00019.
+- Zachovává 0.1.262 a předchozí schopnosti. **Nenasazovat bez schválení.** Jen git/PR. OTA ne.
+
 ## 0.1.262 – 00011 vytápění prostoru, TUV neaktivní
 
 - Jen `F800711-TNG-00011`. Nová smyčka `heating_runtime_00011` čte mapování a nastavení AKU. Výchozí stav je vypnutý, takže instalace sama nespustí živé vytápění.
