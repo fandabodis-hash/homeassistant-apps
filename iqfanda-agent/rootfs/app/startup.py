@@ -526,10 +526,21 @@ def main() -> None:
     except Exception as _soc_exc:
         logging.warning("00011 generator SOC loop not started: %s", type(_soc_exc).__name__)
 
+    heating_00011_thread = None
+    try:
+        from device_config import load_device_identity as _heat_identity
+        from heating_runtime_00011 import identity_is_00011 as _heat_matches, run_forever as _heat_run
+        if _heat_matches(_heat_identity()):
+            heating_00011_thread = vytvorit_vlakno(cil=_heat_run, nazev="00011-heating")
+            heating_00011_thread.start()
+    except Exception as _heat_exc:
+        logging.warning("00011 heating loop not started: %s", type(_heat_exc).__name__)
+
     kontrolovat_sluzby(
         {
             **({"f188-00016-live-readonly": solareast_live_thread} if solareast_live_thread is not None else {}),
             **({"00011-generator-soc": generator_soc_thread} if generator_soc_thread is not None else {}),
+            **({"00011-heating": heating_00011_thread} if heating_00011_thread is not None else {}),
             "installer-api": installer_api_thread,
             "host-api": host_api_thread,
             "access-point-manager": access_point_thread,
