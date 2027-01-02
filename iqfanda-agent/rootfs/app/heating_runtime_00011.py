@@ -32,6 +32,8 @@ MIN_OFF_SECONDS = 180.0
 FLOOR_HARD_STOP_C = 48.0
 FLOOR_TARGET_MIN_C = 20.0
 FLOOR_TARGET_MAX_C = 45.0
+SERVO_STROKE_SECONDS = 120.0
+SERVO_CALIBRATION_SECONDS = 150.0
 AKU_TARGET_MIN_C = 5.0
 AKU_TARGET_MAX_C = 50.0
 CURVE_POINTS = tuple(range(-20, 21, 5))
@@ -45,6 +47,10 @@ VALVE_DIR = Path(os.getenv("IQF_HEATING_00011_VALVE_DIR", "/config"))
 
 _LOCK = threading.Lock()
 _STATUS: dict[str, Any] = {}
+_MIXER_THREAD: threading.Thread | None = None
+_MIXER_LOCK = threading.Lock()
+_MIXER_ACTIVE = False
+_MIXER_PUMP_OFF_SINCE: float | None = None
 
 
 def _str(value: Any) -> str:
@@ -572,6 +578,8 @@ def _arm_valve(mapping: dict[str, Any], floor_max_c: float) -> Any:
             "circuit_pump": mapping["pump_switch"],
         },
         default_target_c=float(floor_max_c),
+        stroke_seconds=SERVO_STROKE_SECONDS,
+        calibration_seconds=SERVO_CALIBRATION_SECONDS,
         thread_name="00011-local-servo-off-guard",
     )
     valve = MixingValve(profile=profile, paths=_valve_paths())
@@ -590,6 +598,314 @@ def _arm_valve(mapping: dict[str, Any], floor_max_c: float) -> Any:
             current["temperature_mode"] = "constant"
             valve._atomic(valve.paths.config, current)
     return valve
+
+
+def _valve_mapping_ready(mapping: dict[str, Any]) -> bool:
+    if not mapping.get("three_way_valve"):
+        return False
+    return all(mapping.get(name) for name in ("servo_open", "servo_close", "heating_temperature", "pump_switch"))
+
+
+def read_valve_telemetry(mapping: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Read 00011 mixer files. Never switches relays."""
+    from three_point_mixing_valve import MixingValve, MixingValveProfile
+
+    mapping = mapping if isinstance(mapping, dict) else {}
+    blank = {
+        "position_percent": None,
+        "position_calibrated": False,
+        "position_unknown": True,
+        "position_source": "unknown",
+        "motion": "hold",
+        "stroke_seconds": SERVO_STROKE_SECONDS,
+        "calibration_seconds": SERVO_CALIBRATION_SECONDS,
+        "calibration_active": False,
+        "calibration_mode": None,
+        "calibration_phase": None,
+        "calibration_remaining_s": None,
+        "last_calibrated_utc": None,
+    }
+    if not _valve_mapping_ready(mapping) and not (_valve_paths().position.exists() or _valve_paths().calibration.exists()):
+        return blank
+    try:
+        profile = MixingValveProfile(
+            device_uuid=DEVICE_UUID,
+            serial=SERIAL,
+            stroke_seconds=SERVO_STROKE_SECONDS,
+            calibration_seconds=SERVO_CALIBRATION_SECONDS,
+        )
+        valve = MixingValve(profile=profile, paths=_valve_paths())
+        tele = valve.position_store().telemetry()
+        status = valve._load(valve.paths.status)
+        out = dict(blank)
+        out.update({key: tele.get(key) for key in blank if key in tele})
+        out["stroke_seconds"] = SERVO_STROKE_SECONDS
+        out["calibration_seconds"] = SERVO_CALIBRATION_SECONDS
+        if isinstance(status, dict):
+            out["status"] = status.get("status")
+            out["reason"] = status.get("reason")
+            out["action"] = status.get("action")
+        return out
+    except Exception:
+        return blank
+
+
+def _attach_heating_schema(status: dict[str, Any], settings: dict[str, Any], mapping: dict[str, Any]) -> None:
+    status["aku_hysteresis_c"] = settings.get("aku_hysteresis_c")
+    status["dhw_hysteresis_c"] = settings.get("dhw_hysteresis_c")
+    status["house_hysteresis_c"] = settings.get("house_hysteresis_c")
+    status["floor_requested_c"] = settings.get("floor_max_c")
+    status["aku_requested_c"] = settings.get("aku_constant_target_c")
+    outdoor = settings.get("outdoor_cache_c")
+    target, _reason = aku_target(settings, outdoor if isinstance(outdoor, (int, float)) else None)
+    if target is not None:
+        status["aku_requested_c"] = target
+    status["valve"] = read_valve_telemetry(mapping)
+
+
+def mixer_tick(
+    *,
+    identity: dict[str, Any] | None,
+    cloud: dict[str, Any] | None,
+    read: Callable[[str], Any] | None = None,
+    switch: Callable[..., Any] | None = None,
+    registry: Callable[[str], Any] | None = None,
+    devices: Callable[[], Any] | None = None,
+    wait: Callable[[float], Any] | None = None,
+    sleep: Callable[[float], Any] | None = None,
+) -> dict[str, Any]:
+    """One 00013-style mixer iteration for 00011. Heating off never moves servos."""
+    global _MIXER_ACTIVE, _MIXER_PUMP_OFF_SINCE
+    from three_point_mixing_valve import LocalSafetyStop
+
+    wait = wait or time.sleep
+    sleep = sleep or time.sleep
+    result: dict[str, Any] = {
+        "serial": SERIAL,
+        "heating_enabled": False,
+        "actuated": False,
+        "reason": "not_00011",
+    }
+    if not identity_is_00011(identity):
+        return result
+    configuration = heat_pump_configuration(cloud)
+    settings = normalize_settings(configuration.get(SETTINGS_KEY))
+    mapping = extract_mapping(configuration)
+    result["heating_enabled"] = settings["heating_enabled"] is True
+    result["valve"] = read_valve_telemetry(mapping)
+    result["floor_requested_c"] = settings.get("floor_max_c")
+    if not settings["heating_enabled"]:
+        result["reason"] = "heating_disabled"
+        _MIXER_ACTIVE = False
+        return result
+    if not _valve_mapping_ready(mapping):
+        result["reason"] = "valve_mapping_incomplete"
+        return result
+    floor_max = settings.get("floor_max_c")
+    if floor_max is None:
+        result["reason"] = "floor_max_missing"
+        return result
+    if read is None or registry is None or devices is None or switch is None:
+        result["reason"] = "ha_bridge_unavailable"
+        return result
+
+    valve = _arm_valve(mapping, float(floor_max))
+    ident = {"device_uuid": DEVICE_UUID, "serial_number": SERIAL}
+    store = valve.position_store()
+    cal = store.read_calibration()
+    pause_s = valve.pause_seconds_runtime()
+    if cal.get("active") and not valve.is_armed(ident):
+        store.abort_calibration("not_armed_abort_calibration")
+        result["reason"] = "not_armed_abort_calibration"
+        result["valve"] = read_valve_telemetry(mapping)
+        return result
+    if not valve.is_armed(ident):
+        result["reason"] = "not_armed"
+        return result
+
+    if cal.get("active"):
+        phase = str(cal.get("phase") or "")
+        grace = store.start_grace_remaining_s()
+        if phase in ("requested", "") and grace is not None and grace <= 0:
+            store.abort_calibration("calibration_expired_not_started")
+            try:
+                valve._force_both_off(read, switch)
+            except LocalSafetyStop:
+                pass
+            result["reason"] = "calibration_expired_not_started"
+            result["actuated"] = True
+            result["valve"] = read_valve_telemetry(mapping)
+            return result
+        try:
+            with valve.lock:
+                detail = valve._run_calibration_close(
+                    read=read,
+                    registry=registry,
+                    devices=devices,
+                    switch=switch,
+                    wait=wait,
+                )
+            snap = valve._force_both_off(read, switch)
+            valve._lock_recovery_reset()
+            resume = {
+                **detail,
+                **snap,
+                "reason": "post_calibrate_regulate",
+                "regulation_state": "regulating",
+                "motion": snap.get("motion") or "hold",
+            }
+            valve._status("local_running", **resume)
+            result["reason"] = "calibration_close"
+            result["actuated"] = True
+            result["calibration_seconds"] = SERVO_CALIBRATION_SECONDS
+        except LocalSafetyStop as exc:
+            try:
+                snap = valve._force_both_off(read, switch)
+                off_ok = True
+            except LocalSafetyStop:
+                snap = valve._relay_snapshot(read)
+                off_ok = False
+            valve._status("locked", reason="calibrate_" + str(exc), off_commands_ok=off_ok, **snap)
+            result["reason"] = "calibrate_" + str(exc)
+            result["actuated"] = True
+        result["valve"] = read_valve_telemetry(mapping)
+        return result
+
+    state = valve._load(valve.paths.status)
+    if state.get("status") == "locked":
+        valve._handle_locked_recovery(
+            state=state,
+            read=read,
+            registry=registry,
+            devices=devices,
+            switch=switch,
+            store=store,
+            sleep=sleep,
+            pause_s=pause_s,
+        )
+        result["reason"] = "lock_recovery"
+        result["actuated"] = True
+        result["valve"] = read_valve_telemetry(mapping)
+        return result
+
+    if not _MIXER_ACTIVE:
+        snap = valve._relay_snapshot(read)
+        valve._status(
+            "local_running",
+            reason="regulation_loop_active",
+            regulation_state="regulating",
+            **store.telemetry(),
+            **snap,
+        )
+        _MIXER_ACTIVE = True
+
+    pump_state = "unknown"
+    try:
+        pump_state = valve._read_pump(read)
+    except LocalSafetyStop:
+        pump_state = "unknown"
+    if pump_state == "off":
+        if _MIXER_PUMP_OFF_SINCE is None:
+            _MIXER_PUMP_OFF_SINCE = time.monotonic()
+        off_for = time.monotonic() - _MIXER_PUMP_OFF_SINCE
+    elif pump_state == "on":
+        _MIXER_PUMP_OFF_SINCE = None
+        off_for = None
+    else:
+        _MIXER_PUMP_OFF_SINCE = None
+        off_for = 0.0
+    try:
+        detail = valve.cycle(
+            identity=ident,
+            read=read,
+            registry=registry,
+            devices=devices,
+            switch=switch,
+            wait=wait,
+            pump_off_for_s=off_for,
+        )
+        if store.should_auto_calibrate(
+            action=detail.get("action"),
+            floor_c=detail.get("temperature_c"),
+            max_floor_c=valve.profile.max_supply_c,
+        ):
+            store.request_calibration(mode="auto")
+            detail = {**detail, **store.telemetry(), "auto_calibrate": True}
+        snap = valve._relay_snapshot(read)
+        valve._status("local_running", **{**detail, **snap})
+        result["reason"] = detail.get("reason") or "mixing_cycle"
+        result["action"] = detail.get("action")
+        result["actuated"] = detail.get("action") in ("open", "close")
+        result["auto_calibrate"] = detail.get("auto_calibrate") is True
+    except LocalSafetyStop as exc:
+        try:
+            snap = valve._force_both_off(read, switch)
+            off_ok = True
+        except LocalSafetyStop:
+            snap = valve._relay_snapshot(read)
+            off_ok = False
+        valve._status("hold" if off_ok else "locked", reason=str(exc), off_commands_ok=off_ok, **snap)
+        result["reason"] = str(exc)
+        _MIXER_ACTIVE = False
+    result["valve"] = read_valve_telemetry(mapping)
+    return result
+
+
+def mixer_run_forever() -> None:
+    from device_config import load_cached_cloud_config, load_device_identity
+
+    while True:
+        try:
+            identity = load_device_identity()
+            if not identity_is_00011(identity):
+                time.sleep(30.0)
+                continue
+            cloud = load_cached_cloud_config()
+            read = registry = devices = switch = None
+            try:
+                from zigbee_manager import (
+                    call_binary_power_output_service,
+                    get_entity_device_id,
+                    get_entity_state,
+                    get_zha_devices,
+                )
+
+                read = get_entity_state
+                registry = get_entity_device_id
+                devices = get_zha_devices
+                switch = call_binary_power_output_service
+            except Exception:
+                logging.warning("00011 mixer HA bridge unavailable")
+            tick = mixer_tick(
+                identity=identity,
+                cloud=cloud,
+                read=read,
+                switch=switch,
+                registry=registry,
+                devices=devices,
+            )
+            if tick.get("reason") == "heating_disabled":
+                time.sleep(2.0)
+            elif tick.get("reason") == "calibration_close":
+                time.sleep(1.0)
+            else:
+                time.sleep(1.0)
+        except Exception:
+            logging.exception("00011 mixer loop")
+            time.sleep(2.0)
+
+
+def ensure_mixer_thread() -> None:
+    global _MIXER_THREAD
+    with _MIXER_LOCK:
+        if _MIXER_THREAD is not None and _MIXER_THREAD.is_alive():
+            return
+        _MIXER_THREAD = threading.Thread(
+            target=mixer_run_forever,
+            name="00011-mixing-valve",
+            daemon=True,
+        )
+        _MIXER_THREAD.start()
 
 
 def cycle_once(
@@ -645,6 +961,7 @@ def cycle_once(
     reader = read or (lambda _entity: None)
     boiler_c = _entity_number(reader, mapping["boiler_temperature"], -20.0, 110.0)
     status["boiler_temperature_c"] = boiler_c
+    _attach_heating_schema(status, settings, mapping)
 
     if not settings["heating_enabled"]:
         status["reason"] = "heating_disabled"
@@ -770,21 +1087,8 @@ def cycle_once(
             valve_action = decision.get("action") or "hold"
             valve_reason = decision.get("reason") or "hold"
             status["valve_decision"] = decision
-            if apply and switch is not None and registry is not None and devices is not None and read is not None:
-                try:
-                    valve = _arm_valve(mapping, float(floor_max))
-                    valve.cycle(
-                        identity={"device_uuid": DEVICE_UUID},
-                        read=read,
-                        registry=registry,
-                        devices=devices,
-                        switch=switch,
-                        wait=time.sleep,
-                    )
-                    valve_reason = "mixing_cycle"
-                except Exception as exc:
-                    valve_action = "hold"
-                    valve_reason = "mixing_hold:" + type(exc).__name__
+            status["valve_loop"] = "mixing_loop"
+            status["valve"] = read_valve_telemetry(mapping)
     status["valve_action"] = valve_action
     status["valve_reason"] = valve_reason
     status["commands"] = commands
@@ -819,6 +1123,7 @@ def run_forever() -> None:
             if not identity_is_00011(identity):
                 time.sleep(30.0)
                 continue
+            ensure_mixer_thread()
             cloud = load_cached_cloud_config()
             read = registry = devices = switch = None
             try:
