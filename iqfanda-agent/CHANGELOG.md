@@ -1,3 +1,11 @@
+## 0.1.264 – 00011 schéma: požadavky, hystereze, servo 120 s
+
+- Jen `F800711-TNG-00011`. Smyčka `heating_runtime_00011` zveřejňuje požadavek AKU, hystereze, požadovanou teplotu podlahy a telemetrii serva. Zdvih serva je 120 s, kalibrace CLOSE 150 s.
+- Kalibrace jde stejným programem jako na 00013: zařazená CLOSE kalibrace, obnova po zámku, týdenní auto při `hold_in_band` do 25 % po 600 s, a CLOSE na 0 % při 48 °C. Soubory 00013 se nemění.
+- Při vypnutém vytápění se servo nehýbe. Poloha zůstane neznámá, dokud kalibrace neskončí. Během CLOSE kalibrace je poloha neznámá.
+- 00013, 00015 a 00019 logika se nemění. 0.1.264 je jen v seznamu podporovaných verzí 00019.
+- Zachovává 0.1.263 a předchozí schopnosti. **Nenasazovat bez schválení.** Jen git/PR. OTA ne.
+
 ## 0.1.263 – 00011 tři bloky vytápění, TUV neaktivní
 
 - Jen `F800711-TNG-00011`. Smyčka `heating_runtime_00011` čte mapování a nastavení 00011. Výchozí stav zůstává vypnutý.

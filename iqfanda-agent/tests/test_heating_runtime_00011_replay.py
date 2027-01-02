@@ -99,8 +99,11 @@ class HeatingReplay00011(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.state = Path(self.tmp.name) / "state.json"
         self.ha = FakeHA({key: row["state"] for key, row in FIXTURE["entities"].items()})
+        self._valve_dir = heat.VALVE_DIR
+        heat.VALVE_DIR = Path(self.tmp.name)
 
     def tearDown(self):
+        heat.VALVE_DIR = self._valve_dir
         self.tmp.cleanup()
 
     def cycle(self, cloud, apply=True):
@@ -253,6 +256,136 @@ class HeatingReplay00011(unittest.TestCase):
         self.assertFalse(status["dhw_active"])
         self.assertEqual(status["boiler_temperature_c"], 75.8)
         self.assertNotIn("switch.tz3000", "".join(cmd[0] for cmd in self.ha.commands))
+
+    def test_disabled_heating_publishes_unknown_servo_without_switching(self):
+        cloud = _cloud(enabled=False, valve=True, settings={"floor_max_c": 40})
+        universal = cloud["module_runtime_configurations"][0]["configuration"][
+            "f57_00011_universal_mapping_v1"
+        ]
+        universal["servo_open"] = "switch.sonoff_mini_zb2gs_spinac_2"
+        universal["servo_close"] = "switch.sonoff_mini_zb2gs_spinac"
+        universal["heating_temperature"] = "sensor.owon_ths317_et_7"
+        status = self.cycle(cloud)
+        self.assertEqual(status["reason"], "heating_disabled")
+        self.assertEqual(status["floor_requested_c"], 40)
+        self.assertEqual(status["aku_requested_c"], 40.0)
+        self.assertEqual(status["aku_hysteresis_c"], 1.0)
+        self.assertEqual(status["valve"]["stroke_seconds"], 120.0)
+        self.assertEqual(status["valve"]["calibration_seconds"], 150.0)
+        self.assertTrue(status["valve"]["position_unknown"])
+        self.assertEqual(self.ha.commands, [])
+
+    def test_00013_close_calibration_runs_only_when_heating_enabled(self):
+        stamp = datetime.now(timezone.utc).isoformat()
+        states = {
+            "sensor.floor_replay_only": "22.3",
+            "switch.servo_open_replay_only": "off",
+            "switch.servo_close_replay_only": "off",
+            "switch.tz3000_2iiimqs9_ts011f_4": "on",
+        }
+        writes = []
+
+        def read(entity_id):
+            return {
+                "entity_id": entity_id,
+                "state": states.get(entity_id, "unavailable"),
+                "last_reported": stamp,
+                "last_updated": stamp,
+            }
+
+        def switch(*, entity_id, desired_on):
+            writes.append((entity_id, desired_on))
+            states[entity_id] = "on" if desired_on else "off"
+            return {"ok": True}
+
+        def registry(entity_id):
+            return "ha-" + entity_id
+
+        def devices():
+            return []
+
+        sleeps = []
+
+        def wait(seconds):
+            sleeps.append(seconds)
+
+        cloud = _cloud(enabled=True, valve=True, settings={"floor_max_c": 40})
+        universal = cloud["module_runtime_configurations"][0]["configuration"][
+            "f57_00011_universal_mapping_v1"
+        ]
+        universal["servo_open"] = "switch.servo_open_replay_only"
+        universal["servo_close"] = "switch.servo_close_replay_only"
+        universal["heating_temperature"] = "sensor.floor_replay_only"
+        valve = heat._arm_valve(
+            {
+                "servo_open": "switch.servo_open_replay_only",
+                "servo_close": "switch.servo_close_replay_only",
+                "heating_temperature": "sensor.floor_replay_only",
+                "pump_switch": "switch.tz3000_2iiimqs9_ts011f_4",
+            },
+            40.0,
+        )
+        self.assertEqual(valve.profile.stroke_seconds, 120.0)
+        self.assertEqual(valve.profile.calibration_seconds, 150.0)
+        queued = valve.request_calibration(
+            identity={"device_uuid": heat.DEVICE_UUID},
+            payload={
+                "serial": heat.SERIAL,
+                "mode": "local_calibrate_close_v1",
+                "trigger": "manual",
+            },
+        )
+        self.assertEqual(queued["action"], "calibration_queued")
+        self.assertEqual(queued["duration_s"], 150.0)
+        disabled = heat.mixer_tick(
+            identity=IDENTITY,
+            cloud=_cloud(enabled=False, valve=True, settings={"floor_max_c": 40}),
+            read=read,
+            switch=switch,
+            registry=registry,
+            devices=devices,
+            wait=wait,
+            sleep=wait,
+        )
+        self.assertEqual(disabled["reason"], "heating_disabled")
+        self.assertEqual(writes, [])
+        tick = heat.mixer_tick(
+            identity=IDENTITY,
+            cloud=cloud,
+            read=read,
+            switch=switch,
+            registry=registry,
+            devices=devices,
+            wait=wait,
+            sleep=wait,
+        )
+        self.assertEqual(tick["reason"], "calibration_close")
+        self.assertTrue(any(abs(item - 150.0) < 1.0 or item >= 149.0 for item in sleeps))
+        self.assertIn(("switch.servo_close_replay_only", True), writes)
+        self.assertEqual(states["switch.servo_open_replay_only"], "off")
+        self.assertEqual(states["switch.servo_close_replay_only"], "off")
+        tele = heat.read_valve_telemetry(
+            {
+                "three_way_valve": True,
+                "servo_open": "switch.servo_open_replay_only",
+                "servo_close": "switch.servo_close_replay_only",
+                "heating_temperature": "sensor.floor_replay_only",
+                "pump_switch": "switch.tz3000_2iiimqs9_ts011f_4",
+            }
+        )
+        self.assertTrue(tele["position_calibrated"])
+        self.assertEqual(tele["position_percent"], 0.0)
+        self.assertFalse(tele["calibration_active"])
+        other = heat.mixer_tick(
+            identity=OTHER,
+            cloud=cloud,
+            read=read,
+            switch=switch,
+            registry=registry,
+            devices=devices,
+            wait=wait,
+        )
+        self.assertEqual(other["reason"], "not_00011")
 
 
 if __name__ == "__main__":
